@@ -64,13 +64,15 @@ jobs:
           sudo apt-get install -y musl-tools binutils
           rustup target add "$target"
           key=${target//-/_}
-          export "CC_${key}=musl-gcc" "CARGO_TARGET_${key^^}_LINKER=musl-gcc"
+          # musl-gcc builds the C dependencies. Leave final linking to Rust's musl target.
+          export "CC_${key}=musl-gcc"
+          export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes"
           cargo build --locked --release --target "$target" --features standalone --bin dn7-id
           mkdir artifacts
           install -m 755 "target/$target/release/dn7-id" "artifacts/$PACKAGE"
           readelf -lW "artifacts/$PACKAGE" > "$RUNNER_TEMP/headers"
           readelf -dW "artifacts/$PACKAGE" >> "$RUNNER_TEMP/headers"
-          if grep -Eq 'INTERP|NEEDED' "$RUNNER_TEMP/headers"; then
+          if grep -E 'INTERP|NEEDED' "$RUNNER_TEMP/headers"; then
             echo "Unexpected dynamic dependency"
             exit 1
           fi

@@ -1,0 +1,58 @@
+import type {AppType} from './rules.ts'
+
+export function docType(search:string):AppType{
+  return new URLSearchParams(search).get('type')==='internal'?'internal':'authorized'
+}
+
+export function discoveryPath(type:AppType){
+  return (type==='internal'?'':'/oidc')+'/.well-known/openid-configuration'
+}
+
+// Public reads deliberately bypass api(), its cookies and its session-expired event.
+function anonymous():RequestInit {
+  return {credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000)}
+}
+export async function readIssuer(type:AppType,send:typeof fetch=fetch):Promise<string>{
+  const reply=await send(discoveryPath(type),anonymous())
+  if(!reply.ok)throw new Error('无法读取发现文档')
+  const {issuer}=await reply.json()
+  const url=new URL(issuer)
+  if((url.protocol!=='https:'&&!(url.protocol==='http:'&&url.hostname==='localhost')) ||
+    issuer!==url.origin+(type==='internal'?'':'/oidc'))throw new Error('签发方与接入类型不匹配')
+  return url.origin
+}
+
+export const endpoints={
+  userinfo:'用户资料',callback:'登录回调参数',token:'换取令牌',
+  id_token:'ID 令牌载荷',introspect:'令牌检查',revoke:'令牌撤销'
+} as const
+export type Endpoint=keyof typeof endpoints
+export const outcomes={
+  success:'成功',denied:'无权限或已拒绝',expired:'已过期',invalid_client:'应用凭据无效',
+  login_required:'需要登录',consent_required:'需要授权',interaction_required:'需要用户操作'
+} as const
+export type Scenario=keyof typeof outcomes
+export function scenarios(type:AppType,endpoint:Endpoint):Scenario[]{
+  switch(endpoint){
+    case 'callback':return type==='internal'?['success','denied','login_required']:
+      ['success','denied','login_required','consent_required','interaction_required']
+    case 'userinfo':return ['success','denied','expired']
+    case 'introspect':case 'token':return ['success','denied','expired','invalid_client']
+    case 'id_token':return ['success']
+    case 'revoke':return ['success','invalid_client']
+  }
+}
+
+const mock='/api/v1/mock?'
+export function mockPath(type:AppType,endpoint:Endpoint,scenario:Scenario,extra:string[]){
+  return mock+new URLSearchParams({app_type:type,endpoint,scenario,scope:['openid',...extra].join(' ')})
+}
+
+export type Reply={status:number;text:string}
+export async function runMock(path:string,send:typeof fetch=fetch):Promise<Reply>{
+  if(!path.startsWith(mock)) throw new Error('仅允许请求测试接口')
+  const response=await send(path,anonymous())
+  if(response.headers.get('x-dn7-mock')!=='true')throw new Error('未收到测试响应')
+  const body=await response.text()
+  return {status:response.status,text:body?JSON.stringify(JSON.parse(body),null,2):''}
+}

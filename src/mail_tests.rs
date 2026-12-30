@@ -1,0 +1,675 @@
+//! No network delivery. Read only messages produced inside this isolated test.
+use crate::{Config, State, app, config::Mail};
+include!("../tests/support/local.rs");
+async fn pending(s: &State, uid: i64, receiver: &str, subject: &str) -> String {
+    let items = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id,payload FROM outbox WHERE coalesce(user_id,0)=$1 AND kind='mail' ORDER BY created_at DESC",
+    )
+    .bind(uid)
+    .fetch_all(&s.pool)
+    .await
+    .unwrap();
+    for (id, envelope) in items {
+        assert!(!envelope.contains(receiver));
+        let bytes = s.open(&format!("mail:{id}"), &envelope).unwrap();
+        let item: Value = serde_json::from_slice(&bytes).unwrap();
+        if item["to"] == receiver && item["subject"] == subject {
+            return item["body"].as_str().unwrap().to_owned();
+        }
+    }
+    panic!("expected a pending notification")
+}
+fn digits(text: &str) -> &str {
+    text.split(|c: char| !c.is_ascii_digit())
+        .find(|s| s.len() == 6)
+        .unwrap()
+}
+
+async fn mailbox() -> Instance {
+    Instance::configured(|cfg| {
+        cfg.smtp = Some(Mail {
+            host: "localhost".into(),
+            port: 465,
+            user: "test".into(),
+            password: Uuid::new_v4().to_string(),
+            from: "tests@example.invalid".into(),
+        });
+    })
+    .await
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn mailbox_verification_login_step_and_password_recovery() {
+    let f = mailbox().await;
+    let (mut owner, authenticator) = f.enrolled_owner().await;
+    let mut b = f.browser();
+    let first = "spring@example.invalid";
+    let second = "forest@example.invalid";
+    let mut data = registration("Springleaf");
+    data["email"] = json!(first);
+    let registered = b.post("auth/register", data, 200).await;
+    let uid = registered["user"]["id"].as_i64().unwrap();
+    assert!(registered["user"]["email"].is_null());
+    let text = pending(&f.state, uid, first, "DN7 ID 邮箱验证").await;
+    b.post(
+        "account/email/finish",
+        json!({"ticket":registered["verify_email"]["ticket"],"code":digits(&text)}),
+        200,
+    )
+    .await;
+    assert_eq!(b.get("session", 200).await["user"]["email"], first);
+    let change = b
+        .post(
+            "account/email/start",
+            json!({"password":PASSWORD,"email":second}),
+            200,
+        )
+        .await;
+    assert_eq!(change["old_required"], true);
+    let old = pending(&f.state, uid, first, "DN7 ID 更换邮箱验证").await;
+    let new = pending(&f.state, uid, second, "DN7 ID 邮箱验证").await;
+    b.post(
+        "account/email/finish",
+        json!({"ticket":change["ticket"],"old_code":digits(&old),"code":digits(&new)}),
+        200,
+    )
+    .await;
+    assert_eq!(b.get("session", 200).await["user"]["email"], second);
+    b.post("auth/logout", json!({}), 200).await;
+    sqlx::query("INSERT INTO audit(user_id,action,ip) SELECT $1,'login.failed','local' FROM generate_series(1,3)")
+       .bind(uid).execute(&f.state.pool).await.unwrap();
+    let alerts = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM outbox WHERE user_id=$1 AND kind='notice' AND payload='login.failed'",
+    )
+    .bind(uid)
+    .fetch_one(&f.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(alerts, 1, "one notification per short failure window");
+    let risk = b
+        .post(
+            "auth/login",
+            json!({"login":second,"password":PASSWORD}),
+            200,
+        )
+        .await;
+    assert_eq!(risk["status"], "mail_check");
+    let alerts = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM outbox WHERE user_id=$1 AND kind='notice' AND payload='security.login_check'",
+    )
+    .bind(uid)
+    .fetch_one(&f.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        alerts, 1,
+        "notify the user when extra verification is needed"
+    );
+    assert!(b.get("session", 200).await["user"].is_null());
+    let text = pending(&f.state, uid, second, "DN7 ID 登录验证").await;
+    b.post(
+        "auth/mail_check",
+        json!({"ticket":risk["ticket"],"code":digits(&text)}),
+        200,
+    )
+    .await;
+    let enrollment = b
+        .post("account/totp/start", json!({"password":PASSWORD}), 200)
+        .await;
+    let generator = totp_rs::TOTP::from_url(enrollment["uri"].as_str().unwrap()).unwrap();
+    let issued = b
+        .post(
+            "account/totp/finish",
+            json!({"ticket":enrollment["ticket"],"otp":generator.generate_current().unwrap()}),
+            200,
+        )
+        .await;
+    b.post("auth/forgot", json!({"login":second}), 200).await;
+    let text = pending(&f.state, uid, second, "DN7 ID 重置密码").await;
+    let ticket = text
+        .split_once("#ticket=")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let new = "DNTrees4River2";
+    b.post(
+        "auth/reset",
+        json!({"ticket":ticket,"password":new,"confirm":new}),
+        200,
+    )
+    .await;
+    assert!(b.get("session", 200).await["user"].is_null());
+    let result = b
+        .post("auth/login", json!({"login":second,"password":new}), 200)
+        .await;
+    assert_eq!(result["status"], "second");
+    assert_eq!(result["otp"], true);
+    sqlx::raw_sql("INSERT INTO clients(id,product,name,environment,secret_hash,home,callbacks,policy,enabled,app_type,sector) VALUES
+       ('local-app','test','Test One','production','fixture','https://example.invalid',ARRAY['https://example.invalid/return'],'open',true,'internal',NULL),
+       ('partner','test','Test Two','production','fixture','https://partner.invalid',ARRAY['https://partner.invalid/return'],'open',true,'authorized','partner.invalid'),
+       ('hidden-app','test','No public access','production','fixture','https://internal.invalid',ARRAY['https://internal.invalid/return'],'closed',true,'internal',NULL);")
+        .execute(&f.state.pool).await.unwrap();
+    sqlx::query("INSERT INTO grants(user_id,client_id) VALUES($1,'local-app'),($1,'partner')")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let contact = "recovery@example.invalid";
+    let begin = b
+        .post(
+            "auth/appeal/start",
+            json!({"login":"Springleaf","contact":contact}),
+            200,
+        )
+        .await;
+    let verification = pending(&f.state, 0, contact, "DN7 ID 申诉邮箱验证").await;
+    let draft = b
+        .post(
+            "auth/appeal/confirm",
+            json!({"email_ticket":begin["email_ticket"],"email_code":digits(&verification)}),
+            200,
+        )
+        .await;
+    let proof_data = json!({"ticket":draft["ticket"],"passwords":[PASSWORD],"prior_email":first,"month":&registered["user"]["created_at"].as_str().unwrap()[..7],"recovery_code":issued["codes"][0]});
+    let prepared = b
+        .post("auth/appeal/evidence", proof_data.clone(), 200)
+        .await;
+    assert!(prepared.get("score").is_none() && prepared.get("proof").is_none());
+    b.post("auth/appeal/evidence", proof_data, 400).await;
+    assert_eq!(prepared["apps"].as_array().unwrap().len(), 2);
+    assert!(!prepared.to_string().contains("hidden-app"));
+    assert!(
+        prepared["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item.get("used").is_none())
+    );
+    let form = json!({"ticket":prepared["ticket"],"apps":["local-app","partner"],"reason":"无法访问原邮箱和二次验证设备，请协助核验。"});
+    let appeal = b.post("auth/appeal", form.clone(), 200).await;
+    assert!(appeal.get("user_id").is_none());
+    b.post("auth/appeal", form, 400).await;
+    let id = &appeal["id"];
+    let view = owner
+        .post("admin/appeals/view", json!({"id":id}), 200)
+        .await;
+    assert_eq!(view["user_id"], uid);
+    assert_eq!(view["state"], "pending");
+    assert_eq!(view["proof"], "code");
+    assert_eq!(view["evidence"]["apps"]["score"], 20);
+    assert_eq!(view["score"], view["possible"]);
+    assert!(!view.to_string().contains(PASSWORD));
+    assert!(
+        !view
+            .to_string()
+            .contains(issued["codes"][0].as_str().unwrap())
+    );
+    let approval = json!({"id":id,"decision":"approve","verified":true});
+    owner
+        .post("admin/appeals/decide", approval.clone(), 403)
+        .await;
+    let proof = authenticator.generate(chrono::Utc::now().timestamp() as u64 + 30);
+    owner
+        .post(
+            "admin/appeals/unlock",
+            json!({"password":PASSWORD,"otp":proof}),
+            200,
+        )
+        .await;
+    owner
+        .post(
+            "admin/appeals/decide",
+            json!({"id":id,"decision":"approve"}),
+            400,
+        )
+        .await;
+    owner
+        .post("admin/appeals/decide", approval.clone(), 200)
+        .await;
+    owner.post("admin/appeals/decide", approval, 409).await;
+    let notice = pending(&f.state, uid, second, "DN7 ID 账号申诉通知").await;
+    assert!(notice.contains("#object="));
+    crate::jobs::clean(&f.state).await.unwrap();
+    let state = owner
+        .post("admin/appeals/view", json!({"id":id}), 200)
+        .await;
+    assert_eq!(state["state"], "waiting");
+    assert!(state["last_sent"].is_null());
+    sqlx::query("UPDATE appeals SET due=now()-interval '1 minute' WHERE id=$1")
+        .bind(id.as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    crate::jobs::clean(&f.state).await.unwrap();
+    let text = pending(&f.state, uid, contact, "DN7 ID 重置密码").await;
+    let ticket = text
+        .split_once("#ticket=")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap();
+    assert_eq!(
+        owner
+            .post("admin/appeals/view", json!({"id":id}), 200)
+            .await["state"],
+        "ready"
+    );
+    sqlx::query("UPDATE appeals SET last_sent=now()-interval '16 minutes' WHERE id=$1")
+        .bind(id.as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    b.post(
+        "auth/appeal/resend",
+        json!({"id":id,"contact":contact}),
+        200,
+    )
+    .await;
+    let replacement = pending(&f.state, uid, contact, "DN7 ID 重置密码").await;
+    let next = link(&replacement, "#ticket=");
+    assert_ne!(ticket, next);
+    b.post(
+        "auth/reset",
+        json!({"ticket":ticket,"password":PASSWORD,"confirm":PASSWORD}),
+        400,
+    )
+    .await;
+    let ticket = next;
+    b.post(
+        "auth/reset",
+        json!({"ticket":ticket,"password":PASSWORD,"confirm":PASSWORD}),
+        200,
+    )
+    .await;
+    let restored = b
+        .post(
+            "auth/login",
+            json!({"login":contact,"password":PASSWORD}),
+            200,
+        )
+        .await;
+    assert_eq!(restored["status"], "ok");
+    assert_eq!(restored["user"]["id"], uid);
+    let grants = sqlx::query_as::<_, (String, bool)>(
+        "SELECT client_id,revoked_at IS NOT NULL FROM grants WHERE user_id=$1 ORDER BY client_id",
+    )
+    .bind(uid)
+    .fetch_all(&f.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        grants,
+        vec![("local-app".into(), false), ("partner".into(), true)]
+    );
+    assert_eq!(restored["user"]["totp_enabled"], false);
+    assert_eq!(
+        owner
+            .post("admin/appeals/view", json!({"id":id}), 200)
+            .await["state"],
+        "recovered"
+    );
+    assert_eq!(b.get("account/codes", 200).await["remaining"], 0);
+    b.post(
+        "auth/reset",
+        json!({"ticket":ticket,"password":PASSWORD,"confirm":PASSWORD}),
+        400,
+    )
+    .await;
+    owner.post("admin/reset", json!({"id":10001}), 400).await;
+    f.close().await;
+}
+
+async fn verified_signup_request(s: &State, b: &mut Browser, email: &str, name: &str) -> Value {
+    let start = b
+        .post("auth/verify/start", json!({"action":"register"}), 200)
+        .await;
+    assert_eq!(start["stage"], "challenge");
+    assert_eq!(start["email_required"], true);
+    let step = b
+        .post(
+            "auth/verify/solve",
+            json!({"ticket":start["ticket"],"action":"register","alternative":true}),
+            200,
+        )
+        .await;
+    assert_eq!(step["method"], "text");
+    assert!(step.get("answer").is_none());
+    // This fixture is private to the test service. It uses the same handler, not a test-only pass.
+    let fixture = s
+        .lookup("human-step", step["ticket"].as_str().unwrap(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let checked = b
+        .post(
+            "auth/verify/solve",
+            json!({"action":"register","ticket":step["ticket"],"answer":fixture["answer"]}),
+            200,
+        )
+        .await;
+    assert_eq!(checked["stage"], "passed");
+    let mail = b
+        .post(
+            "auth/register/email",
+            json!({"email":email,"human_ticket":checked["ticket"]}),
+            200,
+        )
+        .await;
+    let text = pending(s, 0, email, "DN7 ID 注册验证").await;
+    let mut data = registration(name);
+    data["email_ticket"] = mail["ticket"].clone();
+    data["email_code"] = json!(digits(&text));
+    data["email"] = json!(email);
+    data
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn third_and_released_registration_verify_first_with_atomic_limits() {
+    let f = mailbox().await;
+    let (mut owner, _) = f.enrolled_owner().await;
+    let mut b = f.browser();
+    for name in ["FirstUser", "SecondUser"] {
+        b.post("auth/register", registration(name), 200).await;
+        b.post("auth/logout", json!({}), 200).await;
+    }
+    let a = verified_signup_request(&f.state, &mut b, "third@example.invalid", "ThirdUser").await;
+    let mut bad = a.clone();
+    bad["email_code"] = json!("invalid");
+    b.post("auth/register", bad, 400).await;
+    let mut c = f.browser();
+    c.cookies = b.cookies.clone();
+    let d = verified_signup_request(&f.state, &mut c, "other@example.invalid", "OtherUser").await;
+    let (first, second) = tokio::join!(
+        b.request("POST", "/api/v1/auth/register", a),
+        c.request("POST", "/api/v1/auth/register", d)
+    );
+    let (winner, loser) = if first.0 == StatusCode::OK {
+        (&first, &second)
+    } else {
+        (&second, &first)
+    };
+    assert_eq!(winner.0, StatusCode::OK);
+    assert!(winner.1["user"]["email"].is_string());
+    assert_eq!(loser.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(loser.1["error"], "environment");
+    if second.0 == StatusCode::OK {
+        c.post("auth/logout", json!({}), 200).await;
+    }
+    c.post("auth/verify/start", json!({"action":"register"}), 429)
+        .await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM registration_hits")
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap(),
+        3
+    );
+    let events = owner.get("admin/risk/events?view=blocked", 200).await;
+    owner
+        .post(
+            "admin/risk/release",
+            json!({"id":events["items"][0]["id"]}),
+            200,
+        )
+        .await;
+    let data = verified_signup_request(&f.state, &mut c, "last@example.invalid", "LastUser").await;
+    c.post("auth/register", data, 200).await;
+    c.post("auth/logout", json!({}), 200).await;
+    c.post("auth/verify/start", json!({"action":"register"}), 429)
+        .await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM registration_hits WHERE exception")
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    f.close().await;
+}
+
+async fn appeal(s: &State, b: &mut Browser, login: &str, email: &str, values: Value) -> Value {
+    let start = b
+        .post(
+            "auth/appeal/start",
+            json!({"login":login,"contact":email}),
+            200,
+        )
+        .await;
+    let text = pending(s, 0, email, "DN7 ID 申诉邮箱验证").await;
+    let draft = b
+        .post(
+            "auth/appeal/confirm",
+            json!({"email_ticket":start["email_ticket"],"email_code":digits(&text)}),
+            200,
+        )
+        .await;
+    let mut v = values;
+    v["ticket"] = draft["ticket"].clone();
+    let q = b.post("auth/appeal/evidence", v, 200).await;
+    assert_eq!(q.as_object().unwrap().len(), 2);
+    for choice in q["apps"].as_array().unwrap() {
+        assert!(choice.get("used").is_none())
+    }
+    let r = b
+        .post(
+            "auth/appeal",
+            json!({"ticket":q["ticket"],"apps":[],"reason":"账号无法登录，需要核验原有登录方式。"}),
+            200,
+        )
+        .await;
+    assert_eq!(r.as_object().unwrap().len(), 2);
+    r["id"].clone()
+}
+async fn admin_unlock(admin: &mut Browser, otp: &totp_rs::TOTP) {
+    let auth = otp.generate(chrono::Utc::now().timestamp() as u64 + 30);
+    let v = admin
+        .post(
+            "admin/appeals/unlock",
+            json!({"password":PASSWORD,"otp":auth}),
+            200,
+        )
+        .await;
+    let left = v["unlocked_until"].as_i64().unwrap() - chrono::Utc::now().timestamp();
+    assert!((3597..=3600).contains(&left))
+}
+fn link<'a>(body: &'a str, tag: &str) -> &'a str {
+    body.split_once(tag)
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn sparse_evidence_supplement_dispute_and_review_expiry() {
+    let f = mailbox().await;
+    let (mut owner, otp) = f.enrolled_owner().await;
+    let mut b = f.browser();
+    let user = b.post("auth/register", registration("MoonTest"), 200).await;
+    let email = "help@example.invalid";
+    let id = appeal(&f.state, &mut b, "MoonTest", email, json!({})).await;
+    let view = owner
+        .post("admin/appeals/view", json!({"id":id}), 200)
+        .await;
+    assert_eq!(view["score"], 15);
+    assert_eq!(view["possible"], 25);
+    assert_eq!(view["state"], "supplement");
+    assert_eq!(view["user_id"], user["user"]["id"]);
+    let text = pending(&f.state, 0, email, "DN7 ID 申诉补充核验").await;
+    let t = link(&text, "#supplement=");
+    let data = json!({"ticket":t,"device":true,"password":PASSWORD,"supplement":"使用我原来登录的设备确认是本人申诉。"});
+    b.post("auth/appeal/supplement", data.clone(), 200).await;
+    b.post("auth/appeal/supplement", data, 400).await;
+    admin_unlock(&mut owner, &otp).await;
+    let approve = json!({"id":id,"decision":"approve","verified":true});
+    owner
+        .post("admin/appeals/decide", approve.clone(), 200)
+        .await;
+    assert_eq!(b.get("session", 200).await["appeal"]["state"], "waiting");
+    b.post(
+        "account/username",
+        json!({"password":PASSWORD,"username":"ChangedName"}),
+        409,
+    )
+    .await;
+    b.post("auth/appeal/object", json!({"id":id,"confirm":true}), 200)
+        .await;
+    assert_eq!(b.get("session", 200).await["appeal"]["state"], "disputed");
+    owner.post("admin/appeals/decide", approve, 409).await;
+    let admin_sid = sqlx::query_scalar::<_, String>("SELECT sid FROM sessions WHERE user_id=10001")
+        .fetch_one(&f.state.pool)
+        .await
+        .unwrap();
+    f.state
+        .put(
+            "appeal-review",
+            &admin_sid,
+            &json!({"until":1,"version":1}),
+            3600,
+        )
+        .await
+        .unwrap();
+    owner
+        .post(
+            "admin/appeals/decide",
+            json!({"id":id,"decision":"deny"}),
+            403,
+        )
+        .await;
+    f.close().await;
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn scheduled_decline_does_not_disclose_a_target_or_hold_credentials() {
+    let f = mailbox().await;
+    let (mut owner, _) = f.enrolled_owner().await;
+    let mut b = f.browser();
+    let mut original = f.browser();
+    original
+        .post("auth/register", registration("FirstCase"), 200)
+        .await;
+    for (i, login) in ["FirstCase", "NoUserYet", "10001"].into_iter().enumerate() {
+        let email = format!("mail{i}@example.invalid");
+        let id = appeal(&f.state, &mut b, login, &email, json!({})).await;
+        let key = id.as_str().unwrap().parse::<Uuid>().unwrap();
+        let scheduled=sqlx::query_scalar::<_,bool>("SELECT state='scheduled' AND due-created_at BETWEEN interval '30 minutes' AND interval '120 minutes' FROM appeals WHERE id=$1").bind(key).fetch_one(&f.state.pool).await.unwrap();
+        assert!(scheduled);
+        sqlx::query("UPDATE appeals SET due=now() WHERE id=$1")
+            .bind(key)
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+        crate::jobs::clean(&f.state).await.unwrap();
+        assert_eq!(
+            owner
+                .post("admin/appeals/view", json!({"id":id}), 200)
+                .await["state"],
+            "denied"
+        );
+        let result = pending(&f.state, 0, &email, "DN7 ID 申诉结果").await;
+        assert!(!result.contains("匹配度"));
+    }
+    sqlx::query("UPDATE appeals SET handled_at=now()-interval '91 days'")
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    crate::jobs::clean(&f.state).await.unwrap();
+    assert!(
+        owner.get("admin/appeals?view=all", 200).await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn competing_claims_are_compared_and_an_objection_requires_fresh_proof() {
+    let f = mailbox().await;
+    let (mut admin, otp) = f.enrolled_owner().await;
+    let mut user = f.browser();
+    let uid = user
+        .post("auth/register", registration("HarborOak"), 200)
+        .await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let start = user
+        .post("account/totp/start", json!({"password":PASSWORD}), 200)
+        .await;
+    let token = totp_rs::TOTP::from_url(start["uri"].as_str().unwrap())
+        .unwrap()
+        .generate_current()
+        .unwrap();
+    let codes = user
+        .post(
+            "account/totp/finish",
+            json!({"ticket":start["ticket"],"otp":token}),
+            200,
+        )
+        .await;
+    let a = appeal(
+        &f.state,
+        &mut user,
+        "HarborOak",
+        "first@example.invalid",
+        json!({"recovery_code":codes["codes"][0]}),
+    )
+    .await;
+    let b = appeal(
+        &f.state,
+        &mut user,
+        &uid.to_string(),
+        "second@example.invalid",
+        json!({"recovery_code":codes["codes"][1]}),
+    )
+    .await;
+    let view = admin.post("admin/appeals/view", json!({"id":a}), 200).await;
+    assert_eq!(view["others"][0]["id"], b);
+    assert!(view.get("link_tag").is_none() && view["others"][0].get("link_tag").is_none());
+    let approve = json!({"id":a,"decision":"approve","verified":true});
+    admin_unlock(&mut admin, &otp).await;
+    admin
+        .post("admin/appeals/decide", approve.clone(), 409)
+        .await;
+    admin
+        .post(
+            "admin/appeals/decide",
+            json!({"id":b,"decision":"deny"}),
+            200,
+        )
+        .await;
+    admin.post("admin/appeals/decide", approve, 200).await;
+    user.post("auth/appeal/object", json!({"id":a,"confirm":true}), 200)
+        .await;
+    admin
+        .post(
+            "admin/appeals/decide",
+            json!({"id":a,"decision":"supplement"}),
+            200,
+        )
+        .await;
+    let body = pending(&f.state, 0, "first@example.invalid", "DN7 ID 申诉补充核验").await;
+    let mut proof =
+        json!({"ticket":link(&body,"#supplement="),"supplement":"原登录设备出现问题，补充核验。"});
+    user.post("auth/appeal/supplement", proof.clone(), 400)
+        .await;
+    proof["recovery_code"] = codes["codes"][2].clone();
+    user.post("auth/appeal/supplement", proof, 200).await;
+    let view = admin.post("admin/appeals/view", json!({"id":a}), 200).await;
+    assert_eq!(view["state"], "pending");
+    assert!(view["disputed_at"].is_string());
+    user.post(
+        "account/exit",
+        json!({"target":"compromised","confirm":true}),
+        200,
+    )
+    .await;
+    let view = admin.post("admin/appeals/view", json!({"id":a}), 200).await;
+    assert_eq!(view["state"], "closed");
+    f.close().await;
+}

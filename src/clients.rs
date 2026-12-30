@@ -1,0 +1,590 @@
+use crate::*;
+mod sector;
+use axum::{
+    extract::{Path, State as S},
+    routing::post,
+};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use sqlx::Row;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+pub(crate) enum AppType {
+    Internal,
+    Authorized,
+}
+
+impl AppType {
+    pub(crate) fn issuer(self, cfg: &Config) -> String {
+        match self {
+            Self::Internal => cfg.issuer.clone(),
+            Self::Authorized => format!("{}/oidc", cfg.issuer),
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+pub struct Client {
+    pub id: String,
+    pub(crate) app_type: AppType,
+    pub sector: Option<String>,
+    pub required_scopes: Vec<String>,
+    pub name: String,
+    pub home: String,
+    pub product: String,
+    pub description: String,
+    pub icon: Option<String>,
+    pub accent: String,
+    pub enabled: bool,
+    pub policy: String,
+    pub logout_callbacks: Vec<String>,
+    pub callbacks: Vec<String>,
+    pub version: i64,
+    #[sqlx(flatten)]
+    pub credentials: ClientCredentials,
+}
+#[derive(sqlx::FromRow)]
+pub struct ClientCredentials {
+    secret_hash: String,
+    previous_hash: Option<String>,
+    previous_until: Option<DateTime<Utc>>,
+}
+impl ClientCredentials {
+    pub fn verify(&self, secret: &str) -> bool {
+        let digest = hash(secret);
+        equal(&self.secret_hash, &digest)
+            || (self.previous_until.is_some_and(|v| v > Utc::now())
+                && self
+                    .previous_hash
+                    .as_ref()
+                    .is_some_and(|s| equal(s, &digest)))
+    }
+}
+impl State {
+    pub async fn client(&self, id: &str) -> Result<Client> {
+        sqlx::query_as::<_,Client>("SELECT id,app_type,sector,required_scopes,name,home,product,description,icon,accent,enabled,policy,logout_callbacks,callbacks,version,secret_hash,previous_hash,previous_until FROM clients WHERE id=$1")
+          .bind(id).fetch_optional(&self.pool).await?.ok_or_else(denied)
+    }
+    pub async fn membership(&self, c: &Client, uid: i64) -> Result<Option<Vec<Value>>> {
+        if !c.enabled {
+            return Ok(None);
+        }
+        if c.policy == "open" {
+            return Ok(Some(Vec::new()));
+        }
+        let rows=sqlx::query("SELECT r.id,r.code,r.name,m.user_id IS NOT NULL AS included FROM client_roles cr
+         JOIN roles r ON r.id=cr.role_id LEFT JOIN memberships m ON m.role_id=r.id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at>now())
+         WHERE cr.client_id=$1 ORDER BY r.code")
+            .bind(&c.id).bind(uid).fetch_all(&self.pool).await?;
+        let required = rows.len();
+        let groups:Vec<_>=rows.iter().filter(|r|r.get::<bool,_>("included")).map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"code":r.get::<String,_>("code")})).collect();
+        Ok(rules::admit(&c.policy, required as i64, groups.len() as i64).then_some(groups))
+    }
+}
+fn uuid(v: &Value) -> Result<Uuid> {
+    Uuid::parse_str(field(v, "id")).map_err(|_| bad("无效的身份组"))
+}
+async fn groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
+    s.admin(&h).await?;
+    let items=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(r)||jsonb_build_object('members',(SELECT count(*) FROM memberships WHERE role_id=r.id AND (expires_at IS NULL OR expires_at>now())),'apps',(SELECT count(*) FROM client_roles WHERE role_id=r.id)) FROM roles r ORDER BY r.created_at")
+       .fetch_all(&s.pool).await?;
+    Ok(Json(json!({"items":items})))
+}
+async fn members(
+    S(s): S<State>,
+    Path(id): Path<Uuid>,
+    h: HeaderMap,
+    axum::extract::Query(p): axum::extract::Query<List>,
+) -> Result<Json<Value>> {
+    s.admin(&h).await?;
+    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',u.id,'nickname',u.nickname,'username',u.username,'expires_at',m.expires_at)
+        FROM memberships m JOIN users u ON m.user_id=u.id WHERE role_id=$1 AND u.removed_at IS NULL ORDER BY m.granted_at DESC,m.user_id LIMIT 31 OFFSET $2")
+      .bind(id).bind(p.offset()).fetch_all(&s.pool).await?;
+    let apps=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',c.id,'name',c.name,'product',c.product) FROM client_roles cr JOIN clients c ON c.id=cr.client_id WHERE cr.role_id=$1").bind(id).fetch_all(&s.pool).await?;
+    let mut response = page(items, &p);
+    response.0["apps"] = json!(apps);
+    Ok(response)
+}
+async fn create_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let admin = s.admin(&h).await?;
+    let label = required(&v, "name", 48)?;
+    let code = required(&v, "code", 48)?.to_ascii_lowercase();
+    if !code
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return Err(bad("标识只接受英文字母、数字、连字符和下划线"));
+    }
+    let id = if v["id"].is_string() {
+        sqlx::query_scalar::<_, Uuid>(
+            "UPDATE roles SET name=$1 WHERE id=$2 AND code=$3 RETURNING id",
+        )
+        .bind(label)
+        .bind(uuid(&v)?)
+        .bind(&code)
+        .fetch_one(&s.pool)
+        .await?
+    } else {
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO roles(name,code) VALUES($1,$2) RETURNING id")
+            .bind(label)
+            .bind(&code)
+            .fetch_one(&s.pool)
+            .await?
+    };
+    s.audit(
+        Some(admin.id),
+        "admin.group",
+        Some(&id.to_string()),
+        ip(&h),
+        json!({"code":code}),
+    )
+    .await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn delete_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let admin = s.admin(&h).await?;
+    let id = uuid(&v)?;
+    let changed = sqlx::query("DELETE FROM roles WHERE id=$1 AND NOT builtin")
+        .bind(id)
+        .execute(&s.pool)
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Err(conflict("内置身份组不可删除"));
+    }
+    s.audit(
+        Some(admin.id),
+        "admin.group.deleted",
+        Some(&id.to_string()),
+        ip(&h),
+        json!({}),
+    )
+    .await?;
+    Ok(ok())
+}
+async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let admin = s.admin(&h).await?;
+    let id = uuid(&v)?;
+    let uid = number(&v, "user_id")?;
+    let expiry: Option<DateTime<Utc>> = serde_json::from_value(v["expires_at"].clone())?;
+    let remove = flag(&v, "remove");
+    if remove {
+        sqlx::query("DELETE FROM memberships WHERE role_id=$1 AND user_id=$2")
+            .bind(id)
+            .bind(uid)
+            .execute(&s.pool)
+            .await?;
+    } else {
+        if expiry.is_some_and(|e| e <= Utc::now()) {
+            return Err(bad("到期时间应晚于当前时间"));
+        }
+        sqlx::query("INSERT INTO memberships(role_id,user_id,expires_at) SELECT $1,id,$3 FROM users WHERE id=$2 AND removed_at IS NULL AND deleting_at IS NULL
+          ON CONFLICT(role_id,user_id) DO UPDATE SET expires_at=excluded.expires_at, granted_at=now() RETURNING user_id")
+            .bind(id).bind(uid).bind(expiry).fetch_one(&s.pool).await?;
+    }
+    s.audit(
+        Some(admin.id),
+        "admin.membership",
+        Some(&id.to_string()),
+        ip(&h),
+        json!({"user_id":uid,"expires_at":expiry,"removed":remove}),
+    )
+    .await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(default)]
+struct ClientForm {
+    id: String,
+    app_type: String,
+    migration_from: String,
+    required_scopes: Vec<String>,
+    sector_identifier_uri: String,
+    #[serde(skip_deserializing)]
+    sector: Option<String>,
+    product: String,
+    name: String,
+    environment: String,
+    home: String,
+    callbacks: Vec<String>,
+    icon: String,
+    accent: String,
+    description: String,
+    webhook: String,
+    policy: String,
+    enabled: bool,
+    logout_callbacks: Vec<String>,
+    backchannel_logout_uri: String,
+    groups: Vec<Uuid>,
+    preview: String,
+}
+impl Default for ClientForm {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            app_type: "authorized".into(),
+            migration_from: String::new(),
+            required_scopes: vec![],
+            sector_identifier_uri: String::new(),
+            sector: None,
+            product: String::new(),
+            name: String::new(),
+            environment: "production".into(),
+            home: String::new(),
+            callbacks: vec![],
+            icon: String::new(),
+            accent: "blue".into(),
+            description: String::new(),
+            webhook: String::new(),
+            policy: "closed".into(),
+            enabled: false,
+            logout_callbacks: vec![],
+            backchannel_logout_uri: String::new(),
+            groups: vec![],
+            preview: String::new(),
+        }
+    }
+}
+impl ClientForm {
+    fn normalize(&mut self, s: &State) -> Result<()> {
+        let local = s.cfg.local && self.environment == "development";
+        if !matches!(
+            self.environment.as_str(),
+            "production" | "development" | "test"
+        ) || self.name.trim().is_empty()
+            || self.product.trim().is_empty()
+            || self.name.chars().count() > 64
+            || self.product.chars().count() > 64
+            || self.description.chars().count() > 400
+        {
+            return Err(bad("请检查应用名称、产品及环境"));
+        }
+        if !matches!(self.accent.as_str(), "blue" | "violet" | "teal") {
+            return Err(bad("请选择可用的认证页配色"));
+        }
+        if !matches!(self.policy.as_str(), "closed" | "open" | "any" | "all") {
+            return Err(bad("准入模式无效"));
+        }
+        self.groups.sort();
+        self.groups.dedup();
+        if matches!(self.policy.as_str(), "closed" | "open") {
+            self.groups.clear();
+        }
+        if self.groups.len() > 100
+            || self.enabled
+                && (self.policy == "closed" || self.policy != "open" && self.groups.is_empty())
+        {
+            return Err(bad("需明确配置准入规则后才能启用"));
+        }
+        if self.callbacks.is_empty()
+            || self.callbacks.len() > 32
+            || self
+                .callbacks
+                .iter()
+                .any(|v| !rules::valid_callback(v, local))
+            || !rules::valid_callback(&self.home, local)
+            || !self.icon.is_empty() && !rules::valid_callback(&self.icon, local)
+            || !self.webhook.is_empty() && !rules::valid_callback(&self.webhook, false)
+        {
+            return Err(bad("请登记完整、精确的 HTTPS 地址"));
+        }
+        if self.logout_callbacks.len() > 32
+            || self
+                .logout_callbacks
+                .iter()
+                .any(|uri| !rules::valid_callback(uri, local))
+        {
+            return Err(bad("请登记准确的退出回调地址"));
+        }
+        if !self.backchannel_logout_uri.is_empty()
+            && (!rules::valid_callback(&self.backchannel_logout_uri, false)
+                || !url::Url::parse(&self.backchannel_logout_uri)
+                    .is_ok_and(|u| u.port_or_known_default() == Some(443)))
+        {
+            return Err(bad("退出通知需要使用 HTTPS 443 地址"));
+        }
+        self.required_scopes.sort();
+        self.required_scopes.dedup();
+        self.callbacks.sort();
+        self.callbacks.dedup();
+        match self.app_type.as_str() {
+            "internal" => {
+                if !self.required_scopes.is_empty() || !self.sector_identifier_uri.is_empty() {
+                    return Err(bad("内部应用不配置用户授权项或独立标识域"));
+                }
+            }
+            "authorized" => {
+                if !self.logout_callbacks.is_empty()
+                    || !self.backchannel_logout_uri.is_empty()
+                    || !self.webhook.is_empty()
+                {
+                    return Err(bad("授权应用仅在网站本地退出，不能登记内部事件与退出地址"));
+                }
+                if self
+                    .required_scopes
+                    .iter()
+                    .any(|v| !matches!(v.as_str(), "profile" | "email" | "registered"))
+                {
+                    return Err(bad("必需资料仅支持昵称和头像、已验证邮箱及注册时间"));
+                }
+                self.sector = Some(sector::identifier(
+                    &self.callbacks,
+                    &self.sector_identifier_uri,
+                )?);
+            }
+            _ => return Err(bad("应用类型无效")),
+        }
+        self.logout_callbacks.sort();
+        self.logout_callbacks.dedup();
+        Ok(())
+    }
+    fn ensure_identity(&self, previous: &str, sector: Option<&str>) -> Result<()> {
+        if self.app_type != previous || self.sector.as_deref() != sector {
+            return Err(conflict("不能直接更改应用类型或用户标识域，请单独迁移"));
+        }
+        Ok(())
+    }
+    async fn check_registration(&self, s: &State) -> Result<()> {
+        if !self.migration_from.is_empty() {
+            if !self.id.is_empty() || self.enabled {
+                return Err(bad("请创建独立接入，并在核对用户映射之前保持暂停"));
+            }
+            let valid: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM clients
+                  WHERE id=$1 AND app_type<>$2 AND environment=$3)",
+            )
+            .bind(&self.migration_from)
+            .bind(&self.app_type)
+            .bind(&self.environment)
+            .fetch_one(&s.pool)
+            .await?;
+            if !valid {
+                return Err(bad("请选择同环境、不同类型的源应用"));
+            }
+        }
+        if !self.sector_identifier_uri.is_empty() {
+            sector::verify(&self.sector_identifier_uri, &self.callbacks).await?;
+        }
+        Ok(())
+    }
+    fn fingerprint(&self) -> String {
+        let mut form = json!(self);
+        form["preview"] = Value::Null;
+        hash(&form.to_string())
+    }
+}
+async fn apps(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
+    s.admin(&h).await?;
+    let items=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(public_client) FROM (
+       SELECT c.id,c.app_type,c.required_scopes,c.sector,coalesce(c.sector_identifier_uri,'') AS sector_identifier_uri,c.name,c.product,c.environment,c.accent,c.policy,c.logout_callbacks,coalesce(c.backchannel_logout_uri,'') AS backchannel_logout_uri,c.home,c.description,c.callbacks,coalesce(c.icon,'') AS icon,coalesce(c.webhook,'') AS webhook,
+       c.enabled,c.version,c.created_at,c.previous_until,(SELECT count(*) FROM grants WHERE client_id=c.id AND revoked_at IS NULL) AS users,
+       ARRAY(SELECT role_id FROM client_roles WHERE client_id=c.id) AS groups FROM clients c ORDER BY c.created_at DESC
+       ) public_client").fetch_all(&s.pool).await?;
+    Ok(Json(json!({"items":items,"issuer":s.cfg.issuer})))
+}
+async fn preview(
+    S(s): S<State>,
+    h: HeaderMap,
+    Json(mut f): Json<ClientForm>,
+) -> Result<Json<Value>> {
+    let admin = s.admin(&h).await?;
+    f.normalize(&s)?;
+    let (version, old_policy, enabled, old_groups) = if f.id.is_empty() {
+        (0, "closed".to_string(), false, vec![])
+    } else {
+        let (version,policy,enabled,groups,app_type,sector)=sqlx::query_as::<_,(i64,String,bool,Vec<Uuid>,String,Option<String>)>("SELECT version,policy,enabled,ARRAY(SELECT role_id FROM client_roles WHERE client_id=$1),app_type,sector FROM clients WHERE id=$1")
+          .bind(&f.id).fetch_one(&s.pool).await?;
+        f.ensure_identity(&app_type, sector.as_deref())?;
+        (version, policy, enabled, groups)
+    };
+    f.check_registration(&s).await?;
+    let r=sqlx::query("WITH totals AS (
+      SELECT u.id, count(m.role_id) FILTER(WHERE m.role_id=ANY($1)) AS before_count,
+        count(m.role_id) FILTER(WHERE m.role_id=ANY($2)) AS after_count
+      FROM users u LEFT JOIN memberships m ON u.id=m.user_id AND (m.expires_at IS NULL OR m.expires_at>now())
+      WHERE u.removed_at IS NULL AND u.deleting_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now()) GROUP BY u.id
+    ), access AS (SELECT
+      $5::bool AND ($3='open' OR ($3='any' AND before_count>0) OR ($3='all' AND before_count>0 AND before_count=cardinality($1))) AS old_access,
+      $6::bool AND ($4='open' OR ($4='any' AND after_count>0) OR ($4='all' AND after_count>0 AND after_count=cardinality($2))) AS new_access FROM totals)
+    SELECT count(*) FILTER (WHERE old_access AND NOT new_access) AS lost,count(*) FILTER (WHERE NOT old_access AND new_access) AS gained,
+      count(*) FILTER (WHERE new_access) AS eligible FROM access")
+       .bind(&old_groups).bind(&f.groups).bind(&old_policy).bind(&f.policy).bind(enabled).bind(f.enabled).fetch_one(&s.pool).await?;
+    let preview = s
+        .ticket(
+            "preview",
+            &json!({"sid":admin.sid,"key":f.fingerprint(),"version":version}),
+            300,
+        )
+        .await?;
+    Ok(Json(
+        json!({"preview":preview,"lost":r.get::<i64,_>("lost"),"gained":r.get::<i64,_>("gained"),"eligible":r.get::<i64,_>("eligible")}),
+    ))
+}
+async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Result<Json<Value>> {
+    let admin = s.admin(&h).await?;
+    f.normalize(&s)?;
+    let new = f.id.is_empty();
+    let id = if new {
+        format!("dn7_{}", Uuid::new_v4().simple())
+    } else {
+        f.id.clone()
+    };
+    f.check_registration(&s).await?;
+    let mut output = json!({"id":id,"app_type":f.app_type});
+    let mut tx = s.pool.begin().await?;
+    let mut invalidate = !f.enabled;
+    if new {
+        let secret = opaque();
+        sqlx::query("INSERT INTO clients(id,product,name,environment,secret_hash,home,callbacks,app_type,sector) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+          .bind(&id).bind(&f.product).bind(&f.name).bind(&f.environment).bind(hash(&secret)).bind(&f.home).bind(&f.callbacks).bind(&f.app_type).bind(&f.sector).execute(&mut *tx).await?;
+        output["secret"] = json!(secret);
+    } else {
+        let p = s.take("preview", &f.preview).await?;
+        if field(&p, "key") != f.fingerprint() || field(&p, "sid") != admin.sid {
+            return Err(invalid_ticket());
+        }
+        let (version, changed, app_type,sector) = sqlx::query_as::<_, (i64, bool,String,Option<String>)>(
+            "SELECT version,environment<>$2 OR callbacks<>$3 OR required_scopes<>$4,app_type,sector FROM clients WHERE id=$1 FOR UPDATE",
+        )
+        .bind(&id)
+        .bind(&f.environment)
+        .bind(&f.callbacks)
+        .bind(&f.required_scopes)
+        .fetch_one(&mut *tx)
+        .await?;
+        f.ensure_identity(&app_type, sector.as_deref())?;
+        invalidate |= changed;
+        if version != number(&p, "version")? {
+            return Err(conflict("应用已变更，请重新预览"));
+        }
+    }
+    if !f.webhook.is_empty() {
+        let prev =
+            sqlx::query_scalar::<_, Option<String>>("SELECT webhook FROM clients WHERE id=$1")
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if prev.as_deref() != Some(&f.webhook) {
+            let key = opaque();
+            sqlx::query("UPDATE clients SET hook_key=$1 WHERE id=$2")
+                .bind(s.seal(&id, key.as_bytes())?)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            output["webhook_secret"] = json!(key);
+        }
+    }
+    sqlx::query("UPDATE clients SET product=$2,name=$3,environment=$4,home=$5,callbacks=$6,icon=NULLIF($7,''),description=$8,webhook=NULLIF($9,''),policy=$10,enabled=$11,logout_callbacks=$12,accent=$13,backchannel_logout_uri=NULLIF($14,''),required_scopes=$15,sector_identifier_uri=NULLIF($16,''),version=version+1 WHERE id=$1")
+        .bind(&id).bind(&f.product).bind(&f.name).bind(&f.environment).bind(&f.home).bind(&f.callbacks)
+        .bind(&f.icon).bind(&f.description).bind(&f.webhook).bind(&f.policy).bind(f.enabled).bind(&f.logout_callbacks).bind(&f.accent).bind(&f.backchannel_logout_uri).bind(&f.required_scopes).bind(&f.sector_identifier_uri).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM client_roles WHERE client_id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO client_roles(client_id,role_id) SELECT $1,unnest($2::uuid[])")
+        .bind(&id)
+        .bind(&f.groups)
+        .execute(&mut *tx)
+        .await?;
+    if !new {
+        if invalidate {
+            sqlx::query("DELETE FROM access_tokens WHERE client_id=$1")
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM app_sessions WHERE client_id=$1")
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("INSERT INTO outbox(client_id,user_id,kind,payload,state)
+             SELECT c.id,g.user_id,'access.changed','{}',CASE WHEN c.enabled AND c.webhook IS NOT NULL THEN 'queued' ELSE 'waiting' END
+             FROM clients c JOIN grants g ON c.id=g.client_id WHERE c.id=$1 AND c.app_type='internal' AND g.revoked_at IS NULL")
+           .bind(&id).execute(&mut *tx).await?;
+    }
+    sqlx::query(
+        "INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.client',$2,$3,$4)",
+    )
+    .bind(admin.id)
+    .bind(&id)
+    .bind(ip(&h))
+    .bind(
+        json!({"app_type":f.app_type,"required_scopes":f.required_scopes,
+            "migration_from":(!f.migration_from.is_empty()).then_some(&f.migration_from)}),
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(output))
+}
+async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let admin = s.admin(&h).await?;
+    let id = required(&v, "id", 80)?;
+    let action = field(&v, "action");
+    let mut tx = s.pool.begin().await?;
+    let row=sqlx::query("SELECT name,enabled,policy,EXISTS(SELECT 1 FROM client_roles WHERE client_id=$1) AS configured FROM clients WHERE id=$1 FOR UPDATE")
+        .bind(id).fetch_one(&mut *tx).await?;
+    let mut out = json!({"ok":true});
+    match action {
+        "pause" | "resume" => {
+            let policy: String = row.get("policy");
+            if action == "resume"
+                && (policy == "closed" || policy != "open" && !row.get::<bool, _>("configured"))
+            {
+                return Err(bad("请先配置应用准入条件"));
+            }
+            sqlx::query("UPDATE clients SET enabled=$1,version=version+1 WHERE id=$2")
+                .bind(action == "resume")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM access_tokens WHERE client_id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        "rotate" => {
+            let secret = opaque();
+            sqlx::query("UPDATE clients SET previous_hash=secret_hash,previous_until=now()+interval '1 hour',secret_hash=$2 WHERE id=$1")
+              .bind(id).bind(hash(&secret)).execute(&mut *tx).await?;
+            out["secret"] = json!(secret)
+        }
+        "revoke" => {
+            sqlx::query("UPDATE clients SET previous_hash=NULL,previous_until=NULL WHERE id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        "delete" => {
+            if !flag(&v, "confirm") || field(&v, "name") != row.get::<String, _>("name") {
+                return Err(bad("请再次确认应用名称"));
+            }
+            sqlx::query("DELETE FROM clients WHERE id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        _ => return Err(bad("请选择操作")),
+    }
+    sqlx::query("INSERT INTO audit(user_id,action,target,ip) VALUES($1,$2,$3,$4)")
+        .bind(admin.id)
+        .bind(format!("admin.client.{action}"))
+        .bind(id)
+        .bind(ip(&h))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(out))
+}
+pub fn routes() -> Router<State> {
+    Router::new()
+        .route("/admin/groups", get(groups).post(create_group))
+        .route("/admin/groups/{id}", get(members))
+        .route("/admin/groups/delete", post(delete_group))
+        .route("/admin/groups/member", post(change_member))
+        .route("/admin/apps", get(apps).post(save))
+        .route("/admin/apps/preview", post(preview))
+        .route("/admin/apps/change", post(change))
+}

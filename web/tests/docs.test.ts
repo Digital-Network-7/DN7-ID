@@ -1,0 +1,51 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {docType,mockPath,runMock,readIssuer,scenarios} from '../src/docRequests.ts'
+
+test('use the configured public issuer even behind a development proxy, without session cookies',async()=>{
+ const requested:string[]=[]
+ const transport:typeof fetch=async(input,options)=>{
+   requested.push(String(input))
+   assert.equal(options?.credentials,'omit')
+   assert.equal(options?.redirect,'error')
+   return Response.json({issuer:requested.length===1?'http://localhost:17170':'https://id.example.org/oidc'})
+ }
+ assert.equal(docType('?type=internal'),'internal')
+ assert.equal(docType('?type=other'),'authorized')
+ assert.equal(await readIssuer('internal',transport),'http://localhost:17170')
+ assert.equal(await readIssuer('authorized',transport),'https://id.example.org')
+ assert.deepEqual(requested,['/.well-known/openid-configuration','/oidc/.well-known/openid-configuration'])
+ for(const issuer of ['javascript:void(0)','https://id.example.org/wrong','https://id.example.org/oidc?x=1']){
+   await assert.rejects(()=>readIssuer('authorized',async()=>Response.json({issuer})))
+ }
+})
+test('sample URLs only contain documented selections and switches clear incompatible scenarios',()=>{
+ assert.equal(mockPath('authorized','userinfo','success',['profile','email']),'/api/v1/mock?app_type=authorized&endpoint=userinfo&scenario=success&scope=openid+profile+email')
+ assert.ok(mockPath('internal','userinfo','denied',[]).endsWith('scope=openid'))
+ assert.ok(scenarios('authorized','callback').includes('consent_required'))
+ assert.ok(!scenarios('internal','callback').includes('consent_required'))
+ assert.deepEqual(scenarios('authorized','id_token'),['success'])
+ assert.deepEqual(scenarios('authorized','revoke'),['success','invalid_client'])
+})
+test('the tester shows HTTP error responses and empty bodies and never submits user credentials',async()=>{
+ const url=mockPath('authorized','userinfo','expired',[])
+ let calls=0
+ const result=await runMock(url,async(input,options)=>{
+   calls++
+   assert.equal(String(input),url)
+   assert.equal(options?.credentials,'omit')
+   assert.equal(options?.redirect,'error')
+   assert.equal(options?.body,undefined)
+   assert.equal(new Headers(options?.headers).has('authorization'),false)
+   return Response.json({error:'invalid_token'},{status:401,headers:{'X-DN7-Mock':'true'}})
+ })
+ assert.equal(calls,1)
+ assert.equal(result.status,401)
+ assert.ok(result.text.includes('invalid_token'))
+ const empty=await runMock(mockPath('authorized','revoke','success',[]),async()=>new Response(null,{headers:{'x-dn7-mock':'true'}}))
+ assert.equal(empty.status,200)
+ assert.equal(empty.text,'')
+ await assert.rejects(()=>runMock(url,async()=>Response.json({arbitrary:'ignored'})))
+ await assert.rejects(()=>runMock('/oidc/userinfo',async()=>{calls++;return Response.json({})}))
+ assert.equal(calls,1)
+})

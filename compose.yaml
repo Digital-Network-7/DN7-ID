@@ -1,0 +1,158 @@
+name: dn7-id
+x-app: &app-image
+  image: dn7-id:local
+  build:
+    context: .
+    target: service
+  user: "${DN7_UID:-10001}:${DN7_GID:-10001}"
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:mode=1777,noexec,nosuid,size=32m"]
+
+services:
+  prepare:
+    <<: *app-image
+    profiles: ["setup"]
+    command: ["prepare-compose"]
+    network_mode: none
+    environment:
+      DN7_DEPLOY_DIR: /private
+    volumes:
+      - type: bind
+        source: ./secrets
+        target: /private
+        bind:
+          create_host_path: false
+
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dn7id
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg-root
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - database:/var/lib/postgresql/data
+    secrets:
+      - pg-root
+      - pg-app
+      - pg-backup
+      - source: pg-init
+        target: /docker-entrypoint-initdb.d/10-init.sql
+    networks: [data]
+    shm_size: 128mb
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "dn7id"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+
+  redis:
+    image: redis:7.4-bookworm
+    restart: unless-stopped
+    command: ["redis-server", "/run/secrets/redis-config"]
+    user: "999:999"
+    secrets: [redis-config]
+    read_only: true
+    tmpfs: ["/data:uid=999,gid=999,size=16m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(sed -n 's/^requirepass //p' /run/secrets/redis-config) redis-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  id:
+    <<: *app-image
+    restart: unless-stopped
+    command: ["serve"]
+    networks: [front, data]
+    ports:
+      - "127.0.0.1:${DN7_PORT:-7000}:7000"
+    pids_limit: 200
+    mem_limit: 1g
+    env_file:
+      - path: ./secrets/service.env
+        required: false
+    environment:
+      DN7_ISSUER: https://id.dn7.cn
+      DN7_BIND: 0.0.0.0:7000
+      DN7_ASSETS: /app/web
+      DN7_SECRETS: /run/secrets/identity
+      DATABASE_URL_FILE: /run/secrets/database-url
+      REDIS_URL_FILE: /run/secrets/redis-url
+      SMTP_PASSWORD_FILE: /run/secrets/smtp-password
+      DN7_BLOCKLIST: /run/secrets/blocklist
+      DN7_OWNER_FILE: /maintenance/owner-recovery.json
+    secrets: [identity, database-url, redis-url, smtp-password, blocklist]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/dn7-id", "healthcheck"]
+      interval: 20s
+      timeout: 7s
+      start_period: 25s
+      retries: 4
+    stop_grace_period: 35s
+
+  backup:
+    image: dn7-backup:local
+    build:
+      context: .
+      target: backup
+    command: ["backup-loop"]
+    user: "${DN7_UID:-10001}:${DN7_GID:-10001}"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777,noexec,nosuid,size=16m"]
+    restart: unless-stopped
+    networks: [data]
+    depends_on:
+      id: { condition: service_healthy }
+    secrets: [backup-url, backup-pub]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/backup-url
+      DN7_PG_BIN: /usr/lib/postgresql/17/bin
+      DN7_BACKUP_RECIPIENT: /run/secrets/backup-pub
+      DN7_BACKUP_DIR: /backups
+      DN7_BACKUP_REPLICA: /replica
+    volumes:
+      - type: bind
+        source: ./backups
+        target: /backups
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${DN7_REPLICA_PATH:?设置已挂载的独立异机备份目录}
+        target: /replica
+        bind: { create_host_path: false }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/dn7-id", "backup-health"]
+      interval: 10m
+      timeout: 15s
+      retries: 2
+      start_period: 30m
+
+volumes:
+  database:
+networks:
+  front: {}
+  data:
+    internal: true
+secrets:
+  blocklist: { file: ./secrets/blocklist.sha256 }
+  identity: { file: ./secrets/identity.json }
+  smtp-password: { file: ./secrets/smtp-password }
+  pg-root: { file: ./secrets/pg-root }
+  pg-app: { file: ./secrets/pg-app }
+  pg-backup: { file: ./secrets/pg-backup }
+  pg-init: { file: ./secrets/init.sql }
+  redis-config: { file: ./secrets/redis.conf }
+  redis-url: { file: ./secrets/redis-url }
+  database-url: { file: ./secrets/database-url }
+  backup-url: { file: ./secrets/backup-url }
+  backup-pub: { file: ./secrets/backup.pub }

@@ -1,0 +1,111 @@
+use dn7_id::{Config, State, app, jobs};
+use std::{env, net::SocketAddr, path::PathBuf};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "dn7_id=info".into()),
+        )
+        .init();
+    let command = env::args().nth(1).unwrap_or_else(|| "serve".into());
+    if command.starts_with("backup") || command == "restore" {
+        return dn7_id::backup::run(&command).await;
+    }
+    if command == "prepare-compose" {
+        return dn7_id::deploy::prepare();
+    }
+    if matches!(command.as_str(), "prepare-signing" | "activate-signing") {
+        let file = PathBuf::from(
+            env::var("DN7_SECRETS").unwrap_or_else(|_| "secrets/identity.json".into()),
+        );
+        Config::rotate_signing(&file, command == "activate-signing")?;
+        println!("签名密钥配置已更新，请重新加载实例并核对公开密钥。");
+        return Ok(());
+    }
+    if command == "init" {
+        let file = PathBuf::from(
+            env::var("DN7_SECRETS").unwrap_or_else(|_| "secrets/identity.json".into()),
+        );
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        Config::initialize(&file)?;
+        println!(
+            "已生成专用密钥文件 {}。仅在首次设置时使用 bootstrap 字段。",
+            file.display()
+        );
+        return Ok(());
+    }
+    if command == "healthcheck" {
+        let port = bind_addr()?.port();
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()?
+            .get(format!("http://127.0.0.1:{port}/healthz"))
+            .send()
+            .await?
+            .error_for_status()?;
+        return Ok(());
+    }
+    anyhow::ensure!(
+        matches!(
+            command.as_str(),
+            "serve" | "migrate" | "owner-recovery" | "owner-confirm"
+        ),
+        "unknown command"
+    );
+    let cfg = Config::read()?;
+    if command == "serve" {
+        anyhow::ensure!(
+            std::path::Path::new(&cfg.assets)
+                .join("index.html")
+                .is_file(),
+            "build the React assets before serving"
+        );
+    }
+    let local = cfg.local;
+    let state = State::connect(cfg).await?;
+    match command.as_str() {
+        "migrate" => return Ok(()),
+        "owner-recovery" | "owner-confirm" => {
+            return dn7_id::recovery::run(&state, command == "owner-confirm").await;
+        }
+        "serve" => {}
+        _ => anyhow::bail!("unknown command"),
+    }
+    let addr = bind_addr()?;
+    anyhow::ensure!(
+        !local || addr.ip().is_loopback(),
+        "development binding must be loopback"
+    );
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let job = tokio::spawn(jobs::worker(state.clone()));
+    tracing::info!(%addr,"DN7 ID listening");
+    axum::serve(
+        listener,
+        app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
+    job.abort();
+    state.pool.close().await;
+    Ok(())
+}
+fn bind_addr() -> anyhow::Result<SocketAddr> {
+    Ok(env::var("DN7_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:7000".into())
+        .parse()?)
+}
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("termination signal");
+        tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}

@@ -1,0 +1,357 @@
+//! DN7 ID. All privileged decisions are made by the server.
+mod account;
+mod admin;
+mod appeals;
+mod auth;
+pub mod backup;
+mod clients;
+mod codes;
+mod config;
+pub mod deploy;
+mod history;
+pub mod jobs;
+mod mail;
+#[cfg(test)]
+mod mail_tests;
+mod oidc;
+mod outbound;
+pub mod recovery;
+mod risk;
+pub mod rules;
+mod security;
+mod session;
+pub use config::Config;
+mod error;
+use error::*;
+mod crypto;
+use axum::{
+    Json, Router,
+    extract::{ConnectInfo, DefaultBodyLimit, Request},
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use crypto::{equal, hash, opaque};
+use redis::{
+    AsyncCommands,
+    aio::{ConnectionManager, ConnectionManagerConfig},
+};
+use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use tower_http::{
+    compression::CompressionLayer,
+    services::{ServeDir, ServeFile},
+    timeout::TimeoutLayer,
+};
+use uuid::Uuid;
+use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct List {
+    q: String,
+    page: u32,
+    view: String,
+}
+impl List {
+    fn offset(&self) -> i64 {
+        i64::from(self.page.max(1) - 1) * 30
+    }
+}
+fn page(mut rows: Vec<Value>, params: &List) -> Json<Value> {
+    let more = rows.len() > 30;
+    rows.truncate(30);
+    Json(json!({"items":rows,"page":params.page.max(1),"more":more}))
+}
+#[derive(Clone)]
+pub struct State {
+    pub pool: PgPool,
+    pub cfg: Arc<Config>,
+    redis: ConnectionManager,
+    webauthn: Arc<Webauthn>,
+    passwords: Arc<tokio::sync::Semaphore>,
+    appeal_slots: Arc<tokio::sync::Semaphore>,
+    media_slots: Arc<tokio::sync::Semaphore>,
+    dummy: Arc<str>,
+}
+impl State {
+    pub async fn connect(cfg: Config) -> anyhow::Result<Self> {
+        let origin = url::Url::parse(&cfg.issuer)?;
+        let webauthn = WebauthnBuilder::new(origin.host_str().unwrap(), &origin)?
+            .rp_name("DN7 ID")
+            .build()?;
+        let pool = PgPoolOptions::new()
+            .max_connections(24)
+            .min_connections(0)
+            .acquire_timeout(Duration::from_secs(4))
+            .after_connect(|c, _| {
+                Box::pin(async move {
+                    sqlx::query("SET statement_timeout = '12s'")
+                        .execute(&mut *c)
+                        .await?;
+                    sqlx::query("SET TIME ZONE 'Asia/Shanghai'")
+                        .execute(c)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&cfg.database)
+            .await?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        let redis = ConnectionManager::new_with_config(
+            redis::Client::open(cfg.redis.as_str())?,
+            ConnectionManagerConfig::new()
+                .set_connection_timeout(Duration::from_secs(3))
+                .set_response_timeout(Duration::from_secs(2)),
+        )
+        .await?;
+        let dummy = tokio::task::spawn_blocking(|| crypto::hash_sync(&opaque()))
+            .await?
+            .map_err(|_| anyhow::anyhow!("password initialization failed"))?;
+        Ok(Self {
+            pool,
+            cfg: Arc::new(cfg),
+            redis,
+            webauthn: Arc::new(webauthn),
+            passwords: Arc::new(tokio::sync::Semaphore::new(4)),
+            appeal_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            media_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            dummy: dummy.into(),
+        })
+    }
+    fn key(&self, kind: &str, k: &str) -> String {
+        format!("{}:{kind}:{}", self.cfg.namespace, hash(k))
+    }
+    async fn put(&self, kind: &str, k: &str, data: &Value, seconds: u64) -> Result<()> {
+        let name = self.key(kind, k);
+        let v = self.seal(&name, &serde_json::to_vec(data)?)?;
+        self.redis
+            .clone()
+            .set_ex::<_, _, ()>(name, v, seconds)
+            .await?;
+        Ok(())
+    }
+    async fn lookup(&self, kind: &str, k: &str, take: bool) -> Result<Option<Value>> {
+        let name = self.key(kind, k);
+        let v: Option<String> = redis::cmd(if take { "GETDEL" } else { "GET" })
+            .arg(&name)
+            .query_async(&mut self.redis.clone())
+            .await?;
+        match v {
+            Some(v) => Ok(Some(serde_json::from_slice(&self.open(&name, &v)?)?)),
+            None => Ok(None),
+        }
+    }
+    async fn take(&self, kind: &str, k: &str) -> Result<Value> {
+        if k.len() < 16 || k.len() > 180 {
+            return Err(invalid_ticket());
+        }
+        self.lookup(kind, k, true).await?.ok_or_else(invalid_ticket)
+    }
+    async fn ticket(&self, kind: &str, data: &Value, seconds: u64) -> Result<String> {
+        let t = opaque();
+        self.put(kind, &t, data, seconds).await?;
+        Ok(t)
+    }
+    async fn rate(&self, bucket: &str, key: &str, limit: i64, seconds: i64) -> Result<i64> {
+        let name = self.key(bucket, key);
+        let mut c = self.redis.clone();
+        let (count,): (i64,) = redis::pipe()
+            .atomic()
+            .cmd("INCR")
+            .arg(&name)
+            .cmd("EXPIRE")
+            .arg(&name)
+            .arg(seconds)
+            .arg("NX")
+            .ignore()
+            .query_async(&mut c)
+            .await?;
+        if count > limit {
+            return Err(slow());
+        }
+        Ok(count)
+    }
+    async fn audit(
+        &self,
+        uid: Option<i64>,
+        action: &str,
+        target: Option<&str>,
+        ip: &str,
+        detail: Value,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO audit(user_id,action,target,ip,detail) VALUES ($1,$2,$3,$4,$5)")
+            .bind(uid)
+            .bind(action)
+            .bind(target)
+            .bind(ip)
+            .bind(detail)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+fn head<'h>(h: &'h HeaderMap, k: &str) -> &'h str {
+    h.get(k).and_then(|s| s.to_str().ok()).unwrap_or_default()
+}
+fn ip(h: &HeaderMap) -> &str {
+    head(h, "x-dn7-peer")
+}
+async fn guard(
+    axum::extract::State(st): axum::extract::State<State>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let request_id = Uuid::new_v4().to_string();
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|p| p.0.ip());
+    let mut addr = peer
+        .map(|a| a.to_string())
+        .unwrap_or_else(|| "local".into());
+    if peer.is_some()
+        && peer == st.cfg.trusted_proxy
+        && let Ok(a) = head(req.headers(), "x-real-ip").parse::<std::net::IpAddr>()
+    {
+        addr = a.to_string()
+    }
+    req.headers_mut()
+        .insert("x-dn7-peer", HeaderValue::from_str(&addr).unwrap());
+    let region = if peer.is_some() && peer == st.cfg.trusted_proxy {
+        head(req.headers(), "x-dn7-region")
+            .chars()
+            .take(64)
+            .collect::<String>()
+    } else {
+        String::new()
+    };
+    req.headers_mut().remove("x-dn7-region");
+    if !region.is_empty()
+        && let Ok(v) = HeaderValue::from_str(&region)
+    {
+        req.headers_mut().insert("x-dn7-region", v);
+    }
+    let url = req.uri().path();
+    let protocol = url.starts_with("/oauth/") || url.starts_with("/oidc/");
+    let api = url.starts_with("/api/") || protocol || url == "/logout";
+    let token_response = matches!(url, "/oauth/token" | "/oidc/token");
+    let end_session = url == "/logout";
+    let asset = url.starts_with("/assets/");
+    let machine = protocol || url.starts_with("/api/v1/app/");
+    let write = !matches!(*req.method(), Method::GET | Method::HEAD);
+    let browser_write = api && !machine && !end_session && write;
+    let invalid = browser_write
+        && (head(req.headers(), "origin") != st.cfg.issuer
+            || head(req.headers(), "x-dn7-request") != "1");
+    let mut response = if invalid {
+        denied().into_response()
+    } else {
+        next.run(req).await
+    };
+    if asset && head(response.headers(), "content-type").starts_with("text/html") {
+        response = StatusCode::NOT_FOUND.into_response();
+    }
+    let status = response.status();
+    if api
+        && (status.is_client_error() || status.is_server_error())
+        && !head(response.headers(), "content-type").starts_with("application/json")
+    {
+        response = Error(
+            status,
+            "invalid_request",
+            match status {
+                StatusCode::PAYLOAD_TOO_LARGE => "提交的数据过大",
+                StatusCode::METHOD_NOT_ALLOWED => "该接口不支持所用的请求方法",
+                StatusCode::REQUEST_TIMEOUT => "操作超时，请重试",
+                _ => "请求格式不正确",
+            },
+        )
+        .into_response();
+    }
+    let headers = response.headers_mut();
+    if token_response {
+        headers.insert("pragma", HeaderValue::from_static("no-cache"));
+    }
+    headers.insert("x-request-id", HeaderValue::from_str(&request_id).unwrap());
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert("content-security-policy",HeaderValue::from_static("default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; font-src 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'"));
+    if !st.cfg.local {
+        headers.insert(
+            "strict-transport-security",
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
+    headers.insert(
+        "cache-control",
+        HeaderValue::from_static(if api {
+            "no-store"
+        } else if asset && status.is_success() {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }),
+    );
+    response
+}
+async fn health(axum::extract::State(st): axum::extract::State<State>) -> Result<Json<Value>> {
+    sqlx::query("SELECT 1").execute(&st.pool).await?;
+    redis::cmd("PING")
+        .query_async::<String>(&mut st.redis.clone())
+        .await?;
+    Ok(Json(json!({"status":"ok"})))
+}
+pub fn app(st: State) -> Router {
+    let files = ServeDir::new(&st.cfg.assets)
+        .fallback(ServeFile::new(format!("{}/index.html", st.cfg.assets)));
+    Router::new()
+        .route("/healthz", get(health))
+        .merge(oidc::routes())
+        .nest(
+            "/api/v1",
+            session::routes()
+                .merge(auth::routes())
+                .merge(risk::routes())
+                .merge(codes::routes())
+                .merge(appeals::routes())
+                .merge(account::routes())
+                .merge(admin::routes())
+                .merge(security::routes())
+                .merge(clients::routes())
+                .merge(jobs::routes())
+                .merge(mail::routes()),
+        )
+        .fallback(move |req: Request| {
+            let mut files = files.clone();
+            async move {
+                let path = req.uri().path();
+                if path.starts_with("/api/")
+                    || path.starts_with("/oauth/")
+                    || path.starts_with("/oidc/")
+                    || path.starts_with("/.well-known/")
+                    || matches!(path, "/api" | "/oauth" | "/oidc")
+                {
+                    return Error(StatusCode::NOT_FOUND, "not_found", "接口不存在").into_response();
+                }
+                match files.try_call(req).await {
+                    Ok(v) => v.into_response(),
+                    Err(_) => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        })
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(25),
+        ))
+        .layer(CompressionLayer::new())
+        .layer(middleware::from_fn_with_state(st.clone(), guard))
+        .with_state(st)
+}

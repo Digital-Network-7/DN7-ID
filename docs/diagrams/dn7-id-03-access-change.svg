@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="986" viewBox="0 0 390 986" role="img" aria-labelledby="title desc" lang="zh-CN" fill="none" style="background:transparent">
+<title id="title">身份组变更后失去权限</title>
+<desc id="desc">管理员移除网站维护组成员资格。异步通知与实时鉴权独立。下次受保护请求被拒绝，其他网站登录不受影响。</desc>
+<style>
+svg{background:transparent}
+text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#253b50;font-weight:450}
+.title,.actor,.count,.section{font-weight:620}
+.count{letter-spacing:1.2px}
+.sub{fill:#536981}
+.tech{font-weight:530;font-variant-numeric:tabular-nums}
+path{fill:none;stroke:#8299b0;stroke-width:1;stroke-linejoin:round;stroke-linecap:round}
+.rule{opacity:.42}
+.rail{opacity:.58;stroke-dasharray:2 4}
+.cap{stroke-width:1.6}
+.line{stroke-width:1.55}
+.reply{stroke-dasharray:5 4}
+.sectionline{opacity:.58}
+text.blue{fill:#296499} text.green{fill:#167367} text.red{fill:#a04f3d}
+path.blue{stroke:#296499} path.green{stroke:#167367} path.red{stroke:#a04f3d}
+@media (prefers-color-scheme:dark){
+ text{fill:#c3d0df} .sub{fill:#9eafc2}
+ text.blue{fill:#87add2} text.green{fill:#7cbba9} text.red{fill:#dfa28d}
+ path{stroke:#7e96ad}
+ path.blue{stroke:#87add2} path.green{stroke:#7cbba9} path.red{stroke:#dfa28d}
+}
+</style>
+<text fill="#627d94" class="title" x="15" y="30" font-size="21" text-anchor="start">身份组变更后失去权限</text>
+<text fill="#627d94" class="count blue" x="374" y="29" font-size="13" text-anchor="end">03 / 03</text>
+<text fill="#627d94" class="sub" x="15" y="56" font-size="14" text-anchor="start">用户之前已登录 dist，原访问令牌仍在有效期内</text>
+<path fill="none" stroke="#7392ae" class="rule" d="M15 71 H375"/>
+<text fill="#627d94" class="actor" x="46" y="98" font-size="15.5" text-anchor="middle">浏览器</text>
+<path fill="none" stroke="#7392ae" class="cap blue" d="M16 109 h60"/>
+<text fill="#627d94" class="actor" x="195" y="98" font-size="15.5" text-anchor="middle">dist 后端</text>
+<path fill="none" stroke="#7392ae" class="cap blue" d="M165 109 h60"/>
+<text fill="#627d94" class="actor" x="344" y="98" font-size="15.5" text-anchor="middle">DN7 ID</text>
+<path fill="none" stroke="#7392ae" class="cap blue" d="M314 109 h60"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 111 V120"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 111 V120"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 111 V120"/>
+<path fill="none" stroke="#7392ae" class="sectionline green" d="M15 136 H118 M272 136 H375"/>
+<text fill="#627d94" class="section green" x="195" y="141" font-size="14.3" text-anchor="middle">变更前 · 允许访问</text>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 157 V199"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 157 V199"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 157 V199"/>
+<text fill="#627d94" class="label" x="120.5" y="179" font-size="15" text-anchor="middle">访问管理页面</text>
+<path fill="none" stroke="#7392ae" class="line blue" d="M47 189 H194"/>
+<path fill="none" stroke="#7392ae" class="line blue" d="M187 185 L194 189 l-7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 199 V241"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 199 V241"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 199 V241"/>
+<text fill="#627d94" class="label" x="269.5" y="221" font-size="15" text-anchor="middle">实时检查权限</text>
+<path fill="none" stroke="#7392ae" class="line blue" d="M196 231 H343"/>
+<path fill="none" stroke="#7392ae" class="line blue" d="M336 227 L343 231 l-7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 241 V283"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 241 V283"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 241 V283"/>
+<text fill="#627d94" class="green tech" x="269.5" y="263" font-size="13.4" text-anchor="middle">active=true</text>
+<path fill="none" stroke="#7392ae" class="line green reply" d="M343 273 H196"/>
+<path fill="none" stroke="#7392ae" class="line green" d="M203 269 L196 273 l7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 283 V344"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 283 V344"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 283 V344"/>
+<text fill="#627d94" class="green" x="120.5" y="305" font-size="15" text-anchor="middle">业务权限通过</text>
+<text fill="#627d94" class="green" x="120.5" y="324" font-size="15" text-anchor="middle">显示管理页面</text>
+<path fill="none" stroke="#7392ae" class="line green reply" d="M194 334 H47"/>
+<path fill="none" stroke="#7392ae" class="line green" d="M54 330 L47 334 l7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 344 V353"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 344 V353"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 344 V353"/>
+<path fill="none" stroke="#7392ae" class="sectionline blue" d="M15 369 H123 M267 369 H375"/>
+<text fill="#627d94" class="section blue" x="195" y="374" font-size="14.3" text-anchor="middle">管理员变更身份组</text>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 390 V451"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 390 V451"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 390 V393"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 445 V451"/>
+<text fill="#627d94" class="label" x="332" y="412" font-size="15" text-anchor="end">将用户移出「网站维护」组</text>
+<text fill="#627d94" class="label" x="332" y="431" font-size="15" text-anchor="end">新的准入结果立即生效</text>
+<path fill="none" stroke="#7392ae" class="line blue" d="M344 424 h17 q9 0 9 8.5 t-9 8.5 h-16"/>
+<path fill="none" stroke="#7392ae" class="line blue" d="M351 437 l-6 4 6 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 451 V531"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 451 V531"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 451 V531"/>
+<text fill="#627d94" class="label" x="269.5" y="473" font-size="15" text-anchor="middle">异步通知</text>
+<text fill="#627d94" class="label tech" x="269.5" y="492" font-size="13.4" text-anchor="middle">access.changed</text>
+<text fill="#627d94" class="label" x="269.5" y="511" font-size="15" text-anchor="middle">提醒重新鉴权</text>
+<path fill="none" stroke="#7392ae" class="line blue reply" d="M343 521 H196"/>
+<path fill="none" stroke="#7392ae" class="line blue" d="M203 517 L196 521 l7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 531 V540"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 531 V540"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 531 V540"/>
+<path fill="none" stroke="#7392ae" class="sectionline red" d="M15 556 H96 M294 556 H375"/>
+<text fill="#627d94" class="section red" x="195" y="561" font-size="14.3" text-anchor="middle">下一次请求 · 无须等通知</text>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 577 V638"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 577 V638"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 577 V638"/>
+<text fill="#627d94" class="label" x="120.5" y="599" font-size="15" text-anchor="middle">读取受限数据</text>
+<text fill="#627d94" class="label" x="120.5" y="618" font-size="15" text-anchor="middle">或提交管理操作</text>
+<path fill="none" stroke="#7392ae" class="line blue" d="M47 628 H194"/>
+<path fill="none" stroke="#7392ae" class="line blue" d="M187 624 L194 628 l-7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 638 V718"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 638 V718"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 638 V718"/>
+<text fill="#627d94" class="label" x="269.5" y="660" font-size="15" text-anchor="middle">携带应用凭据和</text>
+<text fill="#627d94" class="label" x="269.5" y="679" font-size="15" text-anchor="middle">原访问令牌</text>
+<text fill="#627d94" class="label tech" x="269.5" y="698" font-size="13.4" text-anchor="middle">/oauth/introspect</text>
+<path fill="none" stroke="#7392ae" class="line blue" d="M196 708 H343"/>
+<path fill="none" stroke="#7392ae" class="line blue" d="M336 704 L343 708 l-7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 718 V779"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 718 V779"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 718 V721"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 773 V779"/>
+<text fill="#627d94" class="label" x="332" y="740" font-size="15" text-anchor="end">会话和令牌仍有效</text>
+<text fill="#627d94" class="label" x="332" y="759" font-size="15" text-anchor="end">当前身份组已不符合准入要求</text>
+<path fill="none" stroke="#7392ae" class="line blue" d="M344 752 h17 q9 0 9 8.5 t-9 8.5 h-16"/>
+<path fill="none" stroke="#7392ae" class="line blue" d="M351 765 l-6 4 6 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 779 V840"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 779 V840"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 779 V840"/>
+<text fill="#627d94" class="red tech" x="269.5" y="801" font-size="13.4" text-anchor="middle">active=false</text>
+<text fill="#627d94" class="red tech" x="269.5" y="820" font-size="13.4" text-anchor="middle">access_denied</text>
+<path fill="none" stroke="#7392ae" class="line red reply" d="M343 830 H196"/>
+<path fill="none" stroke="#7392ae" class="line red" d="M203 826 L196 830 l7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 840 V901"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 840 V901"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 840 V901"/>
+<text fill="#627d94" class="red" x="120.5" y="862" font-size="15" text-anchor="middle">拒绝执行操作</text>
+<text fill="#627d94" class="red" x="120.5" y="881" font-size="15" text-anchor="middle">建议返回 403</text>
+<path fill="none" stroke="#7392ae" class="line red reply" d="M194 891 H47"/>
+<path fill="none" stroke="#7392ae" class="line red" d="M54 887 L47 891 l7 4"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M46 901 V906"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M195 901 V906"/>
+<path fill="none" stroke="#7392ae" class="rail" d="M344 901 V906"/>
+<path fill="none" stroke="#7392ae" class="rule" d="M15 919 H375"/>
+<text fill="#627d94" class="actor" x="195" y="945" font-size="14" text-anchor="middle">通知即使延迟，实时鉴权仍会拒绝请求。</text>
+<text fill="#627d94" class="sub" x="195" y="966" font-size="14" text-anchor="middle">DN7 ID 和其他仍有权限的网站保持登录。</text>
+</svg>

@@ -1,0 +1,319 @@
+use crate::*;
+use axum::{extract::State as S, http::header, routing::post};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::Row;
+
+#[derive(Clone, sqlx::FromRow, Serialize)]
+pub struct Viewer {
+    pub id: i64,
+    pub username: String,
+    pub nickname: String,
+    pub owner: bool,
+    pub email: Option<String>,
+    pub avatar: Option<String>,
+    pub totp_enabled: bool,
+    pub keys: i64,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip)]
+    pub authenticated_at: DateTime<Utc>,
+    pub renamed_at: Option<DateTime<Utc>>,
+    pub device: String,
+    pub remembered: bool,
+    pub current: Uuid,
+    #[serde(skip)]
+    pub sid: String,
+    #[serde(skip)]
+    pub auth_version: i64,
+}
+pub fn cookie<'a>(s: &State, h: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let key = if s.cfg.local {
+        format!("dn7_{name}")
+    } else {
+        format!("__Host-dn7_{name}")
+    };
+    head(h, "cookie")
+        .split(';')
+        .filter_map(|c| c.trim().split_once('='))
+        .find_map(|(k, v)| {
+            (k == key
+                && (24..=96).contains(&v.len())
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+            .then_some(v)
+        })
+}
+pub(crate) fn set_cookie(s: &State, h: &mut HeaderMap, name: &str, value: &str, lifetime: i64) {
+    let (prefix, secure) = if s.cfg.local {
+        ("", "")
+    } else {
+        ("__Host-", "; Secure")
+    };
+    let contents = format!(
+        "{prefix}dn7_{name}={value}; Path=/; Max-Age={lifetime}; HttpOnly; SameSite=Lax{secure}"
+    );
+    h.append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&contents).expect("generated cookie value"),
+    );
+}
+
+pub fn device_info(h: &HeaderMap) -> (&'static str, &'static str, &'static str) {
+    let ua = head(h, "user-agent");
+    let os = if ua.contains("Android") {
+        "Android"
+    } else if ua.contains("iPhone") || ua.contains("iPad") {
+        "iOS / iPadOS"
+    } else if ua.contains("Windows") {
+        "Windows"
+    } else if ua.contains("Mac") {
+        "macOS"
+    } else if ua.contains("Linux") {
+        "Linux"
+    } else {
+        "未知系统"
+    };
+    let browser = if ua.contains("Edg/") {
+        "Edge"
+    } else if ua.contains("Firefox") || ua.contains("FxiOS") {
+        "Firefox"
+    } else if ua.contains("Chrome") || ua.contains("CriOS") {
+        "Chrome"
+    } else if ua.contains("Safari") {
+        "Safari"
+    } else {
+        "其他浏览器"
+    };
+    (rules::device(ua), os, browser)
+}
+
+impl State {
+    pub(crate) async fn session_by_hash(&self, sid: &str) -> Result<Viewer> {
+        let mut cache = self.redis.clone();
+        let exists = cache.exists::<_, bool>(self.key("active", sid));
+        let user=sqlx::query_as::<_,Viewer>(
+            "SELECT u.id,u.username,u.nickname,u.owner,u.email,u.avatar,u.totp IS NOT NULL AS totp_enabled,
+             (SELECT count(*) FROM security_keys k WHERE k.user_id=u.id) AS keys,u.created_at,u.renamed_at,
+             s.device,s.remembered,s.ref AS current,s.sid,u.auth_version,
+             s.authenticated_at
+             FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.sid=$1 AND s.expires_at>now()
+             AND s.last_seen > now()-CASE WHEN s.remembered THEN interval '7 days' ELSE interval '30 minutes' END
+             AND u.removed_at IS NULL AND u.deleting_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())"
+        ).bind(sid).fetch_optional(&self.pool);
+        let (live, viewer) = tokio::join!(exists, user);
+        if !live? {
+            return Err(unauth());
+        }
+        viewer?.ok_or_else(unauth)
+    }
+    pub(crate) async fn viewer(&self, h: &HeaderMap) -> Result<Viewer> {
+        let raw = cookie(self, h, "session").ok_or_else(unauth)?;
+        self.session_by_hash(&hash(raw)).await
+    }
+    pub(crate) async fn admin(&self, h: &HeaderMap) -> Result<Viewer> {
+        let who = self.viewer(h).await?;
+        if !who.owner {
+            return Err(denied());
+        }
+        Ok(who)
+    }
+    pub(crate) async fn touch(&self, sid: &str) -> Result<()> {
+        let updated=sqlx::query("UPDATE sessions SET last_seen=now() WHERE sid=$1 AND expires_at>now() AND last_seen>now()-CASE WHEN remembered THEN interval '7 days' ELSE interval '30 minutes' END")
+            .bind(sid).execute(&self.pool).await?;
+        if updated.rows_affected() != 1 {
+            return Err(unauth());
+        }
+        Ok(())
+    }
+    pub(crate) async fn close_session(&self, sid: &str, why: &str) -> Result<()> {
+        sqlx::query(
+            "WITH removed AS (DELETE FROM sessions WHERE sid=$1 RETURNING user_id,ref)
+           INSERT INTO audit(user_id,action,target) SELECT user_id,$2,ref::text FROM removed",
+        )
+        .bind(sid)
+        .bind(why)
+        .execute(&self.pool)
+        .await?;
+        self.redis
+            .clone()
+            .del::<_, ()>(self.key("active", sid))
+            .await?;
+        Ok(())
+    }
+}
+async fn status(S(s): S<State>, h: HeaderMap) -> Result<Response> {
+    let who = match s.viewer(&h).await {
+        Ok(v) => Some(v),
+        Err(e) if e.0 == StatusCode::UNAUTHORIZED => None,
+        Err(e) => return Err(e),
+    };
+    let mut hint = None;
+    if who.is_none()
+        && let Some(k) = cookie(&s, &h, "hint")
+        && let Some(id) = s.lookup("hint", k, false).await?.and_then(|v| v.as_i64())
+    {
+        hint = sqlx::query_scalar::<_, String>(
+            "SELECT username FROM users WHERE id=$1 AND removed_at IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&s.pool)
+        .await?;
+    }
+    let forced = if who.is_none()
+        && let Some(raw) = cookie(&s, &h, "session")
+    {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM revoked_sessions WHERE sid=$1 AND expires_at>now())",
+        )
+        .bind(hash(raw))
+        .fetch_one(&s.pool)
+        .await?
+    } else {
+        false
+    };
+    let first = who.is_none()
+        && sqlx::query_scalar::<_, bool>("SELECT registrations=0 FROM platform")
+            .fetch_one(&s.pool)
+            .await?;
+    let appeal = if let Some(user) = &who {
+        sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'state',state,'due',due)
+            FROM appeals WHERE user_id=$1 AND state IN ('waiting','ready','disputed') ORDER BY created_at DESC LIMIT 1")
+            .bind(user.id).fetch_optional(&s.pool).await?
+    } else {
+        None
+    };
+    let response = Json(
+        json!({"user":who,"appeal":appeal,"forced":forced,"setup_required":first,"hint":hint,"version":s.cfg.contract,"mail":s.cfg.smtp.is_some()}),
+    ).into_response();
+    Ok(response)
+}
+async fn activity(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
+    let v = s.viewer(&h).await?;
+    s.touch(&v.sid).await?;
+    Ok(ok())
+}
+async fn logout(S(s): S<State>, h: HeaderMap) -> Result<Response> {
+    if let Some(raw) = cookie(&s, &h, "session") {
+        let sid = hash(raw);
+        s.close_session(&sid, "logout").await?;
+    }
+    let mut r = ok().into_response();
+    set_cookie(&s, r.headers_mut(), "session", "", 0);
+    Ok(r)
+}
+// Device categories are labels. Independent browsers keep independent sessions.
+pub async fn issue(
+    s: &State,
+    h: &HeaderMap,
+    id: i64,
+    version: i64,
+    remember: bool,
+) -> Result<Response> {
+    issue_with_registration(s, h, id, version, remember, "", None).await
+}
+pub async fn issue_registration(
+    s: &State,
+    h: &HeaderMap,
+    id: i64,
+    remember: bool,
+    email: &str,
+    backup: Option<Vec<String>>,
+) -> Result<Response> {
+    issue_with_registration(s, h, id, 1, remember, email, backup).await
+}
+async fn issue_with_registration(
+    s: &State,
+    h: &HeaderMap,
+    id: i64,
+    version: i64,
+    remember: bool,
+    email: &str,
+    backup: Option<Vec<String>>,
+) -> Result<Response> {
+    let (device, os, browser) = device_info(h);
+    let mut tx = s.pool.begin().await?;
+    let row=sqlx::query("SELECT auth_version,banned_until>now() AS banned,deleting_at,owner,(totp IS NOT NULL OR EXISTS (SELECT 1 FROM security_keys WHERE user_id=users.id)) AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
+        .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(incorrect)?;
+    if row.get::<i64, _>("auth_version") != version
+        || row.get::<Option<bool>, _>("banned") == Some(true)
+    {
+        return Err(denied());
+    }
+    if row.get::<bool, _>("owner") && !row.get::<bool, _>("mfa") {
+        return Err(denied());
+    }
+    let proof = json!({"id":id,"ver":version,"remember":remember,"device":device});
+    if let Some(start) = row.get::<Option<DateTime<Utc>>, _>("deleting_at") {
+        if Utc::now() >= start + chrono::Duration::days(15) {
+            return Err(denied());
+        }
+        let t = s.ticket("restore", &proof, 300).await?;
+        return Ok(Json(json!({"status":"restore","ticket":t,"since":start})).into_response());
+    }
+    let raw = opaque();
+    let sid = hash(&raw);
+    let ttl = if remember { 2592000_i64 } else { 43200_i64 };
+    sqlx::query("INSERT INTO sessions(sid,user_id,device,remembered,ip,os,browser,expires_at,region) VALUES($1,$2,$3,$4,$5,$6,$7,now()+$8::bigint*interval '1 second',$9)")
+       .bind(&sid).bind(id).bind(device).bind(remember).bind(ip(h)).bind(os).bind(browser).bind(ttl).bind(head(h,"x-dn7-region")).execute(&mut *tx).await?;
+    history::login(s, h, &mut tx, id).await?;
+    sqlx::query("INSERT INTO audit(user_id,action,ip,detail) VALUES($1,'login',$2,$3)")
+        .bind(id)
+        .bind(ip(h))
+        .bind(json!({"device":device,"browser":browser,"os":os}))
+        .execute(&mut *tx)
+        .await?;
+    s.redis
+        .clone()
+        .set_ex::<_, _, ()>(s.key("active", &sid), id, ttl as u64)
+        .await?;
+    tx.commit().await?;
+    let me = s.session_by_hash(&sid).await?;
+    let pending = if email.is_empty() {
+        None
+    } else {
+        mail::start_email(s, &me, email).await.ok()
+    };
+    let mut response=Json(json!({"status":"ok","user":me,"codes":backup,"verify_email":pending,"email_pending":!email.is_empty()&&pending.is_none()})).into_response();
+    set_cookie(s, response.headers_mut(), "session", &raw, ttl);
+    if let Some(key) = cookie(s, h, "watch") {
+        s.put("browser-login", &hash(key), &json!(true), 43200)
+            .await?;
+        set_cookie(s, response.headers_mut(), "watch", "", 0);
+    }
+    if let Some(k) = cookie(s, h, "hint") {
+        s.redis.clone().del::<_, ()>(s.key("hint", k)).await?;
+    }
+    if remember {
+        let hint = s.ticket("hint", &json!(id), 2592000).await?;
+        set_cookie(s, response.headers_mut(), "hint", &hint, 2592000);
+    } else {
+        set_cookie(s, response.headers_mut(), "hint", "", 0);
+    }
+    Ok(response)
+}
+async fn finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+    crate::auth::guest(&s, &h).await?;
+    let t = s.take("restore", field(&v, "ticket")).await?;
+    if field(&t, "device") != device_info(&h).0 {
+        return Err(denied());
+    }
+    let id = number(&t, "id")?;
+    let ver = number(&t, "ver")?;
+    {
+        let r=sqlx::query("UPDATE users SET deleting_at=NULL WHERE id=$1 AND auth_version=$2 AND deleting_at>now()-interval '15 days' AND removed_at IS NULL")
+            .bind(id).bind(ver).execute(&s.pool).await?;
+        if r.rows_affected() != 1 {
+            return Err(invalid_ticket());
+        }
+        s.audit(Some(id), "account.restored", None, ip(&h), json!({}))
+            .await?;
+    }
+    issue(&s, &h, id, ver, flag(&t, "remember")).await
+}
+pub fn routes() -> Router<State> {
+    Router::new()
+        .route("/session", get(status))
+        .route("/session/activity", post(activity))
+        .route("/auth/logout", post(logout))
+        .route("/auth/restore", post(finish))
+}

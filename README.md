@@ -1,0 +1,74 @@
+# DN7 ID
+
+第七网络的统一身份认证服务。用户在一个账号中心管理资料、验证方式和登录设备。应用通过 OpenID Connect（OIDC）接入，DN7 ID 决定用户能否登录该应用，应用自行管理业务数据和功能权限。
+
+[应用接入指南](docs/应用接入指南.md) · [接口索引](docs/接口索引.md) · [部署与运维](docs/部署与运维.md)
+
+## 选择接入方式
+
+目前支持能在后端保管客户端密钥的网站。两类应用都使用授权码流程和 PKCE（S256），可以按身份组限制准入。接入方式由管理员创建应用时指定，与网站域名无关。
+
+| | 内部应用 | 授权应用 |
+| --- | --- | --- |
+| 适用场景 | 支持统一登录、退出与实时鉴权的自有服务 | 使用通用 OIDC 插件或独立管理会话的网站 |
+| 登录与资料 | 可自动单点登录，按申请范围自动授权 | 用户主动登录，首次使用及申请新资料时确认授权 |
+| 用户关联 | 永久数字 ID，`sub` 为十进制字符串 | 使用 `(iss, sub)`，`sub` 为站点专属标识 |
+| 退出 | 用户确认后，DN7 ID 和内部应用统一退出 | 仅退出该网站的本地会话 |
+| 发现文档 | `/.well-known/openid-configuration` | `/oidc/.well-known/openid-configuration` |
+
+例如，下载站可以公开提供文件，同时将管理后台注册为单独的内部应用，仅允许「网站维护」组登录。后台在处理受保护请求时检查令牌和准入状态，具体的发布权限由下载站管理。
+
+## 本地启动
+
+准备 Rust 1.90 或更新版本、OpenSSL 开发库、Node.js 24、npm、PostgreSQL 17 和 Redis 7.4。以下命令适用于 macOS 和 Linux，请使用普通用户，在仓库根目录执行。
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+
+export DN7_LOCAL_PG="$(pg_config --bindir)"
+export DN7_LOCAL_REDIS="$(command -v redis-server)"
+cargo run --locked --example dn7-local
+```
+
+`DN7_LOCAL_PG` 应指向含 `initdb` 和 `pg_ctl` 的 PostgreSQL 17 目录，`DN7_LOCAL_REDIS` 应指向 `redis-server` 可执行文件。如果系统安装了多个版本，请直接指定绝对路径。
+
+1. 启动器在本机启动独立的 PostgreSQL 和 Redis，分别使用端口 `56273` 和 `56274`。身份服务监听 `127.0.0.1:17170`。
+2. 打开 [DN7 ID](http://localhost:17170/)，在本机读取 `.local/development/bootstrap.txt` 的一次性初始凭据，绑定验证器并创建首位管理员。系统没有默认密码。
+3. 从[账号中心](http://localhost:17170/account/)管理个人资料、验证器、安全密钥、设备与关联应用。从[管理后台](http://localhost:17170/admin/)管理用户、应用、身份组、账号申诉和安全记录。
+4. 按 Ctrl+C 停止服务。开发数据库和身份密钥保留在 `.local/development/`。本地启动器不发送邮件，邮件相关流程需另行配置 SMTP。
+
+### 接入联调
+
+启动后打开[技术文档](http://localhost:17170/docs)，选择应用类型即可查看当前环境的签发方、端点和请求示例。也可以直接检查服务与模拟接口。
+
+```sh
+curl -fsS http://localhost:17170/healthz
+curl -fsS http://localhost:17170/api/v1/mock
+```
+
+模拟接口无需登录，只返回示例响应，不读取真实用户数据、不签发有效令牌。请勿向它发送凭据。
+
+## 开发与测试
+
+| 目录 | 内容 |
+| --- | --- |
+| [src/](src/) | Rust、Axum 和 Tokio 服务，包含认证、会话、OIDC、风控与后台接口 |
+| [web/src/](web/src/) | React、TypeScript 和 Vite 前端，包含认证页面、账号中心与管理后台 |
+| [migrations/](migrations/) | 服务启动时由 SQLx 执行的 PostgreSQL 迁移 |
+| [tests/](tests/) · [web/tests/](web/tests/) | 后端业务流程与前端交互测试 |
+
+安装前端依赖后，在仓库根目录运行常规检查。
+
+```sh
+npm --prefix web test
+cargo test --locked
+```
+
+需要独立数据库和 Redis 的集成测试默认跳过。运行前须准备隔离的本机测试实例，配置 `TEST_DATABASE_URL` 和 `TEST_REDIS_URL`。部分用例还需要 PostgreSQL 客户端工具及已构建的前端。不要连接生产库或日常使用的开发库。
+
+## 部署与配置
+
+正式签发方为 `https://id.dn7.cn` 和 `https://id.dn7.cn/oidc`。本地开发使用 `localhost`。正式部署请按[部署与运维](docs/部署与运维.md)配置 Docker Compose、HTTPS、邮件、密钥和异机备份。
+
+仓库提供 [.env.example](.env.example) 和部署模板。每个环境独立生成凭据。请勿提交实际的 `.env`、`.local/`、`secrets/`、备份、日志、用户资料或测试数据。

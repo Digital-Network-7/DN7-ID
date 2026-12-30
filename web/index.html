@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#245ce6" />
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <link rel="stylesheet" href="/src/launch.css" />
+    <title>DN7 ID · 第七网络统一账号</title>
+  </head>
+  <body>
+    <div id="dn7-launch" hidden>
+      <div class="dn7-stack">
+        <div class="dn7-stage" aria-hidden="true">
+          <svg viewBox="0 0 480 160" fill="none" focusable="false">
+            <defs>
+              <g id="dn7-traces">
+                <path pathLength="100" d="M54 30h64l30 30h58"/>
+                <path pathLength="100" d="M10 80h196"/>
+                <path pathLength="100" d="M54 130h64l30-30h58"/>
+              </g>
+              <g id="dn7-pins">
+                <circle cx="54" cy="30" r="3"/><circle cx="10" cy="80" r="3"/><circle cx="54" cy="130" r="3"/>
+              </g>
+            </defs>
+            <g class="dn7-bus">
+              <use href="#dn7-traces"/><use href="#dn7-pins"/>
+              <use class="dn7-pulse" href="#dn7-traces"/>
+            </g>
+            <g class="dn7-bus" transform="translate(480 0) scale(-1 1)">
+              <use href="#dn7-traces"/><use href="#dn7-pins"/>
+              <use class="dn7-pulse" href="#dn7-traces"/>
+            </g>
+          </svg>
+          <div class="dn7-chip">
+            <div><img src="/mark.svg" width="80" height="80" alt="" fetchpriority="high" /></div>
+          </div>
+        </div>
+        <div class="dn7-wordmark" lang="en">DN7 <b>ID</b></div>
+        <div id="dn7-phase" role="status" aria-live="polite" aria-atomic="true">正在载入页面</div>
+        <div class="dn7-steps" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <a class="dn7-reload" href="">重新加载</a>
+      </div>
+    </div>
+    <div id="root">
+      <noscript>请启用 JavaScript 后重新加载页面。</noscript>
+      <p class="dn7-wait dn7-timeout">页面加载时间较长，<a href="">重新加载</a></p>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

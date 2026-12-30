@@ -114,10 +114,10 @@ jobs:
             sha256sum "${files[@]}"
             echo '```'
           } > "$RUNNER_TEMP/notes.md"
-          flags=()
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag)
           if [[ "$tag" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "DN7 ID $tag" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          gh release create "$tag" "${files[@]}" "${flags[@]}" \
+            --title "DN7 ID $tag" --notes-file "$RUNNER_TEMP/notes.md"
 
   # A Release created with GITHUB_TOKEN does not trigger another release workflow.
   sync:

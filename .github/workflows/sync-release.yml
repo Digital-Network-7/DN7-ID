@@ -51,6 +51,6 @@ jobs:
           public-key: '0cb1d2202aefcf160317b9270706db522a0d50eff73bd68adfc89c3a0690f412'
           version: ${{ env.TAG }}
           channel: ${{ steps.assets.outputs.channel }}
-          files: dist/*.tar.gz
+          files: dist/dn7-id-*-linux-*
           platforms: ${{ steps.assets.outputs.platforms }}
           replace-pending: 'false'

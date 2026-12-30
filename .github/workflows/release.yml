@@ -5,7 +5,7 @@ on:
     tags: ['v*.*.*']
     branches: [main]
     # Path filters apply only to branches. Exercise packaging changes without publishing.
-    paths: ['.github/workflows/**', '.github/scripts/**', 'docs/安装发行包.md']
+    paths: ['.github/workflows/**', '.github/scripts/**', 'docs/安装发行包.md', 'build.rs', 'src/embedded.rs']
   workflow_dispatch:
 
 permissions:
@@ -46,6 +46,7 @@ jobs:
           node --input-type=module -e "import { checkTag } from './.github/scripts/verify-release.mjs'; checkTag(process.argv[1])" "v$version"
           test "$version" = "$(node -p "require('./web/package.json').version")"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "PACKAGE=dn7-id-v$version-linux-$ARCH" >> "$GITHUB_ENV"
       - name: Test and build the service and web UI
         run: |
@@ -54,34 +55,71 @@ jobs:
           npm --prefix web ci --no-audit --no-fund
           npm --prefix web test
           npm --prefix web run build
-          cargo test --locked
-          cargo build --locked --release --bin dn7-id
-      - name: Package only runtime files and check a clean extraction
+          cargo test --locked --features embedded-ui
+      - name: Build a statically linked Linux executable
         run: |
           set -euo pipefail
-          root="$RUNNER_TEMP/$PACKAGE"
-          mkdir -p "$root/web/dist/assets" "$RUNNER_TEMP/check" artifacts
-          install -m755 target/release/dn7-id "$root/dn7-id"
-          install -m644 docs/安装发行包.md "$root/README.md"
-          install -m644 web/dist/index.html web/dist/mark.svg "$root/web/dist/"
-          install -m644 web/dist/assets/*.{js,css} "$root/web/dist/assets/"
-          tar -C "$RUNNER_TEMP" -czf "artifacts/$PACKAGE.tar.gz" "$PACKAGE"
-          tar -C "$RUNNER_TEMP/check" -xzf "artifacts/$PACKAGE.tar.gz"
-          cd "$RUNNER_TEMP/check/$PACKAGE"
-          test -s web/dist/index.html
-          test -s web/dist/mark.svg
-          test ! -e secrets
+          target="$ARCH-unknown-linux-musl"
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools binutils
+          rustup target add "$target"
+          key=${target//-/_}
+          export "CC_${key}=musl-gcc" "CARGO_TARGET_${key^^}_LINKER=musl-gcc"
+          cargo build --locked --release --target "$target" --features standalone --bin dn7-id
+          mkdir artifacts
+          install -m 755 "target/$target/release/dn7-id" "artifacts/$PACKAGE"
+          readelf -lW "artifacts/$PACKAGE" > "$RUNNER_TEMP/headers"
+          readelf -dW "artifacts/$PACKAGE" >> "$RUNNER_TEMP/headers"
+          if grep -Eq 'INTERP|NEEDED' "$RUNNER_TEMP/headers"; then
+            echo "Unexpected dynamic dependency"
+            exit 1
+          fi
+      - name: Start the executable alone with isolated PostgreSQL and Redis
+        run: |
+          set -euo pipefail
           umask 077
-          ./dn7-id init
-          test -s secrets/identity.json
-      - name: Stage the tested archive
+          bin="$PWD/artifacts/$PACKAGE"
+          ui="$PWD/web/dist"
+          test "$("$bin" --version)" = "dn7-id $VERSION"
+          mkdir -p .local/standalone-test
+          cd .local/standalone-test
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          export POSTGRES_PASSWORD
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run -d --rm --name dn7-pg -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD postgres:17-bookworm
+          trap 'if [[ -n "${pid:-}" ]]; then kill "$pid" || true; fi; docker stop dn7-pg dn7-redis >/dev/null || true' EXIT
+          docker run -d --rm --name dn7-redis -p 127.0.0.1:16379:6379 redis:7.4-bookworm
+          timeout 90 bash -c 'until docker exec dn7-pg pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'
+          timeout 30 bash -c 'until docker exec dn7-redis redis-cli ping | grep -q PONG; do sleep 1; done'
+          export DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:15432/postgres"
+          export REDIS_URL=redis://127.0.0.1:16379/0
+          export DN7_ISSUER=http://localhost:17070 DN7_BIND=127.0.0.1:17070
+          test ! -e web
+          "$bin" init
+          "$bin" serve &
+          pid=$!
+          base=http://127.0.0.1:17070
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 "$base/healthz"
+          for page in / /admin/users /account/security /docs; do
+            curl -fsS "$base$page" | cmp - "$ui/index.html"
+          done
+          for asset in "$ui/mark.svg" "$ui"/assets/*; do
+            curl -fsS "$base/${asset#"$ui/"}" | cmp - "$asset"
+          done
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/assets/not-found.js")" = 404
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/v1/admin/users")" = 401
+          "$bin" healthcheck
+          kill -TERM "$pid"
+          wait "$pid"
+          unset pid
+      - name: Stage the tested executable
         if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
-          path: artifacts/${{ env.PACKAGE }}.tar.gz
+          path: artifacts/${{ env.PACKAGE }}
           if-no-files-found: error
-          compression-level: 0
+          compression-level: 6
           retention-days: 3
 
   publish:
@@ -97,17 +135,25 @@ jobs:
           path: artifacts
           pattern: linux-*
           merge-multiple: true
-      - name: Create a GitHub Release with both packages
+      - name: Create a GitHub Release with both executables
         working-directory: artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          files=("dn7-id-$tag-linux-x86_64.tar.gz" "dn7-id-$tag-linux-aarch64.tar.gz")
-          for file in "${files[@]}"; do test -s "$file"; done
+          files=("dn7-id-$tag-linux-x86_64" "dn7-id-$tag-linux-aarch64")
+          for file in "${files[@]}"; do readelf -h "$file" >/dev/null; done
           {
-            echo '下载与 `uname -m` 输出对应的 Linux 压缩包。解压后按包内 README.md 配置 PostgreSQL、Redis 和身份密钥。'
+            echo 'Linux 单文件可执行程序，内置账号中心、管理后台和技术文档。按 `uname -m` 选择对应架构，下载后可直接执行。'
+            echo
+            echo '```sh'
+            echo "file=dn7-id-$tag-linux-\$(uname -m)"
+            echo 'chmod +x "$file"'
+            echo '"./$file" --version'
+            echo '```'
+            echo
+            echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
             echo '### SHA-256'
             echo '```text'

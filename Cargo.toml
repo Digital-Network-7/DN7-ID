@@ -1,9 +1,13 @@
 [package]
 name = "dn7-id"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.90"
 publish = false
+
+[features]
+embedded-ui = []
+standalone = ["embedded-ui", "openssl/vendored"]
 
 [dependencies]
 axum = { version = "0.8", features = ["macros", "multipart", "form"] }

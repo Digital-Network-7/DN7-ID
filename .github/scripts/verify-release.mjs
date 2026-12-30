@@ -11,6 +11,12 @@ export function checkTag(tag) {
   }
 }
 
+// v0.1.0 was published as immutable archives. New releases must be raw ELF executables.
+const architectures = { x86_64: 62, aarch64: 183 }
+function assetName(tag, arch) {
+  return `dn7-id-${tag}-linux-${arch}` + (tag === 'v0.1.0' ? '.tar.gz' : '')
+}
+
 export async function verifyAssets(tag, release, dir) {
   checkTag(tag)
   if (release.tag_name !== tag || release.draft !== false || !release.published_at ||
@@ -18,8 +24,8 @@ export async function verifyAssets(tag, release, dir) {
   const platforms = {}
   const files = await readdir(dir)
   if (files.length !== 2) throw new Error('Expected only the two DN7 ID packages')
-  for (const arch of ['x86_64', 'aarch64']) {
-    const name = `dn7-id-${tag}-linux-${arch}.tar.gz`
+  for (const [arch, machine] of Object.entries(architectures)) {
+    const name = assetName(tag, arch)
     const assets = release.assets.filter(asset => asset.name === name)
     if (assets.length !== 1 || assets[0].state !== 'uploaded' || !files.includes(name)) {
       throw new Error('Missing or duplicate package: ' + name)
@@ -28,7 +34,16 @@ export async function verifyAssets(tag, release, dir) {
     const stat = await lstat(path)
     if (!stat.isFile() || !stat.size || stat.size !== assets[0].size) throw new Error('Invalid package size: ' + name)
     const hash = createHash('sha256')
-    for await (const chunk of createReadStream(path)) hash.update(chunk)
+    const header = Buffer.alloc(64)
+    let length = 0
+    for await (const chunk of createReadStream(path)) {
+      if (length < header.length) length += chunk.copy(header, length)
+      hash.update(chunk)
+    }
+    if (tag !== 'v0.1.0' && (length < header.length || header.subarray(0, 7).toString('hex') !== '7f454c46020101' ||
+        ![2, 3].includes(header.readUInt16LE(16)) || header.readUInt16LE(18) !== machine)) {
+      throw new Error('Expected an ELF64 executable for ' + arch)
+    }
     if (assets[0].digest !== 'sha256:' + hash.digest('hex')) throw new Error('Invalid package digest: ' + name)
     platforms[name] = { os: 'linux', arch }
   }
@@ -42,7 +57,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const dir = 'dist'
   await mkdir(dir)
   execFileSync('gh', ['release', 'download', TAG, '--repo', GITHUB_REPOSITORY, '--dir', dir,
-    '--pattern', `dn7-id-${TAG}-linux-x86_64.tar.gz`, '--pattern', `dn7-id-${TAG}-linux-aarch64.tar.gz`],
+    ...Object.keys(architectures).flatMap(arch => ['--pattern', assetName(TAG, arch)])],
     { stdio: 'inherit' })
   const { platforms, channel } = await verifyAssets(TAG, release, dir)
   await appendFile(GITHUB_OUTPUT, `channel=${channel}\nplatforms=${JSON.stringify(platforms)}\n`)

@@ -21,6 +21,8 @@ pub mod rules;
 mod security;
 mod session;
 pub use config::Config;
+#[cfg(feature = "embedded-ui")]
+mod embedded;
 mod error;
 use error::*;
 mod crypto;
@@ -40,11 +42,9 @@ use redis::{
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tower_http::{
-    compression::CompressionLayer,
-    services::{ServeDir, ServeFile},
-    timeout::TimeoutLayer,
-};
+#[cfg(not(feature = "embedded-ui"))]
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::{compression::CompressionLayer, timeout::TimeoutLayer};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 
@@ -309,6 +309,7 @@ async fn health(axum::extract::State(st): axum::extract::State<State>) -> Result
     Ok(Json(json!({"status":"ok"})))
 }
 pub fn app(st: State) -> Router {
+    #[cfg(not(feature = "embedded-ui"))]
     let files = ServeDir::new(&st.cfg.assets)
         .fallback(ServeFile::new(format!("{}/index.html", st.cfg.assets)));
     Router::new()
@@ -329,6 +330,7 @@ pub fn app(st: State) -> Router {
                 .merge(mail::routes()),
         )
         .fallback(move |req: Request| {
+            #[cfg(not(feature = "embedded-ui"))]
             let mut files = files.clone();
             async move {
                 let path = req.uri().path();
@@ -340,6 +342,11 @@ pub fn app(st: State) -> Router {
                 {
                     return Error(StatusCode::NOT_FOUND, "not_found", "接口不存在").into_response();
                 }
+                #[cfg(feature = "embedded-ui")]
+                {
+                    embedded::serve(req)
+                }
+                #[cfg(not(feature = "embedded-ui"))]
                 match files.try_call(req).await {
                     Ok(v) => v.into_response(),
                     Err(_) => StatusCode::NOT_FOUND.into_response(),

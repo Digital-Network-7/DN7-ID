@@ -10,6 +10,21 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let command = env::args().nth(1).unwrap_or_else(|| "serve".into());
+    match command.as_str() {
+        "-V" | "--version" => {
+            println!("dn7-id {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        "-h" | "--help" => {
+            println!(
+                "DN7 ID {}\n\n  dn7-id init         生成首次启动所需的身份密钥\n  dn7-id serve        启动服务（默认命令）\n  dn7-id migrate      执行数据库迁移\n  dn7-id healthcheck  检查服务状态\n\n启动前配置 DATABASE_URL_FILE 和 REDIS_URL_FILE。\n详见 https://github.com/Digital-Network-7/DN7-ID/blob/v{}/docs/安装发行包.md",
+                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_VERSION")
+            );
+            return Ok(());
+        }
+        _ => {}
+    }
     if command.starts_with("backup") || command == "restore" {
         return dn7_id::backup::run(&command).await;
     }
@@ -58,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
         "unknown command"
     );
     let cfg = Config::read()?;
+    #[cfg(not(feature = "embedded-ui"))]
     if command == "serve" {
         anyhow::ensure!(
             std::path::Path::new(&cfg.assets)

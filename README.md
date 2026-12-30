@@ -18,6 +18,14 @@
 
 例如，下载站可以公开提供文件，同时将管理后台注册为单独的内部应用，仅允许「网站维护」组登录。后台在处理受保护请求时检查令牌和准入状态，具体的发布权限由下载站管理。
 
+## 下载与发布
+
+从 [GitHub Releases](https://github.com/Digital-Network-7/DN7-ID/releases) 或 [DN7 分发站](https://dist.dn7.cn/dn7-id/) 下载 Linux `x86_64` 或 `aarch64` 发行包。包内含服务程序、前端和[安装说明](docs/安装发行包.md)。
+
+- `Package DN7 ID` 在推送与 `Cargo.toml`、`web/package.json` 版本一致的 `vX.Y.Z` 标签时发布。两个架构都通过测试和试解压后，工作流创建 GitHub Release，并将原始附件作为一个批次同步至 `dn7-id`。预发布版进入 `preview` 通道。主分支的发布流程变更和手动运行打包任务只做验证。
+- 同步使用 GitHub Actions 仓库密钥 `DN7_DISTRIBUTION_KEY`，仅需该项目的 `upload`、`publish` 权限。也支持手动发布含两份同名规则附件的 GitHub Release。附件命名为 `dn7-id-<标签>-linux-<架构>.tar.gz`，标签保留 `v`。
+- 同步中断时，在 Actions 中选择 `Sync release to DN7 Distribution`，从 `main` 运行并输入已发布的完整标签。系统校验文件大小、SHA-256 和发布签名。已发布内容不能覆盖，修订时请使用新版本号。
+
 ## 本地启动
 
 准备 Rust 1.90 或更新版本、OpenSSL 开发库、Node.js 24、npm、PostgreSQL 17 和 Redis 7.4。以下命令适用于 macOS 和 Linux，请使用普通用户，在仓库根目录执行。

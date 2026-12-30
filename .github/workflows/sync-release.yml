@@ -1,0 +1,56 @@
+name: Sync release to DN7 Distribution
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      DN7_DISTRIBUTION_KEY:
+        required: true
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published GitHub Release tag
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.repository == 'Digital-Network-7/DN7-ID' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: dn7-id-dist-${{ inputs.tag || github.event.release.tag_name }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Verify the published GitHub assets
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/verify-release.mjs
+      - name: Publish the full batch and verify signatures
+        uses: Digital-Network-7/DN7-Distribution@bfe0cff2205ee964d888e15324782721c76796b4
+        with:
+          server: https://dist.dn7.cn
+          expected-project: dn7-id
+          api-key: ${{ secrets.DN7_DISTRIBUTION_KEY }}
+          public-key: '0cb1d2202aefcf160317b9270706db522a0d50eff73bd68adfc89c3a0690f412'
+          version: ${{ env.TAG }}
+          channel: ${{ steps.assets.outputs.channel }}
+          files: dist/*.tar.gz
+          platforms: ${{ steps.assets.outputs.platforms }}
+          replace-pending: 'false'

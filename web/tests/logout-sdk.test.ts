@@ -45,7 +45,7 @@ async function setup(t:TestContext,here=origin){
 }
 test('explicit signout is single-flight, same-origin and keeps secret material out of browser storage',async t=>{
   const h=await setup(t)
-  assert.equal(h.sdk.version,'0.1.13')
+  assert.equal(h.sdk.version,'0.1.14')
   assert.equal((await h.sdk.logout(h.options)).status,'confirmation_required')
   assert.equal((await h.sdk.logout({...h.options,confirm:()=>false})).status,'cancelled')
   assert.deepEqual(h.events,[])

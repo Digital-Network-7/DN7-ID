@@ -101,7 +101,7 @@ async fn internal_login_rotation_admission_and_signout() {
     let config = b
         .post(
             "admin/apps",
-            json!({"app_type":"internal","product":"DN7","name":"Drive",
+            json!({"app_type":"internal","service_key":"drive","name":"DN7-Drive",
        "home":APP,"callbacks":[CALLBACK],"logout_callbacks":[END],"enabled":true}),
             200,
         )

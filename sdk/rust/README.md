@@ -11,7 +11,7 @@ index = "sparse+https://id.dn7.cn/sdk/cargo/"
 ```toml
 # Cargo.toml
 [dependencies]
-dn7-id-sdk = { version = "=0.1.13", registry = "dn7", features = ["axum"] }
+dn7-id-sdk = { version = "=0.1.14", registry = "dn7", features = ["axum"] }
 ```
 
 ## App setup

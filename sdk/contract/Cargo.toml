@@ -1,6 +1,6 @@
 [package]
 name = "dn7-id-contract"
-version = "0.1.13"
+version = "0.1.14"
 publish = false
 edition = "2024"
 rust-version = "1.90"

@@ -1150,9 +1150,18 @@ async fn competing_claims_are_compared_and_an_objection_requires_fresh_proof() {
     let view = admin.post("admin/appeals/view", json!({"id":a}), 200).await;
     assert_eq!(view["state"], "pending");
     assert!(view["disputed_at"].is_string());
+    sqlx::query("UPDATE users SET totp_counter=-1 WHERE id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let otp = totp_rs::TOTP::from_url(start["uri"].as_str().unwrap())
+        .unwrap()
+        .generate_current()
+        .unwrap();
     user.post(
         "account/exit",
-        json!({"target":"compromised","confirm":true}),
+        json!({"target":"compromised","confirm":true,"password":PASSWORD,"otp":otp}),
         200,
     )
     .await;

@@ -2670,7 +2670,7 @@ mod passkey_tests {
         person
             .post(
                 "account/exit",
-                json!({"target":"compromised","confirm":true}),
+                json!({"target":"compromised","confirm":true,"password":PASSWORD,"otp":fresh_otp(&f,id,&generator).await}),
                 200,
             )
             .await;
@@ -2771,6 +2771,38 @@ async fn confirmed_security_incident_ends_every_device_and_records_a_notice() {
     desktop
         .post("account/exit", json!({"target":"compromised"}), 400)
         .await;
+    desktop
+        .post(
+            "account/exit",
+            json!({"target":"compromised","confirm":true}),
+            400,
+        )
+        .await;
+    let unrelated = desktop
+        .post(
+            "account/verify/finish",
+            json!({"action":"password","method":"password","password":PASSWORD}),
+            200,
+        )
+        .await;
+    desktop
+        .post(
+            "account/exit",
+            json!({"target":"compromised","confirm":true,"verification":unrelated["verification"]}),
+            400,
+        )
+        .await;
+    let check = desktop
+        .post("account/verify/start", json!({"action":"compromised"}), 200)
+        .await;
+    assert_eq!(check["required"], true);
+    let proof = desktop
+        .post(
+            "account/verify/finish",
+            json!({"action":"compromised","method":"password","password":PASSWORD}),
+            200,
+        )
+        .await;
     assert_eq!(
         desktop.get("account/devices", 200).await["items"]
             .as_array()
@@ -2781,7 +2813,7 @@ async fn confirmed_security_incident_ends_every_device_and_records_a_notice() {
     desktop
         .post(
             "account/exit",
-            json!({"target":"compromised","confirm":true}),
+            json!({"target":"compromised","confirm":true,"verification":proof["verification"]}),
             200,
         )
         .await;

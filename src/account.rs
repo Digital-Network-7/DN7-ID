@@ -284,10 +284,17 @@ pub(crate) async fn clear_authorizations(
 async fn exit(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let target = required(&v, "target", 40)?;
-    let mut tx = s.pool.begin().await?;
     let incident = target == "compromised";
-    if incident && !flag(&v, "confirm") {
-        return Err(bad("请确认账号被盗并退出全部设备"));
+    if incident {
+        if !flag(&v, "confirm") {
+            return Err(bad("请确认账号被盗并退出全部设备"));
+        }
+        stepup::require(&s, &h, &me, &v, stepup::Action::Compromised, "").await?;
+    }
+    let mut tx = s.pool.begin().await?;
+    if incident {
+        // Serialize destructive cleanup against recovery and a concurrent credential change.
+        security::lock_account(&mut tx, &me).await?;
     }
     match target {
         "all" | "compromised" => {

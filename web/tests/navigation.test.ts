@@ -101,6 +101,15 @@ test('concurrent checks share a read and a newer profile refresh wins over an ol
   assert.equal(await last,'checked')
 })
 
+test('confirmed expiry supersedes any pending read without another network round trip',async()=>{
+  let resolve!:(value:string)=>void
+  const status=sessionReader(()=>new Promise<string>(r=>{resolve=r}))
+  const old=status()
+  status.replace('guest')
+  resolve('signed-in')
+  assert.equal(await old,'guest')
+})
+
 test('a late management check cannot undo Back or a newer selection; shutdown ignores late work',async()=>{
   const seen:string[]=[]
   const pending:Array<(s:string)=>void>=[]

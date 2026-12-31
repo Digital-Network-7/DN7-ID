@@ -232,6 +232,13 @@ async fn retiring_a_password_bounds_and_clears_history() {
     b.post(
         "account/exit",
         json!({"target":"compromised","confirm":true}),
+        400,
+    )
+    .await;
+    assert_eq!(count().await, 1);
+    b.post(
+        "account/exit",
+        json!({"target":"compromised","confirm":true,"password":PASSWORD}),
         200,
     )
     .await;

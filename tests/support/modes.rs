@@ -1057,7 +1057,7 @@ async fn association_password_change_keeps_consent_incident_clears_it() {
     let renewed = site.exchange(&f, &auth, 200).await;
     b.post(
         "account/exit",
-        json!({"target":"compromised","confirm":true}),
+        json!({"target":"compromised","confirm":true,"password":next}),
         200,
     )
     .await;

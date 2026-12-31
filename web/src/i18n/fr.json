@@ -1256,5 +1256,6 @@
   "自定义登录页面可以读取你输入的密码和验证码。请确认应用和回调地址可信。": "Une page de connexion personnalisée peut lire le mot de passe et les codes saisis. Vérifiez que l’application et son URI de redirection sont fiables.",
   "请返回本地应用完成登录。登录完成前请保留此窗口。": "Revenez à l’application locale pour vous connecter. Laissez cette fenêtre ouverte jusqu’à la fin de la connexion.",
   "登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。": "Les sites DN7 enregistrés peuvent lire les mots de passe et les codes saisis dans leurs propres formulaires. Ajoutez uniquement des URI de redirection sous votre contrôle.",
-  "这是局域网地址，换个网络可能会连接到另一台设备。请确认当前网络和目标设备都可信后再登录。": "Cette adresse privée peut désigner un autre appareil sur un autre réseau. Connectez-vous uniquement si vous faites confiance au réseau actuel et à l’appareil de destination."
+  "这是局域网地址，换个网络可能会连接到另一台设备。请确认当前网络和目标设备都可信后再登录。": "Cette adresse privée peut désigner un autre appareil sur un autre réseau. Connectez-vous uniquement si vous faites confiance au réseau actuel et à l’appareil de destination.",
+  "可立即退出全部设备并保留凭据。继续撤销授权需验证身份，并会清除用于申诉的历史密码记录。": "Vous pouvez vous déconnecter immédiatement de tous les appareils en conservant vos identifiants. La révocation des accès nécessite une vérification d’identité et efface l’historique des mots de passe utilisé pour récupérer le compte."
 }

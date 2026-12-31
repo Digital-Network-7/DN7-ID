@@ -19,6 +19,7 @@ pub(crate) enum Action {
     PasskeyEnable,
     Codes,
     Delete,
+    Compromised,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

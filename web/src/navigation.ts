@@ -72,7 +72,7 @@ export function createNavigation(initial:Route,history:Pick<History,'pushState'>
 export function sessionReader<T>(load:()=>Promise<T>){
   let latest:Promise<T>|undefined
   let pending=false
-  return (force=false):Promise<T>=>{
+  function read(force=false):Promise<T>{
     if(pending&&latest&&!force)return latest
     pending=true
     const request:Promise<T>=load().then(
@@ -82,6 +82,10 @@ export function sessionReader<T>(load:()=>Promise<T>){
     latest=request
     return request
   }
+  return Object.assign(read,{replace(value:T){
+    latest=Promise.resolve(value)
+    pending=false
+  }})
 }
 
 // The most recent click or history traversal owns the result. In particular,

@@ -165,8 +165,8 @@ function Root(){
         if(!prev&&s.user||prev&&s.user&&(prev.id!==s.user.id||prev.current!==s.user.current)){syncPage();return}
         if(prev&&!s.user){
           lastCheck.current=-Infinity
+          update(s)
           if(s.forced)location.replace('/')
-          else if(prev.system_admin||prev.operator)update(s)
           else setStale(previous=>previous??'idle')
           return
         }
@@ -178,7 +178,15 @@ function Root(){
     window.addEventListener('languagechange',localeChange)
     window.addEventListener('focus',localeChange)
     const onRestore=(e:PageTransitionEvent)=>{if(e.persisted)syncPage()}
-    const expired=()=>{lastCheck.current=-Infinity;setStale('action');if(latest.current?.user?.system_admin||latest.current?.user?.operator)void refresh()}
+    const expired=()=>{
+      const current=latest.current
+      if(!current?.user)return
+      const guest={...current,user:null,hint:null,appeal:null,forced:false}
+      readSession.replace(guest)
+      update(guest)
+      lastCheck.current=-Infinity
+      setStale('action')
+    }
     const recheck=()=>{lastCheck.current=-Infinity;void refresh()}
     const timer=setInterval(sync,sessionInterval)
     window.addEventListener('pageshow',onRestore)

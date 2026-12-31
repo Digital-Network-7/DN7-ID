@@ -249,11 +249,19 @@ function Security({user:u}:{user:User}){
      <Setting title={tr("账号被盗")} description={tr("退出全部设备并撤销所有授权应用的权限")} icon={<ShieldAlert/>} negative action={tr("紧急处理")} go={()=>open('compromised')}/>
      <Setting title={tr("注销账号")} description={tr("了解注销影响及 15 天撤销期")} icon={<Trash2/>} negative href="/account/delete"/></div>
    {codes&&<CodeSheet codes={codes} done={()=>{setCodes(undefined);void backToApp()}}/>}
-   {dialog==='compromised'&&<Confirm title={tr("确认账号被盗？")} label={tr("退出并撤销授权")} danger busy={action.busy} error={action.error} close={()=>open('')} accept={()=>action.run(async()=>{
-      await api('account/exit',{target:'compromised',confirm:true})
+   {dialog==='compromised'&&!verification&&<Confirm title={tr("确认账号被盗？")} label={tr("退出并撤销授权")} danger busy={action.busy} error={action.error} close={()=>{if(!action.busy)open('')}} accept={()=>action.run(async()=>{
+      const proof=await verify('compromised')
+      if(!proof)return
+      await api('account/exit',{target:'compromised',confirm:true,...proof})
       broadcast('logout')
       location.replace(session.mail&&u.email?'/forgot':'/')
    })}>
+     <p>{tr('可立即退出全部设备并保留凭据。继续撤销授权需验证身份，并会清除用于申诉的历史密码记录。')}</p>
+     <button type="button" className="secondary" disabled={action.busy} onClick={()=>action.run(async()=>{
+       await api('account/exit',{target:'all'})
+       broadcast('logout')
+       location.replace('/')
+     })}>{tr("退出全部设备")}</button>
      <p>{tr("全部设备上的 DN7 ID 与内部应用将退出，所有授权应用的授权会被撤销。所有通行密钥和恢复码将立即失效。授权网站可能仍保持本地登录，请到各站检查。此操作会记入安全记录。")}</p>
      <p>{tr("原密码仍然有效。")}{session.mail&&u.email?tr('退出后请立即通过已验证邮箱重置密码。'):tr('请在可信设备上重新登录并修改密码。无法登录时，请提交账号申诉。')}</p>
    </Confirm>}

@@ -210,6 +210,22 @@ test('recovery codes are delivered after passkey verification, with no assertion
   assert.match(text(box),/保存恢复码/)
 })
 
+test('emergency exit is independent of incident cleanup, which needs a separate fresh approval',async t=>{
+  const {box,calls,replies}=await account(t,['password'])
+  replies.exit=()=>Response.json({error:'stale'},{status:400})
+  await click(box,'紧急处理')
+  await click(box.all('dialog')[0],'退出全部设备')
+  assert.deepEqual(calls,[['exit',{target:'all'}]])
+  await click(box,'退出并撤销授权')
+  assert.equal(box.all('dialog').length,1)
+  await submit(box,{password:'test-only'})
+  assert.deepEqual(calls.slice(1),[
+    ['verify/start',{action:'compromised'}],
+    ['verify/finish',{action:'compromised',method:'password',password:'test-only'}],
+    ['exit',{target:'compromised',confirm:true,verification:'operation-token'}]
+  ])
+})
+
 test('closing during verification prevents late completion from submitting account deletion',async t=>{
   const {box,calls,replies}=await account(t,['password'],'delete')
   assert.ok(box.all('input').some(el=>el.attrs.has('required')||Reflect.get(el,'required')))

@@ -6,7 +6,7 @@ import {deviceCredential,requirePasskey} from './passkeys'
 import {Dialog,Field,Notice,OTP,Submit,UsernameHint} from './ui'
 import './step-up.css'
 
-type Action='username'|'email'|'totp'|'totp_remove'|'password'|'passkey_add'|'passkey_remove'|'passkey_enable'|'codes'|'delete'
+type Action='username'|'email'|'totp'|'totp_remove'|'password'|'passkey_add'|'passkey_remove'|'passkey_enable'|'codes'|'delete'|'compromised'
 type Method='passkey'|'password'|'password_otp'|'otp'
 type Proof={verification?:string}
 type Challenge={

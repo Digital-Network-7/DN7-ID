@@ -1,6 +1,5 @@
 -- Run as the migration owner on the dedicated DN7 ID database.
 -- This file is embedded in the migrate command. Do not grant role membership.
-GRANT USAGE ON SCHEMA public TO dn7_runtime;
 GRANT SELECT ON public._sqlx_migrations, public.live_clients, public.audit TO dn7_runtime;
 GRANT INSERT(user_id,action,target,ip,detail) ON public.audit TO dn7_runtime;
 GRANT SELECT,INSERT,UPDATE,DELETE ON

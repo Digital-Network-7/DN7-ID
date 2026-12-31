@@ -111,8 +111,9 @@ pub(crate) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         0 => pass(&s, &h, &dev, proof, false).await?,
         1 => {
             proof["step"] = json!("click");
+            s.human_budget(&h, "human-step", action, false).await?;
             event(&s, &h, &dev, action, reason, "click", None).await?;
-            json!({"stage":"click","ticket":s.public_ticket(&h,"human-step",&proof,300).await?,"email_required":email})
+            json!({"stage":"click","ticket":s.ticket("human-step",&proof,300).await?,"email_required":email})
         }
         _ => challenge(&s, &h, &dev, &cfg, proof, false).await?,
     };
@@ -145,6 +146,7 @@ async fn pass(
     proof.as_object_mut().unwrap().remove("answer");
     let action = field(&proof, "action");
     let reason = field(&proof, "reason");
+    s.human_budget(h, "human", action, interactive).await?;
     if reason != "ordinary" || action == "register" {
         event(s, h, dev, action, reason, "passed", None).await?
     }
@@ -158,7 +160,7 @@ async fn pass(
         proof["passkey"] = state;
         reply["passkey"] = options;
     }
-    reply["ticket"] = json!(s.public_ticket(h, "human", &proof, 300).await?);
+    reply["ticket"] = json!(s.ticket("human", &proof, 300).await?);
     Ok(reply)
 }
 
@@ -178,7 +180,8 @@ async fn challenge(
             .cloned()
             .ok_or_else(busy)?
     };
-    s.public_ticket_budget(h, "human-step", None).await?;
+    s.human_budget(h, "human-step", field(&proof, "action"), false)
+        .await?;
     let slot = s
         .media_slots
         .clone()

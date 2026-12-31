@@ -84,6 +84,88 @@ async fn forgot_uses_one_budget_per_account_without_disclosing_the_limit() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn quota_pressure_keeps_capacity_for_light_networks_and_real_proofs() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let s = &f.state;
+    let mut db = s.redis.clone();
+    let mut h = HeaderMap::new();
+    let total = s.key("authz-total", "all");
+    let capped = |res: crate::Result<()>| assert_eq!(res.unwrap_err().0, 429);
+    h.insert("x-dn7-network", HeaderValue::from_static("192.0.2.7"));
+    db.set_ex::<_, _, ()>(&total, 3600, 60).await.unwrap();
+    db.set_ex::<_, _, ()>(s.key("authz", "192.0.2.7"), 40, 60)
+        .await
+        .unwrap();
+    capped(s.authz_budget(&h).await);
+    assert_eq!(db.get::<_, i64>(&total).await.unwrap(), 3600);
+    h.insert("x-dn7-network", HeaderValue::from_static("198.51.100.6"));
+    s.authz_budget(&h).await.unwrap();
+    db.set_ex::<_, _, ()>(&total, 4200, 60).await.unwrap();
+    let token = crate::risk::token(s);
+    h.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_device={token}")).unwrap(),
+    );
+    capped(s.authz_budget(&h).await);
+    assert_eq!(db.get::<_, i64>(&total).await.unwrap(), 4200);
+
+    assert_eq!(
+        db.get::<_, i64>(s.key("quota-denied", "authz-total:all:headroom"))
+            .await
+            .unwrap(),
+        1
+    );
+    s.remember_login_priority(&h).await;
+    s.authz_budget(&h).await.unwrap();
+    h.insert("x-dn7-network", HeaderValue::from_static("203.0.113.7"));
+    capped(s.authz_budget(&h).await);
+    h.insert("x-dn7-network", HeaderValue::from_static("198.51.100.6"));
+    db.set_ex::<_, _, ()>(&total, 4500, 60).await.unwrap();
+    capped(s.authz_budget(&h).await);
+    // Automatic checks do not establish the stronger proof, nor do other actions.
+    s.human_budget(&h, "human", "login", false).await.unwrap();
+    s.human_budget(&h, "human", "forgot", true).await.unwrap();
+    capped(s.authz_budget(&h).await);
+    s.human_budget(&h, "human", "login", true).await.unwrap();
+    s.authz_budget(&h).await.unwrap();
+    db.set_ex::<_, _, ()>(&total, 4800, 60).await.unwrap();
+    capped(s.authz_budget(&h).await);
+    assert!(
+        !db.exists::<_, bool>(s.key("authz-total-reserved", "all"))
+            .await
+            .unwrap()
+    );
+    // A saturated ordinary registration pool does not consume login capacity.
+    h.remove("cookie");
+    db.set_ex::<_, _, ()>(s.key("guest-alloc-human-step-purpose", "register"), 720, 60)
+        .await
+        .unwrap();
+    capped(s.human_budget(&h, "human-step", "register", false).await);
+    s.human_budget(&h, "human-step", "login", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get::<_, i64>(s.key("guest-alloc", "human-step"))
+            .await
+            .unwrap(),
+        1
+    );
+    // Two simultaneous eligible actions cannot both consume one final slot.
+    db.set_ex::<_, _, ()>(&total, 4799, 60).await.unwrap();
+    h.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_device={token}")).unwrap(),
+    );
+    let (first, second) = tokio::join!(s.authz_budget(&h), s.authz_budget(&h));
+    assert_ne!(first.is_ok(), second.is_ok());
+
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn fair_limits_reject_locally_before_charging_totals_and_validate_reserves() {
     use axum::http::{HeaderMap, HeaderValue};
     use redis::AsyncCommands;

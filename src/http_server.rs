@@ -29,6 +29,11 @@ impl Connections {
         if proxy.is_some_and(|p| p.to_canonical() == ip) {
             return Some(Arc::new(()));
         }
+        // Match a trusted proxy exactly before grouping direct IPv6 peers.
+        let ip = match ip {
+            IpAddr::V6(addr) => IpAddr::V6((u128::from(addr) & (u128::MAX << 64)).into()),
+            ip => ip,
+        };
         if let Some(slot) = self.0.get(&ip).and_then(Weak::upgrade) {
             return (Arc::strong_count(&slot) <= PER_IP).then_some(slot);
         }
@@ -89,6 +94,24 @@ pub(super) async fn serve(listener: TcpListener, router: Router, proxy: Option<I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_ipv6_uses_the_subnet_but_only_the_exact_proxy_is_exempt() {
+        let mut peers = Connections::default();
+        let proxy = "2001:db8:5:1::1".parse().unwrap();
+        let host = "2001:db8:5:1::2".parse().unwrap();
+        let sibling = "2001:db8:5:1::3".parse().unwrap();
+        let other = "2001:db8:5:2::2".parse().unwrap();
+        let mut slots: Vec<_> = (0..PER_IP)
+            .map(|_| peers.reserve(host, Some(proxy)).unwrap())
+            .collect();
+        assert!(peers.reserve(sibling, Some(proxy)).is_none());
+        assert!(peers.reserve(proxy, Some(proxy)).is_some());
+        assert!(peers.reserve(proxy, None).is_none());
+        assert!(peers.reserve(other, Some(proxy)).is_some());
+        slots.pop();
+        assert!(peers.reserve(sibling, Some(proxy)).is_some());
+    }
 
     #[test]
     fn direct_slots_are_per_ip_and_released_on_drop() {

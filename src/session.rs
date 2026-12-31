@@ -370,6 +370,9 @@ async fn issue_with_registration(
         .set_ex::<_, _, ()>(s.key("active", &sid), id, ttl as u64)
         .await?;
     tx.commit().await?;
+    if !proof.suspicious {
+        s.remember_login_priority(h).await;
+    }
     let mut response = if let Some(flow) = h.get("x-dn7-direct") {
         // Require the browser to present the new host-only cookie on the next
         // request. The continuation is useless without that exact session.

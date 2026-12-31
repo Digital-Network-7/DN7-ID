@@ -36,71 +36,7 @@ pub(crate) fn ipv6_parent(key: &str) -> Option<String> {
     ))
 }
 
-struct Quota<'a> {
-    bucket: &'a str,
-    key: &'a str,
-    total: i64,
-    per_network: i64,
-}
-
-impl Quota<'_> {
-    // The normal and reserved shares sum to the original ceiling. Charge
-    // narrower buckets first so local rejections never reduce global capacity.
-    async fn charge(&self, s: &State, h: &HeaderMap, reserved: bool) -> Result<()> {
-        let share = |cap: i64| if reserved { cap / 5 } else { cap - cap / 5 };
-        let suffix = if reserved { "-reserved" } else { "" };
-        let bucket = format!("{}{suffix}", self.bucket);
-        let local = if self.bucket == "authz-total" {
-            format!("authz{suffix}")
-        } else {
-            format!("{bucket}-{}", self.key)
-        };
-        let net = network(h);
-        let cap = share(self.per_network);
-        s.rate_exact(&local, net, cap, 60).await?;
-        let parent = ipv6_parent(net).or_else(|| {
-            let [a, b, c, _] = net.parse::<std::net::Ipv4Addr>().ok()?.octets();
-            Some(format!("{a}.{b}.{c}.0/24"))
-        });
-        if let Some(parent) = parent {
-            s.rate_exact(&local, &parent, 2 * cap, 60).await?;
-        }
-        s.rate_exact(&bucket, self.key, share(self.total), 60)
-            .await?;
-        Ok(())
-    }
-
-    async fn admit(
-        &self,
-        s: &State,
-        h: &HeaderMap,
-        authenticated: Option<&session::Viewer>,
-    ) -> Result<()> {
-        match self.charge(s, h, false).await {
-            Err(e) if e.0 == StatusCode::TOO_MANY_REQUESTS => (),
-            result => return result,
-        }
-        // The bearer path already resolved a live session. For browser
-        // traffic avoid a database query unless Redis recognizes this SID.
-        if authenticated.is_none() {
-            let sid = hash(session::cookie(s, h, "session").ok_or_else(slow)?);
-            if !s
-                .redis
-                .clone()
-                .exists::<_, bool>(s.key("active", &sid))
-                .await?
-            {
-                return Err(slow());
-            }
-            match s.session_by_hash(&sid).await {
-                Ok(_) => (),
-                Err(e) if e.0 == StatusCode::UNAUTHORIZED => return Err(slow()),
-                Err(e) => return Err(e),
-            }
-        }
-        self.charge(s, h, true).await
-    }
-}
+mod quota;
 
 impl State {
     // Read-only preflight checks use the same thresholds as rate().
@@ -117,33 +53,6 @@ impl State {
             .await?;
         let scaled = aggregate.unwrap_or_default() / IPV6_SCALE;
         Ok(local.unwrap_or_default().max(scaled))
-    }
-
-    pub(crate) async fn authz_budget(&self, h: &HeaderMap) -> Result<()> {
-        Quota {
-            bucket: "authz-total",
-            key: "all",
-            total: 6000,
-            per_network: 180,
-        }
-        .admit(self, h, None)
-        .await
-    }
-
-    pub(crate) async fn public_ticket_budget(
-        &self,
-        h: &HeaderMap,
-        kind: &str,
-        authenticated: Option<&session::Viewer>,
-    ) -> Result<()> {
-        Quota {
-            bucket: "guest-alloc",
-            key: kind,
-            total: 1200,
-            per_network: 60,
-        }
-        .admit(self, h, authenticated)
-        .await
     }
 
     pub(crate) async fn public_ticket(

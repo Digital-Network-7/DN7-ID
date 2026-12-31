@@ -170,7 +170,7 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
     if p.has("origin") && p.get("origin") != o {
         return Err(denied());
     }
-    s.authz_budget(&h).await?;
+    s.authz_step(&h, "issuance").await?;
     s.rate("browser-start", &c.id, 180, 60).await?;
     let action = p.get("action");
     let mut q = AuthRequest::new(&p, &c);
@@ -300,7 +300,7 @@ async fn silent_login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
     if o != bound {
         return Err(denied());
     }
-    s.authz_budget(&h).await?;
+    s.authz_step(&h, "silent").await?;
     let c = checked(&s, &q).await?;
     q.prompts.push("none".into());
     let reply = process(&s, &h, &q, &c, Some(key), &Value::Null).await?;
@@ -330,7 +330,7 @@ async fn silent_login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
 async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let key = required(&v, "request", 43)?;
     let (q, o) = load(&s, LOGIN, key).await?;
-    s.authz_budget(&h).await?;
+    s.authz_step(&h, "login").await?;
     let c = checked(&s, &q).await?;
     let reply = process(&s, &h, &q, &c, Some(key), &v).await?;
     let mut out = complete(&s, &q, key, reply).await?;

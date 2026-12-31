@@ -16,7 +16,7 @@ impl Flow {
         if !verifier(key) {
             return Err(invalid_ticket());
         }
-        s.authz_budget(h).await?;
+        s.authz_step(h, "direct").await?;
         let q: AuthRequest = serde_json::from_value(
             s.lookup(DIRECT, key, false)
                 .await?

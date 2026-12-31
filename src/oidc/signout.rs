@@ -192,7 +192,7 @@ pub(super) async fn confirm(
     if key.len() != 43 || !verifier(key) {
         return Err(invalid_ticket());
     }
-    s.authz_budget(&h).await?;
+    s.authz_step(&h, "logout").await?;
     let reply = resolve(&s, &h, &o, key).await?;
     let mut response = Json(reply).into_response();
     cors(&mut response, &o)?;

@@ -72,6 +72,7 @@ pub async fn clean(s: &State) -> Result<usize> {
         "UPDATE users SET banned_until=NULL,ban_reason=NULL WHERE id IN (SELECT id FROM users WHERE banned_until<=now() ORDER BY banned_until LIMIT 2000 FOR UPDATE SKIP LOCKED) AND banned_until<=now()",
         "DELETE FROM memberships WHERE expires_at<=now()",
         "SELECT dn7_expire_audit()",
+        "SELECT dn7_expire_application_events()",
         "DELETE FROM appeals WHERE id IN (SELECT id FROM appeals WHERE handled_at<now()-interval '90 days' LIMIT 2000 FOR UPDATE SKIP LOCKED)",
         "DELETE FROM registration_hits WHERE id IN (SELECT id FROM registration_hits WHERE at<now()-interval '90 days' LIMIT 2000 FOR UPDATE SKIP LOCKED)",
         "DELETE FROM risk_events WHERE id IN (SELECT id FROM risk_events WHERE at<now()-interval '90 days' LIMIT 2000 FOR UPDATE SKIP LOCKED)",
@@ -116,6 +117,26 @@ enum Delivery {
     Acknowledged,
     Rejected,
 }
+pub(crate) fn signed_body(
+    send: reqwest::RequestBuilder,
+    value: &Value,
+    signing: &[u8],
+    timestamp: i64,
+) -> anyhow::Result<reqwest::RequestBuilder> {
+    use hmac::{Hmac, Mac};
+    let body = serde_json::to_vec(value)?;
+    let timestamp = timestamp.to_string();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(signing)?;
+    mac.update(timestamp.as_bytes());
+    mac.update(b".");
+    mac.update(&body);
+    Ok(send
+        .header("content-type", "application/json")
+        .header("x-dn7-signature", hex::encode(mac.finalize().into_bytes()))
+        .header("x-dn7-time", timestamp)
+        .body(body))
+}
+
 impl Event {
     fn signed_webhook(
         &self,
@@ -124,19 +145,13 @@ impl Event {
         signing: &[u8],
         timestamp: i64,
     ) -> anyhow::Result<reqwest::RequestBuilder> {
-        use hmac::{Hmac, Mac};
-        let body = serde_json::to_vec(&json!({"type":self.kind,"user_id":self.user_id,
-            "at":self.created_at,"id":self.id,"data":data}))?;
-        let timestamp = timestamp.to_string();
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(signing)?;
-        mac.update(timestamp.as_bytes());
-        mac.update(b".");
-        mac.update(&body);
-        Ok(send
-            .header("content-type", "application/json")
-            .header("x-dn7-signature", hex::encode(mac.finalize().into_bytes()))
-            .header("x-dn7-time", timestamp)
-            .body(body))
+        signed_body(
+            send,
+            &json!({"type":self.kind,"user_id":self.user_id,
+            "at":self.created_at,"id":self.id,"data":data}),
+            signing,
+            timestamp,
+        )
     }
 
     fn delivery_state(&self, delivery: Option<Delivery>) -> &'static str {
@@ -286,7 +301,7 @@ pub async fn worker(s: State) {
             }
         }
     };
-    tokio::join!(maintenance, delivery);
+    tokio::join!(maintenance, delivery, services::events::worker(s.clone()));
 }
 async fn report(
     S(s): S<State>,

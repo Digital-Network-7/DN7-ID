@@ -26,6 +26,7 @@ mod registry;
 mod risk;
 pub mod rules;
 mod security;
+mod services;
 mod session;
 mod stepup;
 pub use config::Config;
@@ -388,6 +389,7 @@ pub fn app(st: State) -> Router {
                 .merge(security::routes())
                 .merge(stepup::routes())
                 .merge(clients::routes())
+                .merge(services::routes())
                 .merge(jobs::routes())
                 .merge(mail::routes()),
         )

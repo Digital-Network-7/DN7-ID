@@ -18,6 +18,11 @@ BEGIN
     END LOOP;
 END
 $acl$;
+GRANT SELECT ON public.application_clock, public.application_events, public.application_deliveries TO dn7_runtime;
+GRANT UPDATE (state,due,attempt) ON public.application_deliveries TO dn7_runtime;
+GRANT SELECT,INSERT ON public.application_instances TO dn7_runtime;
+GRANT UPDATE (last_seen,label,revoked_at) ON public.application_instances TO dn7_runtime;
+GRANT EXECUTE ON FUNCTION public.dn7_expire_application_events() TO dn7_runtime;
 GRANT SELECT ON public.application_registry, public._sqlx_migrations, public.live_clients, public.audit TO dn7_runtime;
 GRANT INSERT(user_id,action,target,ip,detail) ON public.audit TO dn7_runtime;
 GRANT SELECT,INSERT,UPDATE,DELETE ON

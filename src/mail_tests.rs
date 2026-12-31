@@ -41,6 +41,172 @@ async fn mailbox() -> Instance {
 }
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn forgot_uses_one_budget_per_account_without_disclosing_the_limit() {
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let (mut b, _) = f.enrolled_system_admin().await;
+    let email = "recovery@example.invalid";
+    sqlx::query("UPDATE users SET email=$1 WHERE id=10001")
+        .bind(email)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    b.post("auth/logout", json!({}), 200).await;
+    for login in [
+        "AdminDemo",
+        email,
+        "010001",
+        "adminDEMO",
+        "10001",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+        "unknown",
+    ] {
+        assert_eq!(
+            b.post("auth/forgot", json!({"login": login}), 200).await,
+            json!({"ok":true,"mail":true})
+        );
+    }
+    let sent: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM outbox WHERE user_id=10001 AND kind='mail'")
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(sent, 4);
+    for subject in ["user:10001", "unknown:unknown"] {
+        let key = f.state.key("forgot-login", subject);
+        assert_eq!(f.state.redis.clone().get::<_, i64>(key).await.unwrap(), 5);
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn fair_limits_reject_locally_before_charging_totals_and_validate_reserves() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let (mut b, _) = f.enrolled_system_admin().await;
+    let s = &f.state;
+    let mut db = s.redis.clone();
+    let mut h = HeaderMap::new();
+    h.insert(
+        "x-dn7-network",
+        HeaderValue::from_static("2001:db8:5:1::/64"),
+    );
+    h.insert("x-dn7-peer", HeaderValue::from_static("2001:db8:5:1::1"));
+    db.set_ex::<_, _, ()>(s.key("authz", "2001:db8:5:1::/64"), 144, 60)
+        .await
+        .unwrap();
+    assert!(s.authz_budget(&h).await.is_err());
+    assert!(
+        !db.exists::<_, bool>(s.key("authz-total", "all"))
+            .await
+            .unwrap()
+    );
+    h.insert(
+        "x-dn7-network",
+        HeaderValue::from_static("2001:db8:5:2::/64"),
+    );
+    h.insert("x-dn7-peer", HeaderValue::from_static("2001:db8:5:2::1"));
+    s.authz_budget(&h).await.unwrap();
+    db.set_ex::<_, _, ()>(s.key("authz", "2001:db8:5::/48"), 288, 60)
+        .await
+        .unwrap();
+    assert!(s.authz_budget(&h).await.is_err());
+    assert_eq!(
+        db.get::<_, i64>(s.key("authz-total", "all")).await.unwrap(),
+        1
+    );
+    h.insert("x-dn7-network", HeaderValue::from_static("192.0.2.42"));
+    h.insert("x-dn7-peer", HeaderValue::from_static("192.0.2.42"));
+    db.set_ex::<_, _, ()>(s.key("authz-total", "all"), 4800, 60)
+        .await
+        .unwrap();
+    db.set_ex::<_, _, ()>(s.key("guest-alloc", "end-session"), 960, 60)
+        .await
+        .unwrap();
+    assert!(s.authz_budget(&h).await.is_err());
+    f.browser().call("GET", "/logout", Value::Null, 429).await;
+    b.call("GET", "/logout", Value::Null, 303).await;
+    let cookie = &b.cookies["dn7_session"];
+    h.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_session={cookie}")).unwrap(),
+    );
+    s.authz_budget(&h).await.unwrap();
+    // The reserved pool itself is bounded and is never reset by denials.
+    db.set_ex::<_, _, ()>(s.key("authz-total-reserved", "all"), 1200, 60)
+        .await
+        .unwrap();
+    assert!(s.authz_budget(&h).await.is_err());
+    db.set_ex::<_, _, ()>(s.key("authz-total-reserved", "all"), 1, 60)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET last_seen=now()-interval '8 days' WHERE user_id=10001")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    assert!(s.authz_budget(&h).await.is_err());
+    b.call("GET", "/logout", Value::Null, 429).await;
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn ipv6_endpoint_limit_covers_sibling_networks() {
+    use axum::extract::ConnectInfo;
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    for n in 1..=4 {
+        f.state
+            .rate("forgot", &format!("2001:db8:1:{n}::1"), 1, 600)
+            .await
+            .unwrap();
+    }
+    assert!(
+        f.state
+            .rate("forgot", "2001:db8:1:5::1", 1, 600)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        f.state
+            .network_count("forgot", "2001:db8:1:6::/64")
+            .await
+            .unwrap(),
+        1
+    );
+    f.state
+        .rate("forgot", "2001:db8:2:1::1", 1, 600)
+        .await
+        .unwrap();
+    // The verification endpoint batches its own counters, separate from rate().
+    f.state
+        .redis
+        .clone()
+        .set_ex::<_, _, ()>(f.state.key("verify-network", "2001:db8:1::/48"), 240, 600)
+        .await
+        .unwrap();
+    let req = Request::post("/api/v1/auth/verify/start")
+        .extension(ConnectInfo(
+            "[2001:db8:1:8::1]:443"
+                .parse::<std::net::SocketAddr>()
+                .unwrap(),
+        ))
+        .header("origin", ORIGIN)
+        .header("x-dn7-request", "1")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"action":"login"}).to_string()))
+        .unwrap();
+    let status = f.router.clone().oneshot(req).await.unwrap().status();
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    f.close().await;
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn mailbox_verification_login_step_and_password_recovery() {
     let f = mailbox().await;
     let (mut system_admin, authenticator) = f.enrolled_system_admin().await;

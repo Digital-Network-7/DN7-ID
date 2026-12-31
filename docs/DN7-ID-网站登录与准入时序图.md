@@ -2,6 +2,8 @@
 
 [应用接入指南](应用接入指南.md) · [接口索引](接口索引.md)
 
+下图展示保留的顶层跳转流程。正式内部应用还可使用[静默认证和嵌入式登录](内部应用SDK.md)。下文按仅允许系统管理员的策略举例，业务组请改用已配置的组 UUID。
+
 以下示例由 Dist 后端对每次管理请求检查当前管理员身份。公开下载无需登录。DN7 ID 和 Dist 使用各自的会话，用户的登录信息由浏览器在跳转时提供给相应网站。
 
 ## 1. 从 dist 发起登录，浏览器还没有 DN7 ID 会话
@@ -35,7 +37,7 @@ sequenceDiagram
     S->>I: GET /oauth/userinfo，携带访问令牌
     I-->>S: 返回永久用户 ID 和已获准的资料
     S->>I: POST /oauth/introspect，实时核验令牌
-    I-->>S: active=true，admin=true
+    I-->>S: active=true，is_system_admin=true
     S->>S: 核验签发方、客户端、账号、会话、有效期、范围和管理身份
     S-->>B: 建立 dist 管理会话，跳回原页面
 ```
@@ -70,9 +72,9 @@ sequenceDiagram
     S->>I: POST /oauth/introspect
     I-->>S: active=true，返回当前身份及有效组
     S->>S: 核验签发方、客户端、账号、会话、有效期与范围
-    alt admin=true
+    alt is_system_admin=true
         S-->>B: 建立管理会话，显示原页面
-    else admin=false
+    else is_system_admin=false
         S-->>B: 返回 403，保留 Desk 和 DN7 ID 登录
     end
 ```
@@ -83,7 +85,7 @@ sequenceDiagram
 
 ## 3. 之前登录过 dist，被移出管理员组后失去管理权限
 
-同一有效令牌在下一次内省时可以返回 `active=true`、`admin=false`。Dist 应立即拒绝受保护操作。
+同一有效令牌在下一次内省时可以返回 `active=true`、`is_system_admin=false`。Dist 应立即拒绝受保护操作。
 
 <details>
 <summary>查看身份变化流程源码</summary>
@@ -102,7 +104,7 @@ sequenceDiagram
         B->>S: 打开管理页或提交管理操作
         S->>I: POST /oauth/introspect，携带 dist 凭据和原访问令牌
         I->>I: 令牌仍有效，重新读取管理身份和有效身份组
-        I-->>S: active=true，admin=false
+        I-->>S: active=true，is_system_admin=false
         S-->>B: 拒绝管理操作，返回 403
     end
     Note over B,I: DN7 ID 和其他仍有权限的应用继续保持登录

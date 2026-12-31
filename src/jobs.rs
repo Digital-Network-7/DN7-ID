@@ -87,7 +87,7 @@ pub async fn clean(s: &State) -> Result<usize> {
     Ok(ids.len())
 }
 async fn run(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.verified_admin(&h).await?;
     s.rate("maintenance", &me.id.to_string(), 5, 60).await?;
     let count = clean(&s).await?;
     s.audit(
@@ -319,7 +319,7 @@ pub(crate) fn valid_cleanup(result: &str) -> bool {
 }
 
 async fn resolve(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let admin = s.admin(&h).await?;
+    let admin = s.verified_admin(&h).await?;
     let id = Uuid::parse_str(field(&v, "id")).map_err(|_| bad("无效的任务编号"))?;
     let outcome = field(&v, "result");
     if !flag(&v, "confirm") || !valid_cleanup(outcome) {

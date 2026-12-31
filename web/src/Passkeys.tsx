@@ -54,7 +54,7 @@ function PasskeyRow({item,open,disabled}:{item:KeyInfo;open:()=>void;disabled:bo
   </div>
 }
 
-function PasskeyDetails({item,totpEnabled,open,close}:{item:KeyInfo;totpEnabled:boolean;open:(op:Operation)=>void;close:()=>void}){
+function PasskeyDetails({item,user,open,close}:{item:KeyInfo;user:User;open:(op:Operation)=>void;close:()=>void}){
   const name=useId(),setting=useId(),hint=useId()
   return <Dialog title={tr('通行密钥')} close={close}>
     <div className="stack passkey-details">
@@ -66,14 +66,14 @@ function PasskeyDetails({item,totpEnabled,open,close}:{item:KeyInfo;totpEnabled:
         <small>{tr('添加于')} <time dateTime={item.created_at}>{date(item.created_at)}</time></small>
         <small>{item.last_used_at?<>{tr('最近使用')} <time dateTime={item.last_used_at}>{date(item.last_used_at)}</time></>:tr('尚未使用')}</small>
       </div>
-      <label className="passkey-toggle">
+      {user.system_admin||user.operator?<small>{tr('管理员登录时必须完成二次验证。')}</small>:<label className="passkey-toggle">
         <span>
           <span id={setting}>{tr('登录时跳过二次验证')}</span>
-          <small id={hint}>{totpEnabled?tr('同步到其他设备的同一把密钥沿用此设置。异常登录仍需验证。'):tr('请先设置验证器。')}</small>
+          <small id={hint}>{user.totp_enabled?tr('同步到其他设备的同一把密钥沿用此设置。异常登录仍需验证。'):tr('请先设置验证器。')}</small>
         </span>
         <input type="checkbox" role="switch" aria-labelledby={setting+' '+name} aria-describedby={hint}
-          checked={item.skip_second} disabled={!totpEnabled} onChange={()=>open({kind:'switch',key:item})}/>
-      </label>
+          checked={item.skip_second} disabled={!user.totp_enabled} onChange={()=>open({kind:'switch',key:item})}/>
+      </label>}
       <button type="button" className="text-btn negative" aria-describedby={name} onClick={()=>open({kind:'remove',key:item})}>{tr('移除')}</button>
     </div>
   </Dialog>
@@ -151,7 +151,7 @@ function usePasskeyActions(user:User,reload?:()=>void){
   const disabling=op?.kind==='switch'&&op.key.skip_second
   const exits=removing&&op.key.current||disabling&&op.key.current_skipped
   const dialogs=<>
-    {op?.kind==='details'&&<PasskeyDetails item={op.key} totpEnabled={user.totp_enabled} open={open} close={close}/>}
+    {op?.kind==='details'&&<PasskeyDetails item={op.key} user={user} open={open} close={close}/>}
     {op?.kind==='rename'&&<Dialog title={op.created?tr('已添加通行密钥'):tr('重命名通行密钥')} close={close}>
       <form className="stack" onSubmit={rename}>
         <Field label={tr('密钥名称')} name="label" required pattern=".*\S.*" maxLength={48} defaultValue={op.key.label}/>
@@ -190,7 +190,8 @@ export function Passkeys({user}:{user:User}){
 export function PasskeyManager({user}:{user:User}){
   const {data,error,reload}=useData<Items<KeyInfo>>('account/passkeys')
   const {add,busy,adding,details,dialogs}=usePasskeyActions(user,reload)
-  const full=(data?.items.length??user.passkeys)>=10
+  const items=data?.items.map(key=>user.system_admin||user.operator?{...key,skip_second:false}:key)
+  const full=(items?.length??user.passkeys)>=10
   return <div className="stack section-stack">
     <a className="back" href="/account/security"><ArrowLeft/>{tr('返回账号安全')}</a>
     <div className="between passkey-heading">
@@ -201,8 +202,8 @@ export function PasskeyManager({user}:{user:User}){
     </div>
     <p>{tr('通行密钥登录与勾选「记住我」的登录有效期相同。')}</p>
     <div className="card">
-      {!data?<Loading error={error} retry={reload}/>:data.items.length?
-        data.items.map(item=><PasskeyRow key={item.id} item={item} disabled={busy} open={()=>details(item)}/>):
+      {!items?<Loading error={error} retry={reload}/>:items.length?
+        items.map(item=><PasskeyRow key={item.id} item={item} disabled={busy} open={()=>details(item)}/>):
         <div className="empty">{tr('尚未添加通行密钥')}</div>}
     </div>
     {dialogs}

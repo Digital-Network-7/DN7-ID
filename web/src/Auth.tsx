@@ -25,7 +25,7 @@ const titles=():Record<Mode,[string,string,string]>=>({
  second:[tr('二次验证'),tr('请完成账号的安全验证。'),tr('验证并登录')],
  restore:[tr('撤销注销申请'),tr('账号正在 15 天撤销期内。撤销后才可恢复使用。'),tr('撤销注销并登录')]
 })
-export function AuthFields({mode,resetUsername,remembered='',setup=false,mail=true,requiredEmail=false,lockedEmail=false}:{mode:Mode;resetUsername?:string;remembered?:string;setup?:boolean;mail?:boolean;requiredEmail?:boolean;lockedEmail?:boolean}){
+export function AuthFields({mode,resetUsername,remembered='',embedded=false,setup=false,mail=true,requiredEmail=false,lockedEmail=false}:{mode:Mode;resetUsername?:string;remembered?:string;embedded?:boolean;setup?:boolean;mail?:boolean;requiredEmail?:boolean;lockedEmail?:boolean}){
   return <>
     {mode==='setup'&&<Field label={tr("初始化凭据")} type="password" name="bootstrap" required autoComplete="off" placeholder={tr("输入 bootstrap 字段")} />}
     {['login','forgot'].includes(mode)&&<Field id={mode==='login'?'login-username':'forgot-username'} label={tr("登录名")} icon={<UserRound/>} name="login" required placeholder={tr("用户名、数字 ID 或已验证邮箱")} defaultValue={remembered} autoComplete={mode==='login'?'username webauthn':'username'} maxLength={254}/>}
@@ -43,7 +43,7 @@ export function AuthFields({mode,resetUsername,remembered='',setup=false,mail=tr
     {setup&&mode==='register'&&<OTP/>}
     {mode==='mail_check'&&<OTP name="code" label={tr("邮箱验证码")}/>}
     {mode==='register'&&<label className="check"><input required type="checkbox" name="accepted"/><span>{tr("我已阅读并同意")} <a href="/terms" target="_blank" rel="noreferrer">{tr("用户协议")}</a> {tr("和")} <a href="/privacy" target="_blank" rel="noreferrer">{tr("隐私政策")}</a></span></label>}
-    {mode==='login'&&<div className="between"><label className="check"><input type="checkbox" name="remember"/>{tr("记住我")}</label><a href="/forgot">{tr("忘记密码？")}</a></div>}
+    {mode==='login'&&<div className="between"><label className="check"><input type="checkbox" name="remember"/>{tr("记住我")}</label><a href="/forgot" target={embedded?'_blank':undefined} rel={embedded?'noopener noreferrer':undefined}>{tr("忘记密码？")}</a></div>}
   </>
 }
 
@@ -51,9 +51,9 @@ function AppTile({app}:{app:Row}){
  const [failed,setFailed]=useState(false)
  return <div className="app-tile">{app.icon&&!failed?<img src={app.icon} alt="" onError={()=>setFailed(true)} referrerPolicy="no-referrer"/>:app.name?.slice(0,1)}</div>
 }
-function AppIdentity({app}:{app:Row}){
+export function AppIdentity({app}:{app:Row}){
   return <div className="app-id destination"><AppTile app={app}/>
-    <div className="grow"><strong>{app.name}</strong><small>{app.product} · {app.app_type==='internal'?tr('内部应用'):tr('授权应用')}</small>
+    <div className="grow">{app.debug&&<strong className="debug-warning">{tr("本地调试")}</strong>}<strong>{app.name}</strong><small>{app.product} · {app.app_type==='internal'?tr('内部应用'):tr('授权应用')}</small>
       {app.domain&&<bdi dir="ltr">{app.domain}</bdi>}</div></div>
 }
 
@@ -92,10 +92,11 @@ export function Consent({request,decide,busy=false,account}:{request:Row;decide:
   </div>
 }
 
-function RequiredEmail({app,account,cancel}:{app:Row;account:ReactNode;cancel:()=>void}){
+export function RequiredEmail({app,account,cancel,embedded}:{app:Row;account:ReactNode;cancel:()=>void;embedded?:{ticket?:string;resume:()=>void}}){
   const {session:{user,mail},broadcast,toast}=useDN7()
   const key='dn7-pending-email'
   const [pending,update]=useState<Row|undefined>(()=>{
+    if(embedded)return embedded.ticket?{ticket:embedded.ticket}:undefined
     try{
       const entry=JSON.parse(sessionStorage.getItem(key)||'null')
       if(entry?.next===location.pathname+location.search&&entry?.current===user?.current)return entry
@@ -103,7 +104,7 @@ function RequiredEmail({app,account,cancel}:{app:Row;account:ReactNode;cancel:()
   })
   const task=useAction()
   function reset(){
-    try{sessionStorage.removeItem(key)}catch{ /* optional */ }
+    if(!embedded)try{sessionStorage.removeItem(key)}catch{ /* optional */ }
     update(undefined)
     task.clear()
   }
@@ -122,25 +123,28 @@ function RequiredEmail({app,account,cancel}:{app:Row;account:ReactNode;cancel:()
       })
       reset()
       broadcast('profile')
-      syncPage()
+      if(embedded)embedded.resume()
+      else syncPage()
     })
   }
   return <div className="stack">
-    <AppIdentity app={app}/><h1>{tr("先验证邮箱")}</h1>{account}
+    {!embedded&&<AppIdentity app={app}/>}<h1>{tr("先验证邮箱")}</h1>{account}
     {!mail?<Notice>{tr("此应用要求已验证的邮箱。邮件服务暂不可用，请稍后再试，或切换至已绑定邮箱的账号。")}</Notice>:
       pending?<EmailCodeForm both={!!pending.old_required} current={user?.email} destination={pending.destination}
         busy={task.busy} error={task.error} clear={task.clear} submit={commit} label={tr('验证并继续')}>
         <button type="button" className="text-btn" onClick={reset}>{tr("重新填写邮箱")}</button>
       </EmailCodeForm>:<form className="stack" onSubmit={e=>{e.preventDefault();commit(formObject(e.currentTarget))}}>
-        <p>{tr("此应用需要已验证的邮箱。验证后还需由你确认是否授权。")}</p>
+        {!embedded&&<p>{tr("此应用需要已验证的邮箱。验证后还需由你确认是否授权。")}</p>}
         <Field id="required-email" name="email" type="email" required autoComplete="email" label={tr("绑定邮箱")}/>{user&&<Verify user={user}/>}
         <Notice>{task.error}</Notice>
         <Submit busy={task.busy}>{tr('发送验证码')}</Submit>
       </form>}
+    {embedded&&!app.requires_email&&<button className="text-btn" type="button" disabled={task.busy} onClick={embedded.resume}>{tr("稍后验证邮箱，继续访问应用")}</button>}
     <button className="ghost" type="button" disabled={task.busy} onClick={()=>{reset();cancel()}}>{tr("取消登录此应用")}</button>
   </div>
 }
-function Shell({children,compact=false,accent}:{children:ReactNode;compact?:boolean;accent?:string}){
+function Shell({children,compact=false,accent,embedded=false}:{children:ReactNode;compact?:boolean;accent?:string;embedded?:boolean}){
+  if(embedded)return <>{children}</>
   return <div className="auth-shell" data-accent={accent}>
     <header className="auth-head"><Brand/></header>
     <main className={'auth-wrap'+(compact?' compact':'')}>
@@ -198,6 +202,17 @@ export function Authorize(){
   }
   return <Shell accent={reply?.app?.accent}><div className="stack">
     {!reply&&!action.error&&<Loading/>}
+    {user&&reply?.status==='debug_confirm'&&<div className="stack">
+      <AppIdentity app={reply.app}/>
+      <h1>{tr("确认登录")}</h1>{account}
+      <section className="debug-target">
+        <strong>{tr("登录回调地址")}</strong>
+        <bdi dir="ltr">{reply.app.callback}</bdi>
+        <p>{tr("本地调试仅使用基础账号信息。退出调试应用不会退出 DN7 ID 或其他应用。")}</p>
+      </section>
+      <button className="primary" disabled={action.busy||!reply.app.callback} onClick={()=>submit({debug_confirm:true})}>{tr("确认登录")}</button>
+      <button className="ghost" disabled={action.busy} onClick={()=>submit({cancel:true})}>{tr("取消登录")}</button>
+    </div>}
     {reply?.status==='verify_email'&&<RequiredEmail app={reply.app} account={account} cancel={()=>submit({cancel:true})}/>}
     {reply?.status==='consent'&&<Consent request={reply} account={account} busy={action.busy}
       decide={approved=>submit({approved,cancel:approved===null})}/>}
@@ -256,9 +271,9 @@ export function initialMode(session:Session,path:string,hint?:string):Mode {
   if(path==='/appeal') return 'appeal'
   if(path==='/reset') return 'reset'
   if(session.setup_required) return 'setup'
-  return path==='/register'||(path==='/authorize'&&hint==='signup')?'register':'login'
+  return path==='/register'||((path==='/authorize'||path==='/embed/login')&&hint==='signup')?'register':'login'
 }
-export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;hint?:string;cancel?:()=>void;cancelError?:string}){
+export function Auth({next,app,hint,cancel,cancelError,embedded}:{next?:string;app?:Row;hint?:string;cancel?:()=>void;cancelError?:string;embedded?:{authenticated:(reply:Row)=>void;standalone:()=>void}}){
   const {session,broadcast,toast}=useDN7()
   const [mode,setMode]=useState<Mode>(()=>initialMode(session,location.pathname,hint))
   const [setup,setSetup]=useState<Row>()
@@ -291,6 +306,11 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
   const change=(m:Mode)=>{cancelSuggestion();action.clear();setMode(m);setMailStep(undefined);setDone('');setShowCode(false)}
   function completed(reply:Row,proceed=false) {
     if(reply.status==='ok'){
+      if(embedded){
+        broadcast('login')
+        embedded.authenticated(reply)
+        return
+      }
       if(!proceed&&mode==='register'&&(reply.codes||session.mail&&!reply.user.email&&!reply.verify_email&&!reply.email_pending&&!app?.requires_email)){
         setHold(reply);return
       }
@@ -367,8 +387,8 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
           data={ticket:start.ticket,credential}
         }
         if(signal.aborted)return
-        const finish=checkingLogin()
-        try{completed(await api('auth/passkey/finish',data,signal))}finally{finish()}
+        const finish=embedded?undefined:checkingLogin()
+        try{completed(await api('auth/passkey/finish',data,signal))}finally{finish?.()}
       }catch(error){
         if(!signal.aborted){void check.reset();throw error}
       }finally{if(signing.current===controller)signing.current=null}
@@ -392,7 +412,7 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
     const values=formObject(e.currentTarget)
     const data={...values,remember:!!values.remember,accepted:!!values.accepted,human_ticket:check.ticket,email_ticket:mailStep}
     void action.run(async()=>{
-      const finish=signingIn?checkingLogin():undefined
+      const finish=signingIn&&!embedded?checkingLogin():undefined
       try{
         switch(mode){
           case 'setup':{
@@ -442,13 +462,13 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
   </div></Shell>
   if(done)return <Shell><div className="stack"><div className="checkmark"><Check/></div><h1>{heading}</h1><p>{done}</p>
     <a className="primary" href="/">{tr("返回登录")}</a>{mode==='forgot'&&<a href="/appeal">{tr("无法使用邮箱？提交申诉")}</a>}</div></Shell>
-  return <Shell accent={app?.accent} compact={mode==='register'}>
+  return <Shell accent={app?.accent} compact={mode==='register'} embedded={!!embedded}>
     <div className="auth-inner"><div className="intro">
-      {app&&<AppIdentity app={app}/>}
+      {app&&!embedded&&<AppIdentity app={app}/>}
       <h1>{heading}</h1><p>{app&&mode==='login'?tr('完成验证后继续前往 ')+app.name:description}</p></div>
     <form ref={formRef} id={mode+'-form'} key={mode} className="stack" onSubmit={submit}>
       {setup&&mode==='register'&&<QR data={setup}/>}
-      <AuthFields mode={mode} resetUsername={resetUsername} setup={!!setup} mail={session.mail} requiredEmail={needsMail} lockedEmail={!!mailStep} remembered={session.hint||''}/>
+      <AuthFields mode={mode} embedded={!!embedded} resetUsername={resetUsername} setup={!!setup} mail={session.mail} requiredEmail={needsMail} lockedEmail={!!mailStep} remembered={session.hint||''}/>
       {verifyAction&&<HumanCheck check={check}/>}
       {needsMail&&!session.mail&&<Notice>{tr("当前需要邮箱验证，邮件服务暂不可用，请联系系统管理员。")}</Notice>}
       {needsMail&&session.mail&&(mailStep?<div className="stack mail-check">
@@ -474,10 +494,11 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
         <button type="button" className="text-btn" onClick={()=>change('login')}><ArrowLeft size={14}/> {tr("返回登录")}</button>):
        mode==='login'?<>{tr("没有账号？")} <a href={'/register?next='+encodeURIComponent(target)}>{tr("注册 DN7 ID")}</a></>:
         mode!=='setup'&&<a href={setup?'/':'/?next='+encodeURIComponent(target)}><ArrowLeft size={14}/> {setup?tr('重新初始化'):tr('返回登录')}</a>}
-      {['forgot','second','mail_check'].includes(mode)&&<a href="/appeal">{tr("账号申诉")}</a>}
+      {embedded&&<button type="button" className="text-btn" disabled={action.busy} onClick={embedded.standalone}>{tr("在独立页面登录")}</button>}
+      {!embedded&&['forgot','second','mail_check'].includes(mode)&&<a href="/appeal">{tr("账号申诉")}</a>}
     </div>
     {cancel&&<><Notice>{cancelError}</Notice><button type="button" className="ghost full" disabled={action.busy} onClick={()=>{cancelSuggestion();cancel()}}>{tr("取消登录此应用")}</button></>}
-    <div className="secure-note"><LockKeyhole size={13}/> {tr("DN7 ID 安全认证")}</div>
+    {!embedded&&<div className="secure-note"><LockKeyhole size={13}/> {tr("DN7 ID 安全认证")}</div>}
     </div>
   </Shell>
 }

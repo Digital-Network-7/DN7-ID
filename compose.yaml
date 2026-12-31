@@ -38,7 +38,6 @@ services:
       - pg-root
       - pg-app
       - pg-runtime
-      - pg-backup
       - source: pg-init
         target: /docker-entrypoint-initdb.d/10-init.sql
     networks: [data]
@@ -112,44 +111,6 @@ services:
       retries: 4
     stop_grace_period: 35s
 
-  backup:
-    image: dn7-backup:local
-    build:
-      context: .
-      target: backup
-    command: ["backup-loop"]
-    user: "${DN7_UID:-10001}:${DN7_GID:-10001}"
-    cap_drop: ["ALL"]
-    security_opt: ["no-new-privileges:true"]
-    read_only: true
-    tmpfs: ["/tmp:mode=1777,noexec,nosuid,size=16m"]
-    restart: unless-stopped
-    networks: [data]
-    depends_on:
-      id: { condition: service_healthy }
-    secrets: [backup-url, backup-pub]
-    environment:
-      DATABASE_URL_FILE: /run/secrets/backup-url
-      DN7_PG_BIN: /usr/lib/postgresql/17/bin
-      DN7_BACKUP_RECIPIENT: /run/secrets/backup-pub
-      DN7_BACKUP_DIR: /backups
-      DN7_BACKUP_REPLICA: /replica
-    volumes:
-      - type: bind
-        source: ./backups
-        target: /backups
-        bind: { create_host_path: false }
-      - type: bind
-        source: ${DN7_REPLICA_PATH:?设置已挂载的独立异机备份目录}
-        target: /replica
-        bind: { create_host_path: false }
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/dn7-id", "backup-health"]
-      interval: 10m
-      timeout: 15s
-      retries: 2
-      start_period: 30m
-
 volumes:
   database:
 networks:
@@ -164,10 +125,7 @@ secrets:
   pg-app: { file: ./secrets/pg-app }
   pg-runtime: { file: ./secrets/pg-runtime }
   migration-url: { file: ./secrets/migration-url }
-  pg-backup: { file: ./secrets/pg-backup }
   pg-init: { file: ./secrets/init.sql }
   redis-config: { file: ./secrets/redis.conf }
   redis-url: { file: ./secrets/redis-url }
   database-url: { file: ./secrets/database-url }
-  backup-url: { file: ./secrets/backup-url }
-  backup-pub: { file: ./secrets/backup.pub }

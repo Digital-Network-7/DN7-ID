@@ -277,6 +277,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.9 ]]; then
+              echo "正式内部应用可使用[静默认证与登录小窗](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/内部应用SDK.md)，支持一次性回执、受限主题和统一退出确认。授权应用沿用原 OIDC 流程。"
+              echo
+              echo '修复低权限运行角色授权、换码及应用编辑后的退出通知。调试应用需要用户确认。更新验证码、找回密码、网段配额及连接限制。'
+              echo
+              echo '**升级注意**　停止旧服务，执行迁移 0028 并刷新运行权限。管理员通行密钥不再免二次验证，相关免验会话结束，高风险管理操作需要短时身份复核。已移除内置数据库归档及恢复工具。'
+              echo
+            fi
             if [[ "$tag" == v0.1.8 ]]; then
               echo '改进登录、注册和改密时的密码管理器识别。支持通行密钥自动填充，保留手动登录入口。'
               echo

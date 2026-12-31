@@ -455,32 +455,6 @@ async fn issuer_confirmation_validates_hint_and_queues_logout() {
     f.close().await;
 }
 
-pub(super) async fn active_grant_for_backup(f: &Instance, system_admin: &mut Browser) {
-    let rp = RelyingParty::register(system_admin).await;
-    let code = param(
-        &rp.authorize(system_admin, false, &[("prompt", "none")])
-            .await,
-        "code",
-    );
-    let auth = rp.exchange(f, &code, 200).await;
-    let args = [
-        ("grant_type", "refresh_token"),
-        ("refresh_token", auth["refresh_token"].as_str().unwrap()),
-    ];
-    let renewed = protocol(&f.router, "/oauth/token", &rp.auth, &args, 200).await;
-    assert!(rp.active(f, &renewed).await);
-    let tracked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM app_sessions a
-         JOIN access_tokens t ON (t.sid,t.client_id)=(a.sid,a.client_id)
-         JOIN consumed_refresh r ON r.family=t.family WHERE a.client_id=$1)",
-    )
-    .bind(&rp.id)
-    .fetch_one(&f.state.pool)
-    .await
-    .unwrap();
-    assert!(tracked);
-}
-
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn online_authorization_old_logout_hint_preserves_a_new_login() {

@@ -11,6 +11,7 @@
 !deploy/
 !deploy/init.sql
 !deploy/runtime.sql
+!deploy/check_admission.sql
 !web/
 !web/index.html
 !web/package.json

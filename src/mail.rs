@@ -315,6 +315,16 @@ async fn request_reset(
 ) -> Result<()> {
     let row=sqlx::query("SELECT id,auth_version,email,last_language AS language FROM users WHERE removed_at IS NULL AND deleting_at IS NULL AND (id=$1 OR (NOT $3 AND (lower(username)=lower($2) OR lower(email)=lower($2)))) FOR UPDATE")
         .bind(login.parse::<i64>().unwrap_or(-1)).bind(login).bind(admin).fetch_optional(&mut *db).await?;
+    if !admin {
+        let subject =
+            auth::failure_subject(row.as_ref().map(|r| r.get("id")), &login.to_lowercase());
+        // A visible account-level limit would link aliases and reveal whether
+        // they exist. Suppress delivery while keeping the same public response.
+        match s.rate("forgot-login", &subject, 4, 1800).await {
+            Err(e) if e.0 == StatusCode::TOO_MANY_REQUESTS => return Ok(()),
+            result => result?,
+        };
+    }
     let Some(r) = row else {
         if admin {
             return Err(bad("目标账号不存在"));
@@ -346,8 +356,6 @@ async fn forgot(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     let login = required(&v, "login", 254)?;
     s.rate("forgot", ip(&h), 10, 600).await?;
     risk::check(&s, &h, &v, "forgot").await?;
-    s.rate("forgot-login", &login.to_ascii_lowercase(), 4, 1800)
-        .await?;
     if s.cfg.smtp.is_some() {
         let mut tx = s.pool.begin().await?;
         request_reset(&s, &mut tx, login, false, &h).await?;

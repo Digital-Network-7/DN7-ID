@@ -183,6 +183,9 @@
   "修改用户头像": "Change user’s profile picture",
   "修改风险策略": "Change risk policy",
   "解除风险限制": "Lift risk restrictions",
+  "验证管理员身份": "Verify administrator identity",
+  "敏感操作需要验证身份，验证后在当前会话内 5 分钟有效。": "Verify your identity for sensitive actions. Verification lasts 5 minutes in this session.",
+  "管理员登录时必须完成二次验证。": "Administrators must complete two-step verification at sign-in.",
   "验证审核身份": "Verify reviewer identity",
   "使用恢复码": "Use recovery code",
   "重新生成恢复码": "Regenerate recovery codes",
@@ -1248,5 +1251,6 @@
   "邮件服务尚未配置，暂不能核验联系邮箱，请联系系统管理员。": "Email delivery isn’t configured. Contact a system administrator to enable contact email verification.",
   "邮件服务尚未配置，请联系系统管理员。": "Email delivery isn’t configured. Contact a system administrator.",
   "当前需要邮箱验证，邮件服务暂不可用，请联系系统管理员。": "Email verification is required but email delivery is unavailable. Contact a system administrator.",
-  "邮箱已验证": "Email verified"
+  "邮箱已验证": "Email verified",
+  "在独立页面登录": "Sign in on a separate page"
 }

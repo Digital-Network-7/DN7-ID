@@ -132,6 +132,47 @@ test('group creation needs only a name and details show its UUID',async t=>{
   await list.close()
 })
 
+test('sensitive actions wait for separate verification and retry only the original request',async t=>{
+  const original=globalThis.FormData
+  const fields={password:'fixture',otp:'123456'}
+  Object.assign(globalThis,{FormData:class {entries(){return Object.entries(fields)}}})
+  t.after(()=>Object.assign(globalThis,{FormData:original}))
+  const calls:[string,unknown][]=[]
+  let verified=false
+  const list=mount(t,'records','',(url,init)=>{
+    if(init.method==='GET')return Response.json({items:[{id:10,at:new Date().toISOString(),action:'login'}]})
+    const path=url.pathname.split('/').at(-1)!
+    calls.push([path,JSON.parse(String(init.body))])
+    if(path==='verify'){
+      if(fields.otp==='123456')return Response.json({error:'invalid_credentials',message:'验证方式无效'},{status:401})
+      verified=true
+      return Response.json({unlocked_until:Date.now()/1000+300})
+    }
+    if(!verified)return Response.json({error:'admin_verification_required',message:'请先验证管理员身份'},{status:401})
+    return Response.json({value:'192.0.2.1'})
+  },'/admin/records')
+  await list.render()
+  const click=()=>act(async()=>list.container.all('button').find(b=>text(b)==='查看')!.fire('click'))
+  const dialog=()=>list.container.all('dialog').at(-1)!
+  await click()
+  assert.match(text(dialog()),/5 分钟/)
+  assert.deepEqual(dialog().all('input').map(i=>Reflect.get(i,'name')),['password','otp'])
+  await act(async()=>dialog().all('button')[0].fire('click'))
+  const reveal=['reveal',{id:10,kind:'ip'}]
+  assert.deepEqual(calls,[reveal])
+  await click()
+  const submit=()=>act(async()=>dialog().all('form')[0].fire('submit'))
+  await submit()
+  assert.match(text(dialog()),/验证方式无效/)
+  assert.deepEqual(calls,[reveal,reveal,['verify',{...fields}]])
+  fields.otp='654321'
+  await submit()
+  assert.deepEqual(calls.slice(3),[['verify',fields],reveal])
+  assert.equal(list.container.all('dialog').length,0)
+  assert.match(text(list.container),/192\.0\.2\.1/)
+  await list.close()
+})
+
 test('built-in groups validate staff changes and lock only the last system administrator',async t=>{
   const system='1ceaa141-9e95-4ead-8e1a-5e3a9249f88e'
   const operator='18550a48-6a59-4edd-af6c-f84121c4b107'

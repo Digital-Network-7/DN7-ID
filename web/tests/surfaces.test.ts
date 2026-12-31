@@ -50,7 +50,9 @@ test('consent distinguishes site identity, required information and optional dec
 
 test('the application form keeps its type rules and leaves protocol addresses to public docs',async()=>{
  const {AppForm}=await server.ssrLoadModule('/src/Apps.tsx')
- const form=(initial:Record<string,unknown>)=>renderToStaticMarkup(createElement(AppForm,{initial,save:()=>{},close:()=>{}}))
+ const {Context}=await server.ssrLoadModule('/src/api.ts')
+ const form=(initial:Record<string,unknown>)=>renderToStaticMarkup(createElement(Context.Provider,
+    {value:{session:{user:{id:10001,system_admin:true}}}},createElement(AppForm,{initial,save:()=>{},close:()=>{}})))
  assert.match(form({}),/value="authorized" selected=""/)
  const internal=form({id:'registered',app_type:'internal'})
  assert.match(internal,/不可更改/)
@@ -64,6 +66,9 @@ test('visitors can use both integration guides without an account or admin conte
  const own=render('internal'),site=render('authorized')
  const inline=renderToStaticMarkup(createElement(Guide,{type:'internal',origin:'https://id.example.org',embedded:true}))
  assert.match(own,/前往 DN7 ID/)
+ assert.match(own,/\/api\/v1\/app\/browser\/result/)
+ assert.match(own,/dn7-id\.js/)
+ assert.doesNotMatch(site,/\/api\/v1\/app\/browser|dn7-id\.js/)
  assert.doesNotMatch(inline,/前往 DN7 ID|class="doc-bar"/)
  assert.match(inline,/文档目录/)
  assert.match(inline,/发送测试请求/)

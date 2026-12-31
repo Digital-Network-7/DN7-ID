@@ -1,6 +1,6 @@
 //! Recovery is a local maintenance command only. It never authenticates a browser
 //! and cannot change the existing password or promote a user.
-use crate::{State, backup::private_file, crypto, field};
+use crate::{State, crypto, deploy::private_file, field};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{

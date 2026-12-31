@@ -100,10 +100,11 @@ async fn exchange(s: &State, c: &Client, f: &FormData) -> Result<Json<Value>> {
         "INSERT INTO access_tokens(digest,sid,client_id,scopes,expires_at,refresh_digest,code_digest)
          SELECT $1,se.sid,c.id,$4::text[],
                 LEAST(se.expires_at,c.debug_until,now()+interval '15 minutes'),$6,$7
-           FROM sessions se JOIN live_clients c ON c.id=$3
+           FROM sessions se JOIN clients c ON c.id=$3
            JOIN grants g ON g.client_id=c.id AND g.user_id=se.user_id
            JOIN app_sessions a ON a.sid=se.sid AND a.client_id=c.id
-          WHERE se.sid=$2 AND c.id=$3 AND c.version=$5 AND c.enabled AND a.binding=$8
+          WHERE se.sid=$2 AND c.version=$5 AND c.enabled AND a.binding=$8
+            AND EXISTS (SELECT FROM live_clients live WHERE live.id=c.id)
             AND g.revoked_at IS NULL AND (c.app_type='internal' OR
                (g.revision=$9 AND array_remove($4::text[],'openid') <@ g.approved AND c.required_scopes <@ $4::text[]))
             AND se.expires_at>now() AND se.last_seen>now()-CASE WHEN se.remembered THEN interval '7 days' ELSE interval '30 minutes' END

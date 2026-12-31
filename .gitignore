@@ -93,6 +93,7 @@ appendonlydir/
 *.sql.*
 !/deploy/init.sql
 !/deploy/runtime.sql
+!/deploy/check_admission.sql
 !/migrations/[0-9][0-9][0-9][0-9]_*.sql
 !/src/sql/*.sql
 

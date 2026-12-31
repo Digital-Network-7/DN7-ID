@@ -5,6 +5,7 @@ import {createRoot} from 'react-dom/client'
 import {ShieldX} from 'lucide-react'
 import {ToastProvider,useToasts} from './Toasts'
 import { Auth, Authorize, EndSession } from './Auth'
+import {Embedded} from './Embedded'
 import {Brand, Confirm, Loading, UserMenu} from './ui'
 import {api, Context, useAction, useDN7, type Session} from './api'
 import {adminView,logoutNotice} from './rules'
@@ -14,6 +15,7 @@ import {RouteContext,useRoute,useWorkspace} from './router'
 import './style.css'
 import './protection.css'
 import './mobile-shell.css'
+import './widget.css'
 
 const Account=lazy(()=>import('./Account'))
 const Admin=lazy(()=>import('./Admin'))
@@ -218,13 +220,15 @@ function Root(){
 
 // Public documentation must not start a session read, polling or activity tracking.
 async function boot(){
-  const translateLaunch=startPage(entry.path)
+  const embedded=entry.path==='/embed'||entry.path.startsWith('/embed/')
+  if(!embedded&&entry.path!=='/docs'&&window.top!==window)return
+  const translateLaunch=embedded?undefined:startPage(entry.path)
   await applyBrowserLocale()
   translateLaunch?.()
   window.addEventListener('vite:preloadError',pageFailed,{once:true})
   createRoot(document.getElementById('root')!).render(
     <ToastProvider>
-      {entry.path==='/docs'?<Suspense fallback={pending()}><Docs/><PageReady message={tr("正在载入技术文档")}/></Suspense>:<Root/>}
+      {embedded?<Embedded/>:entry.path==='/docs'?<Suspense fallback={pending()}><Docs/><PageReady message={tr("正在载入技术文档")}/></Suspense>:<Root/>}
     </ToastProvider>
   )
 }

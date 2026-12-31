@@ -25,7 +25,7 @@ function replaceGlobal(t:TestContext,name:string,value:unknown){
   t.after(()=>{if(previous)Object.defineProperty(globalThis,name,previous);else Reflect.deleteProperty(globalThis,name)})
 }
 
-async function mount(t:TestContext,manager=true,passkeys=2,totp_enabled=true){
+async function mount(t:TestContext,manager=true,passkeys=2,totp_enabled=true,role?:'system_admin'|'operator'){
   t.after(async()=>{await act(()=>root.unmount())})
   const {doc,body}=setupHost(t)
   const create=doc.createElement.bind(doc)
@@ -80,7 +80,7 @@ async function mount(t:TestContext,manager=true,passkeys=2,totp_enabled=true){
     if(name==='passkeys/finish')return Response.json({id:'saved-id'})
     return Response.json({signed_out:options.signedOut})
   })
-  const user={totp_enabled,passkeys}
+  const user={totp_enabled,passkeys,system_admin:role==='system_admin',operator:role==='operator'}
   const value={session:{user},toast:(message:string,kind?:string)=>{if(kind==='error')errors.push(message)},broadcast:(s:string)=>events.push(s),refresh:async()=>{events.push('refresh')}}
   await act(async()=>root.render(h(Context.Provider,{value},h(manager?PasskeyManager:Passkeys,{user}))))
   const more=(index=0)=>click(button(box,'更多操作',index))
@@ -128,6 +128,19 @@ test('manager shows relative usage and only the current sign-in, with exact date
     await click(button(details,'关闭'))
   }
 })
+
+for(const role of ['system_admin','operator'] as const){
+  test(role+' cannot enable a passkey exemption even when a stale flag is returned',async t=>{
+    const {box,more}=await mount(t,true,2,true,role)
+    assert.doesNotMatch(text(box),/可跳过二次验证/)
+    await more(1)
+    const details=box.all('dialog')[0]
+    assert.match(text(details),/管理员登录时必须完成二次验证/)
+    assert.equal(details.all('input').length,0)
+    assert.ok(button(details,'重命名'))
+    assert.ok(button(details,'移除'))
+  })
+}
 
 test('cannot opt in to skipping a code before setting up an authenticator',async t=>{
   const {box,more}=await mount(t,true,1,false)

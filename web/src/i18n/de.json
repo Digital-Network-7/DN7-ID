@@ -183,6 +183,9 @@
   "修改用户头像": "Profilbild des Benutzers ändern",
   "修改风险策略": "Risikorichtlinie ändern",
   "解除风险限制": "Risikobeschränkungen aufheben",
+  "验证管理员身份": "Administratoridentität bestätigen",
+  "敏感操作需要验证身份，验证后在当前会话内 5 分钟有效。": "Für sensible Aktionen ist eine Bestätigung erforderlich. Sie gilt in dieser Sitzung 5 Minuten lang.",
+  "管理员登录时必须完成二次验证。": "Administratoren müssen bei jeder Anmeldung die Bestätigung in zwei Schritten abschließen.",
   "验证审核身份": "Identität des Prüfers bestätigen",
   "使用恢复码": "Wiederherstellungscode verwenden",
   "重新生成恢复码": "Wiederherstellungscodes neu erstellen",
@@ -1248,5 +1251,6 @@
   "邮件服务尚未配置，暂不能核验联系邮箱，请联系系统管理员。": "E-Mail-Versand nicht eingerichtet. Die Kontaktadresse kann nicht bestätigt werden. Wende dich an einen Systemadministrator.",
   "邮件服务尚未配置，请联系系统管理员。": "Der E-Mail-Versand ist nicht eingerichtet. Wende dich an einen Systemadministrator.",
   "当前需要邮箱验证，邮件服务暂不可用，请联系系统管理员。": "Die E-Mail-Bestätigung ist erforderlich, aber der Versand ist nicht verfügbar. Wende dich an einen Systemadministrator.",
-  "邮箱已验证": "E-Mail bestätigt"
+  "邮箱已验证": "E-Mail bestätigt",
+  "在独立页面登录": "Auf einer eigenen Seite anmelden"
 }

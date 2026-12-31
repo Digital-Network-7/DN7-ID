@@ -4,6 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-changed=config/blocked-passwords.txt");
     println!("cargo:rerun-if-changed=deploy/init.sql");
+    println!("cargo:rerun-if-changed=deploy/check_admission.sql");
     if env::var_os("CARGO_FEATURE_EMBEDDED_UI").is_some() {
         embed_frontend();
     }

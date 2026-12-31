@@ -240,7 +240,7 @@ pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value) -> Result<Va
 
 // All identifiers of a real account share one budget. Missing accounts still
 // go through the same challenge, pacing and dummy password verification.
-fn failure_subject(account: Option<i64>, login: &str) -> String {
+pub(super) fn failure_subject(account: Option<i64>, login: &str) -> String {
     match account {
         Some(id) => format!("user:{id}"),
         None => match login.parse::<i64>() {
@@ -365,7 +365,7 @@ pub(super) async fn after_primary(s: &State, h: &HeaderMap, mut proof: Login) ->
     // Re-read policy, authenticator and account state after verifying the
     // primary credential. A version change also invalidates pending tickets.
     let id = proof.id;
-    let row=sqlx::query("SELECT u.totp IS NOT NULL AS otp,u.email,
+    let row=sqlx::query("SELECT u.totp IS NOT NULL AS otp,u.email,dn7_protected(u.id) AS protected,
         (SELECT count(*) FROM audit WHERE user_id=$1 AND action='login.failed' AND at>greatest(
           now()-interval '10 minutes',coalesce((SELECT max(at) FROM audit WHERE user_id=$1 AND action='login'),'-infinity')))
             >= coalesce((p.settings->>'challenge_after')::bigint,3) AS repeated_failures,
@@ -376,7 +376,8 @@ pub(super) async fn after_primary(s: &State, h: &HeaderMap, mut proof: Login) ->
     let region_changed: bool = row.get("region_changed");
     let suspicious = region_changed || row.get::<bool, _>("repeated_failures");
     let otp: bool = row.get("otp");
-    proof.skipped &= proof.passkey.is_some() && otp && !suspicious;
+    proof.skipped &=
+        proof.passkey.is_some() && otp && !suspicious && !row.get::<bool, _>("protected");
     proof.suspicious = suspicious;
     proof.recent = !suspicious && !otp && proof.login.is_some();
     if suspicious {

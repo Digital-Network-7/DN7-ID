@@ -154,7 +154,7 @@ async fn create_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
     Ok(Json(json!({"id":id})))
 }
 async fn delete_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let admin = s.admin(&h).await?;
+    let admin = s.verified_admin(&h).await?;
     let id = uuid(&v)?;
     let changed = sqlx::query("DELETE FROM roles WHERE id=$1 AND NOT builtin AND NOT EXISTS(SELECT FROM client_roles WHERE role_id=$1)")
         .bind(id)
@@ -198,6 +198,7 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
         account::fresh(&s, &h, &admin, &v).await?;
         Some(reason)
     } else {
+        admin::require_verified(&s, &h, &admin)?;
         None
     };
     let mut tx = s.pool.begin().await?;
@@ -566,7 +567,7 @@ async fn notify_access_changed(db: &mut sqlx::PgConnection, id: &str) -> Result<
     Ok(())
 }
 async fn save(S(s): S<State>, h: HeaderMap, Json(input): Json<Value>) -> Result<Json<Value>> {
-    let admin = s.admin(&h).await?;
+    let admin = s.verified_admin(&h).await?;
     let mut f = ClientForm::parse(input)?;
     f.normalize(s.cfg.local)?;
     let new = f.id.is_empty();
@@ -578,6 +579,7 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(input): Json<Value>) -> Result<
     f.check_registration().await?;
     let mut output = json!({"id":id,"app_type":f.app_type});
     let mut tx = s.pool.begin().await?;
+    s.lock_staff(&mut tx, &admin).await?;
     let (groups_changed, access_changed, invalidate) = if new {
         let secret = opaque();
         sqlx::query("INSERT INTO clients(id,product,name,secret_hash,home,callbacks,app_type,sector,policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
@@ -654,10 +656,8 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(input): Json<Value>) -> Result<
             .bind(&id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM app_sessions WHERE client_id=$1")
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
+        // Keep the SID binding until logout. Revoked tokens and versioned
+        // authorization codes cannot reuse it to sign in.
     }
     if access_changed {
         notify_access_changed(&mut tx, &id).await?;
@@ -675,10 +675,11 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(input): Json<Value>) -> Result<
     Ok(Json(output))
 }
 async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let admin = s.admin(&h).await?;
+    let admin = s.verified_admin(&h).await?;
     let id = required(&v, "id", 80)?;
     let action = field(&v, "action");
     let mut tx = s.pool.begin().await?;
+    s.lock_staff(&mut tx, &admin).await?;
     let row=sqlx::query("SELECT name,enabled,policy,EXISTS(SELECT 1 FROM client_roles WHERE client_id=$1) AS configured FROM clients WHERE id=$1 AND debug_parent IS NULL FOR UPDATE")
         .bind(id).fetch_one(&mut *tx).await?;
     let mut out = json!({"ok":true});

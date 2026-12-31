@@ -74,6 +74,7 @@ async fn unrelated_edits_and_equivalent_groups_preserve_access() {
         .await
         .unwrap();
     form["callbacks"] = json!(["https://app.example.org/new-login"]);
+    form["backchannel_logout_uri"] = json!("https://app.example.org/logout");
     save(&mut system_admin, &form).await;
     let after = sqlx::query_as::<_, (i64, i64)>(counts)
         .fetch_one(pool)
@@ -81,9 +82,18 @@ async fn unrelated_edits_and_equivalent_groups_preserve_access() {
         .unwrap();
     let final_versions = role_versions(pool, &id).await;
     let notices = events(pool).await;
+    system_admin.post("auth/logout", json!({}), 200).await;
+    let notified: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM outbox WHERE kind='oidc.logout' AND client_id=$1)",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     f.close().await;
+    assert!(notified);
     assert_eq!(before, (1, 1));
-    assert_eq!(after, (0, 0));
+    assert_eq!(after, (0, 1));
     assert!(notices.is_empty(), "{notices:?}");
     assert!(initial.is_empty());
     assert_eq!(final_versions, initial);

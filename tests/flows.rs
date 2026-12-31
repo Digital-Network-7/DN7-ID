@@ -1,8 +1,12 @@
 use dn7_id::{Config, State, app};
 include!("support/local.rs");
+#[path = "support/admin_verification.rs"]
+mod admin_verification;
 impl Instance {
     async fn system_admin(&self) -> Browser {
-        self.enrolled_system_admin().await.0
+        let (mut admin, otp) = self.enrolled_system_admin().await;
+        admin_verification::unlock(&mut admin, &otp).await;
+        admin
     }
     async fn start() -> Self {
         Self::configured(|_| {}).await
@@ -830,6 +834,15 @@ async fn static_pages_and_protocol_errors_are_distinct() {
         };
         assert_eq!(r.headers()["x-frame-options"], frame, "{route}");
         let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        let images = csp
+            .split(';')
+            .find(|s| s.trim().starts_with("img-src "))
+            .unwrap();
+        assert!(
+            !images
+                .split_whitespace()
+                .any(|src| matches!(src, "https:" | "*"))
+        );
         assert!(
             csp.split(';').any(|rule| rule.trim() == ancestor),
             "{route}"
@@ -859,10 +872,6 @@ fn local_run(f: &Instance, folder: &std::path::Path, action: &str) -> std::proce
         .env_remove("SMTP_HOST")
         .env_remove("DN7_BLOCKLIST")
         .env_remove("DN7_TRUSTED_PROXY")
-        .env("DN7_BACKUP_KEY", folder.join("offline.agekey"))
-        .env("DN7_BACKUP_RECIPIENT", folder.join("backup.pub"))
-        .env("DN7_BACKUP_DIR", folder.join("first"))
-        .env("DN7_BACKUP_REPLICA", folder.join("replica"))
         .env("DN7_SYSTEM_ADMIN_FILE", folder.join("recovery.json"))
         .stdin(std::process::Stdio::null());
     cmd
@@ -873,96 +882,6 @@ fn case_dir() -> std::path::PathBuf {
         .join(Uuid::new_v4().simple().to_string());
     std::fs::create_dir_all(&base).unwrap();
     base
-}
-
-#[tokio::test]
-#[ignore = "requires isolated local PostgreSQL, Redis and PostgreSQL client tools"]
-async fn encrypted_backup_and_empty_database_restore() {
-    let f = Instance::start().await;
-    let mut system_admin = f.system_admin().await;
-    oidc_contract::active_grant_for_backup(&f, &mut system_admin).await;
-    let subject = modes::persistent_identity_for_backup(&f, &mut system_admin).await;
-    let dir = case_dir();
-    let run = |name| local_run(&f, &dir, name);
-    let response = run("backup-keygen").output().unwrap();
-    assert!(response.status.success(), "backup-keygen");
-    assert!(!run("backup-keygen").output().unwrap().status.success());
-    let response = run("backup").output().unwrap();
-    assert!(response.status.success(), "backup");
-    let file = std::fs::read_dir(dir.join("first"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let other = dir.join("replica").join(file.file_name().unwrap());
-    let cipher = std::fs::read(&file).unwrap();
-    assert!(cipher.starts_with(b"age-encryption.org/v1"));
-    assert!(cipher == std::fs::read(other).unwrap());
-    assert!(
-        run("backup-verify")
-            .arg(&file)
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    let db = format!("dn7test_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {db}"))
-        .execute(&f.root)
-        .await
-        .unwrap();
-    let mut url = url::Url::parse(&f.state.cfg.database).unwrap();
-    url.set_path(&db);
-    let restore = || {
-        run("restore")
-            .arg(&file)
-            .env_remove("DN7_RESTORE_DATABASE_URL_FILE")
-            .env("DN7_RESTORE_DATABASE_URL", url.as_str())
-            .output()
-            .unwrap()
-    };
-    assert!(restore().status.success(), "empty database restoration");
-    let target = PgPool::connect(url.as_str()).await.unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE system_admin")
-            .fetch_one(&target)
-            .await
-            .unwrap(),
-        "AdminDemo"
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT (SELECT count(*) FROM sessions)
-            + (SELECT count(*) FROM app_sessions) + (SELECT count(*) FROM access_tokens)
-            + (SELECT count(*) FROM consumed_refresh)
-            + (SELECT count(*) FROM recovery_codes) + (SELECT count(*) FROM risk_exceptions)"
-        )
-        .fetch_one(&target)
-        .await
-        .unwrap(),
-        0
-    );
-    let preserved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM pairwise_subjects p
-        JOIN clients c ON c.sector=p.sector JOIN grants g ON g.user_id=p.user_id AND g.client_id=c.id
-        WHERE p.subject::text=$1 AND p.user_id=10001 AND c.app_type='authorized'
-          AND g.approved=ARRAY['profile'] AND g.decided @> ARRAY['profile','email'] AND g.revoked_at IS NULL)")
-        .bind(subject).fetch_one(&target).await.unwrap();
-    assert!(
-        preserved,
-        "restoration must keep the RP identity and privacy choices"
-    );
-    assert!(
-        !restore().status.success(),
-        "existing database must remain intact"
-    );
-    target.close().await;
-    sqlx::query(&format!("DROP DATABASE {db}"))
-        .execute(&f.root)
-        .await
-        .unwrap();
-    assert_eq!(system_admin.get("session", 200).await["user"]["id"], 10001);
-    f.close().await;
 }
 
 struct ServiceChild(std::process::Child);
@@ -1184,13 +1103,12 @@ fn deployment_material_is_separate_and_non_overwriting() {
     assert!(r.status.success(), "prepare-compose");
     let read = |name| std::fs::read_to_string(dir.join(name)).unwrap();
     let service = read("database-url");
-    let copy = read("backup-url");
-    assert!(service.contains("dn7_runtime:") && copy.contains("dn7_backup:"));
+    assert!(service.contains("dn7_runtime:"));
+    assert!(!dir.join("backup-url").exists() && !read("init.sql").contains("dn7_backup"));
     assert!(read("migration-url").contains("dn7_app:"));
     assert_ne!(read("pg-app"), read("pg-runtime"));
     let db = url::Url::parse(service.trim()).unwrap();
-    let backup = url::Url::parse(copy.trim()).unwrap();
-    assert!(db.password().is_some() && db.password() != backup.password());
+    assert!(db.password().is_some());
     assert!(!read("init.sql").contains(db.password().unwrap()));
     assert!(!read("redis.conf").contains(db.password().unwrap()));
     assert!(r.stdout.len() < 300 && r.stderr.is_empty());
@@ -1206,9 +1124,7 @@ fn deployment_material_is_separate_and_non_overwriting() {
             "identity.json",
             "database-url",
             "migration-url",
-            "offline.agekey",
             "redis-url",
-            "backup-url",
         ] {
             assert_eq!(
                 std::fs::metadata(dir.join(file))
@@ -1227,16 +1143,16 @@ fn deployment_material_is_separate_and_non_overwriting() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated local PostgreSQL, Redis, psql, pg_dump and pg_restore"]
-async fn initial_sql_runtime_role_and_readonly_replica() {
+#[ignore = "requires isolated local PostgreSQL, Redis and psql"]
+async fn initial_sql_runtime_role_and_oidc() {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let f = Instance::start().await;
     let suffix = Uuid::new_v4().simple().to_string();
     let db = format!("dn7test_{suffix}");
     let service = format!("app_{suffix}");
-    let runtime = format!("runtime_{suffix}");
-    let reader = format!("backup_{suffix}");
+    // PostgreSQL roles are cluster-wide. Isolate the dn7_runtime login per test.
+    let runtime = format!("dn7_runtime_{suffix}");
     let dir = case_dir();
     let private = dir.join("private");
     assert!(
@@ -1257,7 +1173,6 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
         .replace("dn7id", &db)
         .replace("dn7_app", &service)
         .replace("dn7_runtime", &runtime)
-        .replace("dn7_backup", &reader)
         .replace("/run/secrets", private.to_str().unwrap());
     let mut psql = Command::new(std::env::var("DN7_PSQL").unwrap_or_else(|_| "psql".into()));
     let mut child = psql
@@ -1302,6 +1217,8 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
         .await
         .unwrap();
     let policy=sqlx::query_scalar::<_,bool>("SELECT has_table_privilege('audit','SELECT')
+        AND has_table_privilege('clients','UPDATE') AND has_table_privilege('live_clients','SELECT')
+        AND NOT has_any_column_privilege('live_clients','UPDATE')
         AND has_column_privilege('audit','action','INSERT') AND NOT has_table_privilege('audit','UPDATE,DELETE,TRUNCATE')
         AND NOT has_schema_privilege('public','CREATE') AND NOT has_table_privilege('_sqlx_migrations','UPDATE')
         AND NOT pg_has_role((SELECT relowner FROM pg_class WHERE oid='users'::regclass),'MEMBER')").fetch_one(&reduced).await.unwrap();
@@ -1346,31 +1263,18 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
         operator.get("session", 200).await["user"]["system_admin"],
         true
     );
+    operator.post("admin/verify",json!({"password":PASSWORD,"otp":totp_rs::TOTP::from_url(challenge["uri"].as_str().unwrap()).unwrap().generate(chrono::Utc::now().timestamp() as u64 + 30)}),200).await;
+    modes::runtime_role_oidc(&mut operator).await;
     operator.post("auth/logout", json!({}), 200).await;
     dn7_id::jobs::clean(&service_runtime).await.unwrap();
     service_runtime.pool.close().await;
     reduced.close().await;
-    let read_url = login(&reader, "pg-backup");
-    let check = PgPool::connect(&read_url).await.unwrap();
-    let perms=sqlx::query_as::<_,(bool,bool,bool)>("SELECT has_table_privilege('users','SELECT'),has_table_privilege('users','UPDATE'),rolsuper FROM pg_roles WHERE rolname=current_user").fetch_one(&check).await.unwrap();
-    assert_eq!(perms, (true, false, false));
-    check.close().await;
-    let backup = |action| {
-        local_run(&f, &dir, action)
-            .env("DATABASE_URL", &read_url)
-            .env("DN7_BACKUP_RECIPIENT", private.join("backup.pub"))
-            .output()
-            .unwrap()
-    };
-    assert!(!backup("backup-health").status.success());
-    assert!(backup("backup").status.success(), "read-only archival");
-    let healthy = backup("backup-health").status.success();
     state.pool.close().await;
     sqlx::query(&format!("DROP DATABASE {db}"))
         .execute(&f.root)
         .await
         .unwrap();
-    for role in [&service, &runtime, &reader] {
+    for role in [&service, &runtime] {
         sqlx::query(&format!("DROP ROLE {role}"))
             .execute(&f.root)
             .await
@@ -1381,7 +1285,6 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
     }
     std::fs::remove_dir(&private).unwrap();
     f.close().await;
-    assert!(healthy, "fresh replica health check");
 }
 
 #[tokio::test]
@@ -1463,6 +1366,7 @@ async fn system_admin_membership_requires_totp_and_retains_other_roles() {
         .as_i64()
         .unwrap();
     let other = roles::create(&mut admin, "运营组").await;
+    admin_verification::unlock(&mut admin, &original).await;
     let admins = roles::administrator(&mut admin).await;
     let expiry = chrono::Utc::now() + chrono::Duration::days(1);
     let path = format!("admin/groups/{}", admins["id"].as_str().unwrap());
@@ -2337,7 +2241,7 @@ mod passkey_tests {
 
     #[tokio::test]
     #[ignore = "requires isolated local PostgreSQL and Redis"]
-    async fn passkey_admin_grant_requires_totp_and_resets_only_the_target_exemption() {
+    async fn passkey_admin_grant_requires_totp_and_blocks_legacy_exemptions() {
         let f = Instance::start().await;
         let (mut system_admin, original) = f.enrolled_system_admin().await;
         let mut first = Device::add(
@@ -2346,10 +2250,23 @@ mod passkey_tests {
             json!({"password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
         )
         .await;
-        enable(&f, &mut system_admin, 10001, &first, &original).await;
+        system_admin
+            .post(
+                "account/passkeys/update",
+                json!({"id":first.id,"skip_second":true,"password":PASSWORD,
+                    "otp":fresh_otp(&f,10001,&original).await}),
+                409,
+            )
+            .await;
+        // A key saved by an older release must still require the second step.
+        sqlx::query("UPDATE passkeys SET skip_second=true WHERE user_id=10001")
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(first.login(&mut f.browser()).await["status"], "second");
         assert_eq!(
-            first.login(&mut f.browser()).await["user"]["system_admin"],
-            true
+            system_admin.get("account/passkeys", 200).await["items"][0]["skip_second"],
+            false
         );
         system_admin
             .post(
@@ -2383,16 +2300,53 @@ mod passkey_tests {
                 200,
             )
             .await;
-        assert_eq!(
-            first.login(&mut f.browser()).await["user"]["system_admin"],
-            true
-        );
+        assert_eq!(first.login(&mut f.browser()).await["status"], "second");
         assert_eq!(second.login(&mut successor).await["status"], "second");
         let reset: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE NOT skip_second")
             .fetch_one(&f.state.pool)
             .await
             .unwrap();
         assert_eq!(reset, 1);
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn operator_passkeys_require_second_factor_even_with_a_legacy_exemption() {
+        let f = Instance::start().await;
+        let _admin = f.system_admin().await;
+        let mut user = f.browser();
+        let id = user
+            .post("auth/register", registration("OperatorKeys"), 200)
+            .await["user"]["id"]
+            .as_i64()
+            .unwrap();
+        let mut key = Device::add(&mut user, "operator", json!({"password":PASSWORD})).await;
+        let (otp, _) = enrol(&mut user).await;
+        enable(&f, &mut user, id, &key, &otp).await;
+        let mut old = f.browser();
+        assert_eq!(key.login(&mut old).await["status"], "ok");
+        sqlx::query("INSERT INTO memberships(role_id,user_id) SELECT id,$1 FROM roles WHERE builtin AND name='DN7-ID 管理员'")
+            .bind(id).execute(&f.state.pool).await.unwrap();
+        assert!(old.get("session", 200).await["user"].is_null());
+        assert_eq!(key.login(&mut f.browser()).await["status"], "second");
+        assert_eq!(
+            user.get("account/passkeys", 200).await["items"][0]["skip_second"],
+            false
+        );
+        user.post(
+            "account/verify/start",
+            json!({"action":"passkey_enable","target":key.id}),
+            409,
+        )
+        .await;
+        user.post(
+            "account/passkeys/update",
+            json!({"id":key.id,"skip_second":true,
+            "password":PASSWORD,"otp":fresh_otp(&f,id,&otp).await}),
+            409,
+        )
+        .await;
         f.close().await;
     }
 

@@ -16,6 +16,10 @@ pub(crate) fn serve(req: Request) -> Response {
     }
     let path = req.uri().path();
     let (mime, data): (&str, &'static [u8]) = match path {
+        "/dn7-id.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../web/dist/dn7-id.js"),
+        ),
         "/mark.svg" => ("image/svg+xml", include_bytes!("../web/dist/mark.svg")),
         "/manifest.webmanifest" => (
             "application/manifest+json",
@@ -82,6 +86,12 @@ mod tests {
             }
             assert!(referenced >= 2);
         }
+        assert!(
+            get("/dn7-id.js").headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript")
+        );
         assert_eq!(get("/mark.svg").headers()["content-type"], "image/svg+xml");
     }
 

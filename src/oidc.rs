@@ -14,6 +14,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 mod authorization;
+pub(crate) use authorization::browser::page_sources;
 mod consent;
 mod logout;
 mod mock;
@@ -167,14 +168,7 @@ struct FormData {
     refresh_token: String,
 }
 async fn credentials(s: &State, h: &HeaderMap, f: &FormData) -> Result<(String, String)> {
-    let failures = s.key("app-failures", network(h));
-    if s.redis
-        .clone()
-        .get::<_, Option<u32>>(&failures)
-        .await?
-        .unwrap_or_default()
-        >= 120
-    {
+    if s.network_count("app-failures", network(h)).await? >= 120 {
         return Err(slow());
     }
     let (id, secret) = if h.contains_key("authorization") {
@@ -707,6 +701,7 @@ pub fn routes() -> Router<State> {
         .route("/picture/{id}", get(picture))
         .layer(Extension(AppType::Authorized));
     let internal = Router::new()
+        .merge(authorization::browser::routes())
         .nest("/oauth", standard)
         .route("/.well-known/openid-configuration", get(discovery))
         .route("/api/v1/authorize", post(authorization::authorize))

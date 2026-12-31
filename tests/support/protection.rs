@@ -7,6 +7,47 @@ async fn start(b: &mut Browser, action: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn alternative_challenges_have_a_separate_device_budget() {
+    let f = Instance::start().await;
+    let _system_admin = f.system_admin().await;
+    sqlx::query("UPDATE platform SET risk=risk || '{\"click\":1,\"puzzle\":2,\"block\":10,\"methods\":[\"slide\"]}'::jsonb")
+        .execute(&f.state.pool).await.unwrap();
+    let mut b = f.browser();
+    start(&mut b, "login").await;
+    let mut step = start(&mut b, "login").await;
+    for expected in ["audio", "slide", "audio", "slide", "audio", "slide"] {
+        step = b
+            .post(
+                "auth/verify/solve",
+                json!({"ticket":step["ticket"],"action":"login","alternative":true}),
+                200,
+            )
+            .await;
+        assert_eq!(step["method"], expected);
+    }
+    b.post(
+        "auth/verify/solve",
+        json!({"ticket":step["ticket"],"action":"login","alternative":true}),
+        429,
+    )
+    .await;
+    let mut peer = f.browser();
+    let mut other = start(&mut peer, "login").await;
+    // This device has its own six switches, but the network has only four left.
+    for expected in [200, 200, 200, 200, 429] {
+        other = peer
+            .post(
+                "auth/verify/solve",
+                json!({"ticket":other["ticket"],"action":"login","alternative":true}),
+                expected,
+            )
+            .await;
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn verify_action_and_quota() {
     let f = Instance::start().await;
     let mut admin = f.system_admin().await;

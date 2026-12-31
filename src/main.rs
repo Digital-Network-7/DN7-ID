@@ -26,9 +26,6 @@ async fn main() -> anyhow::Result<()> {
         }
         _ => {}
     }
-    if command.starts_with("backup") || command == "restore" {
-        return dn7_id::backup::run(&command).await;
-    }
     if command == "prepare-compose" {
         return dn7_id::deploy::prepare();
     }
@@ -110,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let job = tokio::spawn(jobs::worker(state.clone()));
     tracing::info!(%addr,"DN7 ID listening");
-    http_server::serve(listener, app(state.clone())).await;
+    http_server::serve(listener, app(state.clone()), state.cfg.trusted_proxy).await;
     job.abort();
     state.pool.close().await;
     Ok(())

@@ -3,6 +3,31 @@ use crate::{PgPool, PgPoolOptions, config};
 use anyhow::{Result, ensure};
 static SCHEMA: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
+// 0021 is immutable in released databases. Check old installations before
+// handing the connection to SQLx, including the local auto-migration path.
+async fn upgrade(pool: &PgPool) -> Result<()> {
+    let legacy: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public.clients') IS NOT NULL AND
+         NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.clients')
+                    AND attname='debug_parent' AND NOT attisdropped)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if legacy
+        && std::env::var("DN7_CONFIRM_INTERNAL_ADMISSION").as_deref() != Ok("application-enforced")
+    {
+        let restricted: bool = sqlx::query_scalar(include_str!("../deploy/check_admission.sql"))
+            .fetch_one(pool)
+            .await?;
+        ensure!(
+            !restricted,
+            "migration 0021 would open restricted internal applications. Check application-side access controls, then set DN7_CONFIRM_INTERNAL_ADMISSION=application-enforced for this migration only"
+        );
+    }
+    SCHEMA.run(pool).await?;
+    Ok(())
+}
+
 pub async fn migrate() -> Result<()> {
     let pool = PgPoolOptions::new()
         .max_connections(1)
@@ -16,7 +41,7 @@ pub async fn migrate() -> Result<()> {
     if !role.is_empty() {
         ensure!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_roles WHERE rolname='dn7_runtime' AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls))").fetch_one(&pool).await?,"create the limited dn7_runtime role first");
     }
-    SCHEMA.run(&pool).await?;
+    upgrade(&pool).await?;
     if !role.is_empty() {
         let mut tx = pool.begin().await?;
         sqlx::raw_sql(include_str!("../deploy/runtime.sql"))
@@ -29,7 +54,7 @@ pub async fn migrate() -> Result<()> {
 }
 pub(super) async fn prepare(pool: &PgPool, local: bool) -> Result<()> {
     if local {
-        SCHEMA.run(pool).await?;
+        upgrade(pool).await?;
         return Ok(());
     }
     let limited = sqlx::query_scalar::<_, bool>(

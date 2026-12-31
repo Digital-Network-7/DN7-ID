@@ -3,7 +3,6 @@ mod account;
 mod admin;
 mod appeals;
 mod auth;
-pub mod backup;
 mod clients;
 mod codes;
 mod config;
@@ -144,17 +143,25 @@ impl State {
         self.lookup(kind, k, true).await?.ok_or_else(invalid_ticket)
     }
     async fn ticket(&self, kind: &str, data: &Value, seconds: u64) -> Result<String> {
-        // Budget short-lived anonymous state independently of authenticated flows.
-        if matches!(kind, "authorization" | "resume" | "human-step" | "human") {
-            self.rate("guest-alloc", kind, 1200, 60).await?;
-        }
         let t = opaque();
         self.put(kind, &t, data, seconds).await?;
         Ok(t)
     }
     async fn rate(&self, bucket: &str, key: &str, limit: i64, seconds: i64) -> Result<i64> {
         let subnet = key.parse::<std::net::IpAddr>().ok().map(network_of);
-        let name = self.key(bucket, subnet.as_deref().unwrap_or(key));
+        let key = subnet.as_deref().unwrap_or(key);
+        let count = self.rate_exact(bucket, key, limit, seconds).await?;
+        if let Some(parent) = protection::ipv6_parent(key) {
+            let scale = protection::IPV6_SCALE;
+            let total = self
+                .rate_exact(bucket, &parent, limit.saturating_mul(scale), seconds)
+                .await?;
+            return Ok(count.max(1 + (total - 1) / scale));
+        }
+        Ok(count)
+    }
+    async fn rate_exact(&self, bucket: &str, key: &str, limit: i64, seconds: i64) -> Result<i64> {
+        let name = self.key(bucket, key);
         let mut c = self.redis.clone();
         let (count,): (i64,) = redis::pipe()
             .atomic()
@@ -243,15 +250,23 @@ async fn guard(
     let token_response = matches!(url, "/oauth/token" | "/oidc/token");
     let end_session = url == "/logout";
     let asset = url.starts_with("/assets/");
-    // Only the public guide may be framed by another DN7 ID page.
+    let embed = matches!(url, "/embed/login" | "/embed/logout");
+    let (frame, icon) =
+        if (embed || url == "/authorize") && matches!(*req.method(), Method::GET | Method::HEAD) {
+            oidc::page_sources(&st, req.uri()).await.unwrap_or_default()
+        } else {
+            (None, None)
+        };
+    let silent =
+        url == "/api/v1/auth/silent" && matches!(*req.method(), Method::POST | Method::OPTIONS);
     let guide = url == "/docs" && matches!(*req.method(), Method::GET | Method::HEAD);
     let machine = protocol || url.starts_with("/api/v1/app/");
     let write = !matches!(*req.method(), Method::GET | Method::HEAD);
-    let browser_write = api && !machine && !end_session && write;
+    let browser_write = api && !machine && !end_session && !silent && write;
     let invalid = browser_write
         && (head(req.headers(), "origin") != st.cfg.issuer
             || head(req.headers(), "x-dn7-request") != "1");
-    let mut response = if invalid {
+    let mut response = if invalid || (embed && frame.is_none()) {
         denied().into_response()
     } else {
         next.run(req).await
@@ -286,15 +301,37 @@ async fn guard(
         HeaderValue::from_static("nosniff"),
     );
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    const CSP: &str = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; media-src 'self' data:; font-src 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'";
+    const CSP: &str = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data:; media-src 'self' data:; font-src 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'";
     let (framing, policy) = if guide {
         let policy = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'");
         ("SAMEORIGIN", HeaderValue::from_str(&policy).unwrap())
     } else {
         ("DENY", HeaderValue::from_static(CSP))
     };
-    headers.insert("x-frame-options", HeaderValue::from_static(framing));
-    headers.insert("content-security-policy", policy);
+    if status.is_success() && (frame.is_some() || icon.is_some()) {
+        let mut scoped = CSP.to_owned();
+        if let Some(origin) = frame {
+            scoped = scoped.replace(
+                "frame-ancestors 'none'",
+                &format!("frame-ancestors {origin}"),
+            );
+        } else {
+            headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        }
+        if let Some(src) = icon {
+            scoped = scoped.replace(
+                "img-src 'self' data:;",
+                &format!("img-src 'self' data: {src};"),
+            );
+        }
+        headers.insert(
+            "content-security-policy",
+            HeaderValue::from_str(&scoped).unwrap_or_else(|_| HeaderValue::from_static(CSP)),
+        );
+    } else {
+        headers.insert("x-frame-options", HeaderValue::from_static(framing));
+        headers.insert("content-security-policy", policy);
+    }
     if !st.cfg.local {
         headers.insert(
             "strict-transport-security",
@@ -303,7 +340,7 @@ async fn guard(
     }
     headers.insert(
         "cache-control",
-        HeaderValue::from_static(if api {
+        HeaderValue::from_static(if api || embed {
             "no-store"
         } else if asset && status.is_success() {
             "public, max-age=31536000, immutable"

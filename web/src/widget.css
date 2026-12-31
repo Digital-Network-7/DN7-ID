@@ -1,0 +1,66 @@
+/* The host application owns the dialog. The document only sizes its contents. */
+html:has(.dn7-widget){background:var(--paper);overscroll-behavior:contain}
+body:has(.dn7-widget){min-width:0}
+.dn7-widget{
+  margin-inline:auto;width:min(100%,480px);padding:clamp(12px,5vw,24px);
+  display:flex;flex-direction:column;gap:16px;overflow-wrap:anywhere
+}
+.dn7-widget>header,.dn7-widget>footer{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between
+}
+.dn7-widget .brand{font-size:18px;gap:7px}
+.dn7-widget .brand img{width:26px;height:26px}
+.dn7-widget .secure-note{margin:0;font-size:12px;gap:5px;color:var(--muted)}
+.dn7-widget>footer{justify-content:center;gap:8px 20px;padding-top:14px;border-top:1px solid var(--line)}
+.dn7-widget>footer a{font-size:13px;color:var(--brand)}
+.dn7-widget .destination{padding:11px 13px;border-radius:14px;background:var(--subtle)}
+.dn7-widget .destination bdi{font-size:12px}
+.dn7-widget .app-tile{overflow:hidden}
+.dn7-widget .app-tile img{width:100%;height:100%;object-fit:contain}
+.dn7-widget h1{font-size:22px}
+.dn7-widget .auth-inner{margin:auto;max-width:none}
+.dn7-widget .intro{margin-bottom:14px}
+.dn7-widget .intro p{margin-top:4px;font-size:13px}
+.dn7-widget .auth-links{margin:12px auto 4px}
+.dn7-widget :is(.between,.verify-line){flex-wrap:wrap}
+.dn7-widget :is(.primary,.secondary,.danger,.ghost,.text-btn,.check a){
+  max-width:100%;white-space:normal;overflow-wrap:anywhere
+}
+.dn7-widget .verify-mark{white-space:normal}
+.dn7-widget .auth-links .text-btn{min-height:32px}
+.dn7-widget .empty{padding:16px}
+.dn7-widget .password-control .eye{width:38px}
+
+/* Scope customization to form controls. Security labels, notices, verification
+   challenges, account details and the entire logout view keep ID defaults. */
+.widget-form form.stack,.widget-form .verify{gap:var(--dn7-gap,14px)}
+.widget-form .field,.widget-form form>.primary,.widget-form form>.secondary{font-size:var(--dn7-font-size,14px)}
+.widget-form .field{--field:var(--dn7-radius,11px)}
+.widget-form .field :is(input:not([type=checkbox]),.password-control){
+  color:var(--dn7-text,var(--text));background:var(--dn7-surface,var(--paper));
+  font-size:max(16px,var(--dn7-font-size,14px))
+}
+.widget-form .field .password-control input{background:transparent}
+.widget-form .field :is(.input-wrap>svg,.eye){color:var(--dn7-text,var(--muted))}
+.widget-form .field input::placeholder{color:color-mix(in srgb,var(--dn7-text,var(--text)) 70%,var(--dn7-surface,var(--paper)))}
+.widget-form form>:is(.primary,.secondary){min-height:44px;border-radius:var(--dn7-radius,11px)}
+.widget-form form>.primary,.widget-form form>.primary:hover:not(:disabled){
+  background:var(--dn7-accent,#265cde);color:var(--dn7-button-ink,#fff);
+  border-color:var(--line-strong)
+}
+@media(max-width:420px){
+  .dn7-widget .columns{grid-template-columns:minmax(0,1fr)}
+  .dn7-widget .verify-line{gap:6px;padding:9px}
+}
+@media(max-width:330px){
+  .dn7-widget>header{gap:5px}
+  .dn7-widget .secure-note{width:100%;justify-content:flex-start}
+  .dn7-widget .destination{padding-inline:8px}
+}
+
+/* Full-page debug authorization. Long callback URLs must remain inspectable. */
+.debug-warning,.debug-target{color:var(--warning);background:var(--warn-bg)}
+.debug-warning{display:inline-block;margin:0 9px 4px 0;padding:4px 9px;border-radius:7px;font-size:14px}
+.debug-target{min-width:0;display:grid;gap:9px;padding:14px;border-radius:12px;overflow-wrap:anywhere}
+.debug-target bdi{color:var(--text);font:500 14px/1.6 ui-monospace,monospace;white-space:pre-wrap;user-select:all}
+.debug-target p{color:var(--warning);font-size:13px}

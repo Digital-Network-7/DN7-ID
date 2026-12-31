@@ -14,7 +14,8 @@ pub(super) async fn request(
     if !matches!(field(&v, "scope"), "" | "global") {
         return Err(bad("内部应用统一退出，请前往 DN7 ID 确认"));
     }
-    s.rate("end-session", ip(&h), 90, 60).await?;
+    s.public_ticket_budget(&h, "end-session", Some(&a.me))
+        .await?;
     let key = s
         .ticket(
             "end-session",
@@ -78,7 +79,7 @@ pub(super) async fn start(
     h: HeaderMap,
     RawForm(encoded): RawForm,
 ) -> Result<Response> {
-    s.rate("end-session", ip(&h), 90, 60).await?;
+    s.public_ticket_budget(&h, "end-session", None).await?;
     let p = Parameters::parse(&encoded)?;
     if p.duplicate || p.get("state").len() > 1024 {
         return Err(bad("退出参数无效"));

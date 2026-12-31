@@ -13,7 +13,7 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
     let network = s.key("verify-network", network(&h));
     let peer = cohort(&s, &h);
     let client = s.key("verify-device", &dev);
-    // Keep verification on the request path to a single Redis round trip for scoring.
+    // Batch the network and device checks before charging the IPv6 parent.
     let mut counters = redis::pipe();
     counters
         .atomic()
@@ -61,6 +61,22 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
     if locked {
         return Err(blocked(action));
     }
+    let mut volume = volume;
+    if let Some(parent) = protection::ipv6_parent(crate::network(&h)) {
+        let scale = protection::IPV6_SCALE;
+        let total = s
+            .rate_exact("verify-network", &parent, i64::MAX, 600)
+            .await?;
+        if total > cfg.block * scale {
+            if total == cfg.block * scale + 1 {
+                let key = s.key("verify-network", &parent);
+                let ttl = s.redis.clone().ttl::<_, i64>(key).await?.max(1);
+                event(&s, &h, &dev, action, "network", "blocked", Some(ttl)).await?;
+            }
+            return Err(blocked(action));
+        }
+        volume = volume.max(total / scale);
+    }
     let mut level = 0;
     let mut reason = "ordinary";
     if volume >= cfg.click || recent >= cfg.click || head(&h, "user-agent").is_empty() {
@@ -96,7 +112,7 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         1 => {
             proof["step"] = json!("click");
             event(&s, &h, &dev, action, reason, "click", None).await?;
-            json!({"stage":"click","ticket":s.ticket("human-step",&proof,300).await?,"email_required":email})
+            json!({"stage":"click","ticket":s.public_ticket(&h,"human-step",&proof,300).await?,"email_required":email})
         }
         _ => challenge(&s, &h, &dev, &cfg, proof, false).await?,
     };
@@ -142,7 +158,7 @@ async fn pass(
         proof["passkey"] = state;
         reply["passkey"] = options;
     }
-    reply["ticket"] = json!(s.ticket("human", &proof, 300).await?);
+    reply["ticket"] = json!(s.public_ticket(h, "human", &proof, 300).await?);
     Ok(reply)
 }
 
@@ -162,6 +178,7 @@ async fn challenge(
             .cloned()
             .ok_or_else(busy)?
     };
+    s.public_ticket_budget(h, "human-step", None).await?;
     let slot = s
         .media_slots
         .clone()
@@ -208,12 +225,7 @@ pub(super) async fn solve(
     let method = field(&proof, "step");
     if method == "click" {
         let hits = s.rate("verify-click", &dev, 30, 300).await?;
-        let requests: i64 = s
-            .redis
-            .clone()
-            .get::<_, Option<i64>>(s.key("verify-network", network(&h)))
-            .await?
-            .unwrap_or(0);
+        let requests = s.network_count("verify-network", network(&h)).await?;
         if hits >= cfg.retries
             || requests >= cfg.puzzle
             || head(&h, "user-agent").is_empty()
@@ -230,7 +242,9 @@ pub(super) async fn solve(
         return Err(needed());
     }
     if flag(&v, "alternative") {
-        s.rate("verify-switch", network(&h), cfg.block, 600).await?;
+        s.rate("verify-switch-device", &dev, 6, 600).await?;
+        s.rate("verify-switch", network(&h), cfg.block.min(24), 600)
+            .await?;
         let audio = method != "audio";
         return Ok(Json(challenge(&s, &h, &dev, &cfg, proof, audio).await?));
     }

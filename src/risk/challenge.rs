@@ -62,14 +62,30 @@ fn audio(rng: &mut impl Rng) -> (Value, Value) {
     let mut answer = String::with_capacity(4);
     let phase = std::f32::consts::TAU * rng.gen_range(550.0..750.0) / RATE as f32;
     for group in wav[44..].as_chunks_mut::<GROUP>().0 {
+        // A quiet noise floor and a low, slowly fading background tone.
+        // Keep it well below the short, higher-pitched counting cues.
+        let noise = rng.gen_range(3..=5i16);
+        for sample in group.iter_mut() {
+            *sample = (128 + rng.gen_range(-noise..=noise)) as u8;
+        }
+        let low = std::f32::consts::TAU * rng.gen_range(160.0..240.0) / RATE as f32;
+        let level = rng.gen_range(7.0..13.0);
+        let len = rng.gen_range(2800..=4600);
+        let start = rng.gen_range(0..=GROUP - len);
+        for (i, sample) in group[start..start + len].iter_mut().enumerate() {
+            let fade = (std::f32::consts::PI * i as f32 / len as f32).sin();
+            *sample = (f32::from(*sample) + level * fade * (low * i as f32).sin()).round() as u8;
+        }
         let count = rng.gen_range(1..=6u8);
         answer.push(char::from(b'0' + count));
         let mut start = rng.gen_range(1000..=1400);
         for _ in 0..count {
             let len = rng.gen_range(760..=920);
+            let volume = rng.gen_range(65.0..88.0);
             for (i, sample) in group[start..start + len].iter_mut().enumerate() {
                 let fade = i.min(len - 1 - i).min(80) as f32 / 80.;
-                *sample = (128.0 + 76.0 * fade * (phase * i as f32).sin()) as u8;
+                *sample =
+                    (f32::from(*sample) + volume * fade * (phase * i as f32).sin()).round() as u8;
             }
             start += rng.gen_range(1730..=1940);
         }
@@ -191,6 +207,31 @@ pub(super) fn matches(method: &str, expected: &Value, input: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audio_has_a_low_background_and_headroom_for_the_cues() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let mut rng = StdRng::seed_from_u64(173);
+        let mut peaks = Vec::new();
+        for _ in 0..3 {
+            let (data, _) = audio(&mut rng);
+            let src = field(&data, "audio")
+                .strip_prefix("data:audio/wav;base64,")
+                .unwrap();
+            let wav = STANDARD.decode(src).unwrap();
+            for group in wav[44..].as_chunks::<14400>().0 {
+                for gap in [&group[..900], &group[12400..]] {
+                    assert!(gap.windows(2).filter(|p| p[0] != p[1]).count() > gap.len() / 2);
+                    assert!(gap.iter().all(|x| x.abs_diff(128) <= 20));
+                }
+                let peak = group.iter().map(|x| x.abs_diff(128)).max().unwrap();
+                assert!((56..=110).contains(&peak));
+                peaks.push(peak);
+            }
+        }
+        assert!(peaks.iter().max().unwrap() - peaks.iter().min().unwrap() > 5);
+    }
     #[test]
     fn challenge_response_keeps_answers_server_side() {
         for method in ["pick", "rotate", "slide", "audio"] {

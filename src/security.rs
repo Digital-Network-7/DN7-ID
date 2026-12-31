@@ -133,7 +133,7 @@ async fn list(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let items = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('id',k.id,'label',k.label,'created_at',k.created_at,
-          'last_used_at',k.last_used_at,'skip_second',k.skip_second,
+          'last_used_at',k.last_used_at,'skip_second',k.skip_second AND NOT dn7_protected(k.user_id),
           'current',coalesce(se.passkey_id=k.id,false),
           'current_skipped',se.passkey_skipped AND se.passkey_id=k.id)
          FROM passkeys k JOIN sessions se ON se.user_id=k.user_id AND se.sid=$2
@@ -267,12 +267,20 @@ async fn changed(tx: &mut Tx<'_>, me: &Viewer, h: &HeaderMap, action: &str) -> R
     record(tx, me, h, action).await
 }
 
+pub(super) fn allow_exemption(me: &Viewer) -> Result<()> {
+    if me.system_admin || me.operator {
+        return Err(conflict("管理员登录时必须完成二次验证。"));
+    }
+    Ok(())
+}
+
 async fn update(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let key = Uuid::parse_str(field(&v, "id")).map_err(|_| missing())?;
     match (v.get("label"), v.get("skip_second")) {
         (Some(Value::String(_)), None) | (None, Some(Value::Bool(false))) => {}
         (None, Some(Value::Bool(true))) => {
+            allow_exemption(&me)?;
             stepup::require(
                 &s,
                 &h,
@@ -314,12 +322,19 @@ async fn update(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
                 return Err(conflict("请先开启验证器"));
             }
             if *next != enabled {
-                sqlx::query("UPDATE passkeys SET skip_second=$3 WHERE user_id=$1 AND id=$2")
-                    .bind(me.id)
-                    .bind(key)
-                    .bind(next)
-                    .execute(&mut *tx)
-                    .await?;
+                // Recheck after locking the account in case a grant was queued.
+                let changed_key = sqlx::query(
+                    "UPDATE passkeys SET skip_second=$3 WHERE user_id=$1 AND id=$2
+                     AND (NOT $3 OR NOT dn7_protected(user_id))",
+                )
+                .bind(me.id)
+                .bind(key)
+                .bind(next)
+                .execute(&mut *tx)
+                .await?;
+                if changed_key.rows_affected() != 1 {
+                    return Err(conflict("管理员登录时必须完成二次验证。"));
+                }
                 let action = if *next {
                     "security.passkey_enabled"
                 } else {

@@ -1,6 +1,7 @@
 import {useEffect,useId,useRef,useState,type FormEvent,type KeyboardEvent} from 'react'
 import {Clock3,KeyRound,Laptop,LockKeyhole} from 'lucide-react'
-import {api,date,type Row,useAction,useDN7} from './api'
+import {date,type Row,useDN7} from './api'
+import {useAdminAction} from './AdminVerification'
 import {language,tr} from './locale'
 import {Clip,Confirm,Dialog,Notice,Submit} from './ui'
 import './credentials.css'
@@ -35,7 +36,7 @@ function Value({value,name='Client ID'}:{value:string;name?:string}){
 function DebugCredentials({app,reload,active}:{app:Row;reload:()=>void;active:boolean}){
   const {toast}=useDN7()
   const debug:DebugClient|undefined=app.debug
-  const task=useAction()
+  const task=useAdminAction()
   const [urls,change]=useState<string|null>(null)
   const [secret,show]=useState<string>()
   const disclosure=useRef(0)
@@ -69,7 +70,8 @@ function DebugCredentials({app,reload,active}:{app:Row;reload:()=>void;active:bo
     if(action!=='reveal')show(undefined)
     void task.run(async()=>{
       const request=disclosure.current
-      const result=await api('admin/apps/debug',{id:app.id,action,...(withUrls?{callbacks}:{})})
+      const result=await task.post('admin/apps/debug',{id:app.id,action,...(withUrls?{callbacks}:{})})
+      if(!result)return
       ask(undefined)
       if(action==='reveal'){
         if(request===disclosure.current&&!document.hidden)show(result.secret)
@@ -128,6 +130,7 @@ function DebugCredentials({app,reload,active}:{app:Row;reload:()=>void;active:bo
       close={()=>{if(!task.busy){task.clear();ask(undefined)}}} accept={()=>run(confirm)}>
       <p>{confirm==='disable'?tr('关闭后将停止本地调试登录，已有调试令牌立即失效。'):tr('旧调试密钥和调试令牌将立即失效。')}</p>
     </Confirm>}
+    {task.verification}
   </section>
 }
 

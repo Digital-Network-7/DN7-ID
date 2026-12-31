@@ -4,6 +4,59 @@ use sqlx::Row;
 
 mod operator;
 
+// A separate, fixed window for system administration. Neither the user's
+// account verification nor the longer appeal review unlock can authorize it.
+fn binding(s: &State, h: &HeaderMap, me: &session::Viewer) -> String {
+    hash(&stepup::setup_binding(s, h, me).to_string())
+}
+
+pub(super) fn require_verified(s: &State, h: &HeaderMap, me: &session::Viewer) -> Result<()> {
+    if !me.system_admin || !me.totp_enabled {
+        return Err(denied());
+    }
+    if me.admin_context.as_ref() != Some(&binding(s, h, me)) {
+        return Err(Error(
+            StatusCode::UNAUTHORIZED,
+            "admin_verification_required",
+            "请先验证管理员身份",
+        ));
+    }
+    Ok(())
+}
+
+impl State {
+    pub(super) async fn verified_admin(&self, h: &HeaderMap) -> Result<session::Viewer> {
+        let me = self.admin(h).await?;
+        require_verified(self, h, &me)?;
+        Ok(me)
+    }
+}
+
+async fn verify(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let me = s.admin(&h).await?;
+    account::fresh(&s, &h, &me, &v).await?;
+    let mut tx = s.pool.begin().await?;
+    s.lock_staff(&mut tx, &me).await?;
+    let until: i64 = sqlx::query_scalar(
+        "UPDATE sessions SET admin_until=statement_timestamp()+interval '5 minutes',admin_context=$2
+         WHERE sid=$1 AND proof_epoch=$3 AND expires_at>statement_timestamp()
+         RETURNING floor(extract(epoch FROM admin_until))::bigint",
+    )
+    .bind(&me.sid)
+    .bind(binding(&s, &h, &me))
+    .bind(me.window.proof_epoch)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(unauth)?;
+    sqlx::query("INSERT INTO audit(user_id,action,ip) VALUES($1,'admin.verify',$2)")
+        .bind(me.id)
+        .bind(ip(&h))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"unlocked_until":until})))
+}
+
 async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     let me = s.staff(&h).await?;
     let timezone = locale::timezone(&s, &h).await?;
@@ -109,7 +162,7 @@ async fn audit(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Js
     batch.response(items)
 }
 async fn reveal(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.verified_admin(&h).await?;
     let id = number(&v, "id")?;
     let kind = field(&v, "kind");
     let val = match kind {
@@ -308,7 +361,7 @@ async fn update_settings(
     h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.verified_admin(&h).await?;
     let reserved: Vec<String> = serde_json::from_value(v["reserved"].clone())?;
     let threshold = v["challenge_after"].as_i64().unwrap_or(3);
     if reserved.len() > 500
@@ -328,6 +381,7 @@ async fn update_settings(
 }
 pub fn routes() -> Router<State> {
     Router::new()
+        .route("/admin/verify", post(verify))
         .route("/admin/overview", get(overview))
         .route("/admin/users", get(users))
         .route("/admin/users/{id}", get(detail))

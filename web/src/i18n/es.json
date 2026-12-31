@@ -183,6 +183,9 @@
   "修改用户头像": "Cambiar foto",
   "修改风险策略": "Cambiar política de riesgos",
   "解除风险限制": "Retirar restricción",
+  "验证管理员身份": "Verificar la identidad del administrador",
+  "敏感操作需要验证身份，验证后在当前会话内 5 分钟有效。": "Verifica tu identidad para realizar acciones sensibles. La verificación es válida durante 5 minutos en esta sesión.",
+  "管理员登录时必须完成二次验证。": "Los administradores deben completar la verificación en dos pasos al iniciar sesión.",
   "验证审核身份": "Verificar al revisor",
   "使用恢复码": "Usar código de recuperación",
   "重新生成恢复码": "Regenerar códigos",
@@ -1248,5 +1251,6 @@
   "邮件服务尚未配置，暂不能核验联系邮箱，请联系系统管理员。": "No se puede verificar el correo de contacto porque el servicio de correo no está configurado. Contacta con un administrador del sistema.",
   "邮件服务尚未配置，请联系系统管理员。": "El servicio de correo no está configurado. Contacta con un administrador del sistema.",
   "当前需要邮箱验证，邮件服务暂不可用，请联系系统管理员。": "Se requiere verificar el correo, pero el servicio no está disponible. Contacta con un administrador del sistema.",
-  "邮箱已验证": "Correo verificado"
+  "邮箱已验证": "Correo verificado",
+  "在独立页面登录": "Iniciar sesión en otra página"
 }

@@ -108,6 +108,9 @@ impl Operation {
         Self::load(s, h, me, action, field(v, "target"))
     }
     fn load(s: &State, h: &HeaderMap, me: &Viewer, action: Action, raw: &str) -> Result<Self> {
+        if action == Action::PasskeyEnable {
+            security::allow_exemption(me)?;
+        }
         let target = action.target(raw)?;
         let level = action.level(me);
         let context = context(s, h, me.auth_version);

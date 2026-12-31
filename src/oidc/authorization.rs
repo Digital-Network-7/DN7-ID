@@ -1,5 +1,7 @@
 use super::*;
 use axum::extract::RawForm;
+#[path = "browser.rs"]
+pub(crate) mod browser;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -17,9 +19,39 @@ struct AuthRequest {
     watch: bool,
     version: i64,
     started: i64,
+    embedded: bool,
+    expected: Option<Uuid>,
 }
 
 impl AuthRequest {
+    fn new(params: &Parameters, c: &Client) -> Self {
+        let mode = c.app_type;
+        let redirect = params.get("redirect_uri");
+        Self {
+            client_id: c.id.clone(),
+            version: c.version,
+            redirect_uri: redirect.to_string(),
+            state: params.get("state").to_string(),
+            nonce: params.get("nonce").to_string(),
+            code_challenge: params.get("code_challenge").to_string(),
+            screen_hint: if mode == AppType::Internal {
+                params.get("screen_hint").to_string()
+            } else {
+                String::new()
+            },
+            mode: Some(mode),
+            watch: mode == AppType::Internal && params.get("dn7_watch") == "true",
+            started: Utc::now().timestamp_micros(),
+            ..Default::default()
+        }
+    }
+    fn kind(&self) -> &'static str {
+        if self.embedded {
+            "browser-login"
+        } else {
+            "authorization"
+        }
+    }
     fn prompt(&self, value: &str) -> bool {
         self.prompts.iter().any(|p| p == value)
     }
@@ -148,8 +180,7 @@ pub(super) async fn begin(
     h: HeaderMap,
     RawForm(bytes): RawForm,
 ) -> Result<Response> {
-    s.rate("authz-total", "all", 6000, 60).await?;
-    s.rate("authz", ip(&h), 180, 60).await?;
+    s.authz_budget(&h).await?;
     let params = Parameters::parse(&bytes)?;
     let c = s.client(params.get("client_id")).await.map_err(|e| {
         if e.0 == StatusCode::FORBIDDEN {
@@ -166,23 +197,7 @@ pub(super) async fn begin(
     if !c.callbacks.iter().any(|v| v == redirect) {
         return Err(bad("回调地址未登记"));
     }
-    let mut q = AuthRequest {
-        client_id: c.id.clone(),
-        version: c.version,
-        redirect_uri: redirect.to_string(),
-        state: params.get("state").to_string(),
-        nonce: params.get("nonce").to_string(),
-        code_challenge: params.get("code_challenge").to_string(),
-        screen_hint: if mode == AppType::Internal {
-            params.get("screen_hint").to_string()
-        } else {
-            String::new()
-        },
-        mode: Some(mode),
-        watch: mode == AppType::Internal && params.get("dn7_watch") == "true",
-        started: Utc::now().timestamp_micros(),
-        ..Default::default()
-    };
+    let mut q = AuthRequest::new(&params, &c);
     if q.state.len() > 1024 {
         return Err(bad("请求状态过长"));
     }
@@ -196,7 +211,7 @@ pub(super) async fn begin(
         // A top-level POST may omit SameSite=Lax cookies. Resume through a
         // one-use first-party GET, without ever rendering a consent page.
         if method == Method::POST && session::cookie(&s, &h, "session").is_none() {
-            let key = s.ticket("resume", &json!(q), 90).await?;
+            let key = s.public_ticket(&h, "resume", &json!(q), 90).await?;
             let prefix = if mode == AppType::Internal {
                 "oauth"
             } else {
@@ -206,7 +221,7 @@ pub(super) async fn begin(
         }
         return silent(&s, &h, &q, &c).await;
     }
-    let key = s.ticket("authorization", &json!(q), 600).await?;
+    let key = s.public_ticket(&h, "authorization", &json!(q), 600).await?;
     Ok(Redirect::to(&format!("/authorize?request={key}")).into_response())
 }
 
@@ -240,7 +255,26 @@ pub(super) async fn resume(
     let c = checked(&s, &q).await?;
     silent(&s, &h, &q, &c).await
 }
+fn watch_handle(s: &State, h: &HeaderMap, c: &Client) -> Result<(String, String)> {
+    let browser = session::cookie(s, h, "watch")
+        .map(str::to_string)
+        .unwrap_or_else(opaque);
+    // This opaque handle does not allocate any server-side state for a guest.
+    let watch = s.seal(
+        &format!("watch:v1:{}", c.id),
+        &serde_json::to_vec(&(hash(&browser), Utc::now().timestamp()))?,
+    )?;
+    Ok((watch, browser))
+}
 async fn silent(s: &State, h: &HeaderMap, q: &AuthRequest, c: &Client) -> Result<Response> {
+    if c.debug_parent.is_some() {
+        return Ok(Redirect::to(&q.callback(
+            "error",
+            "interaction_required",
+            &c.app_type.issuer(&s.cfg),
+        )?)
+        .into_response());
+    }
     let result = process(s, h, q, c, None, &Value::Null).await?;
     let mut uri = Url::parse(field(&result, "redirect")).map_err(|_| busy())?;
     if q.watch
@@ -249,14 +283,7 @@ async fn silent(s: &State, h: &HeaderMap, q: &AuthRequest, c: &Client) -> Result
             .any(|(k, v)| k == "error" && v == "login_required")
         && result["watchable"] == true
     {
-        let browser = session::cookie(s, h, "watch")
-            .map(str::to_string)
-            .unwrap_or_else(opaque);
-        // This opaque handle does not allocate any server-side state for a guest.
-        let watch = s.seal(
-            &format!("watch:v1:{}", c.id),
-            &serde_json::to_vec(&(hash(&browser), Utc::now().timestamp()))?,
-        )?;
+        let (watch, browser) = watch_handle(s, h, c)?;
         uri.query_pairs_mut().append_pair("dn7_watch", &watch);
         let mut response = Redirect::to(uri.as_str()).into_response();
         session::set_cookie(
@@ -309,19 +336,26 @@ async fn process(
 ) -> Result<Value> {
     let issuer = c.app_type.issuer(&s.cfg);
     let reject = |reason: &str| -> Result<Value> {
+        if q.embedded {
+            return Ok(json!({"status":"denied"}));
+        }
         Ok(json!({"status":"denied","redirect":q.callback("error",reason,&issuer)?}))
     };
     let uri = Url::parse(&q.redirect_uri).map_err(|_| invalid_ticket())?;
-    let info = json!({"name":c.name,"product":c.product,"icon":c.icon,"description":c.description,
+    let mut info = json!({"name":c.name,"product":c.product,"icon":c.icon,"description":c.description,
         "accent":c.accent,"app_type":c.app_type,"domain":uri.host_str(),
         "requires_email":c.required_scopes.iter().any(|v|v=="email")});
+    if c.debug_parent.is_some() {
+        info["debug"] = json!(true);
+        info["callback"] = json!(q.redirect_uri);
+    }
     let silent = q.prompt("none");
     let cancel = flag(v, "cancel");
     let mut me = match s.viewer(h).await {
         Ok(user) => user,
         Err(e) if e.0 == StatusCode::UNAUTHORIZED => {
             if cancel {
-                s.take("authorization", request.ok_or_else(invalid_ticket)?)
+                s.take(q.kind(), request.ok_or_else(invalid_ticket)?)
                     .await?;
                 return reject("access_denied");
             }
@@ -343,7 +377,7 @@ async fn process(
     }
     if cancel || !s.admits(c, me.id).await? {
         if let Some(key) = request {
-            s.take("authorization", key).await?;
+            s.take(q.kind(), key).await?;
         }
         s.audit(
             Some(me.id),
@@ -368,6 +402,10 @@ async fn process(
            AND se.last_seen>now()-CASE WHEN se.remembered THEN interval '7 days' ELSE interval '30 minutes' END
            RETURNING se.authenticated_at")
             .bind(&me.sid).bind(me.auth_version).fetch_optional(&s.pool).await?.ok_or_else(unauth)?;
+    }
+    if c.debug_parent.is_some() && (!flag(v, "debug_confirm") || v["current"] != json!(me.current))
+    {
+        return Ok(json!({"status":"debug_confirm","app":info,"current":me.current}));
     }
     let grant = consent::Grant::read(s, c, me.id).await?;
     let needs = grant.needed(c, &q.scopes, q.prompt("consent"));
@@ -411,7 +449,7 @@ async fn process(
             .iter()
             .any(|k| needs.contains(k) && !selected.contains(k))
         {
-            s.take("authorization", key).await?;
+            s.take(q.kind(), key).await?;
             s.audit(
                 Some(me.id),
                 "authorization.denied",
@@ -430,7 +468,7 @@ async fn process(
         needs.clone()
     };
     if let Some(key) = request {
-        s.take("authorization", key).await?;
+        s.take(q.kind(), key).await?;
     }
     let mut tx = s.pool.begin().await?;
     sqlx::query(
@@ -441,12 +479,18 @@ async fn process(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(unauth)?;
-    sqlx::query("SELECT id FROM live_clients WHERE id=$1 AND version=$2 FOR SHARE")
-        .bind(&c.id)
-        .bind(c.version)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(invalid_ticket)?;
+    // The runtime role can only read live_clients. Lock the versioned base row.
+    sqlx::query(
+        "SELECT c.id FROM clients c
+          WHERE c.id=$1 AND c.version=$2 AND c.enabled
+            AND EXISTS (SELECT FROM live_clients live WHERE live.id=c.id)
+          FOR SHARE OF c",
+    )
+    .bind(&c.id)
+    .bind(c.version)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(invalid_ticket)?;
     let (final_grant, revision) = grant.record(&mut tx, c, me.id, &needs, &selected).await?;
     let sub = consent::subject(&mut tx, c, me.id).await?;
     // The session lock serializes changes to this binding. Reuse existing
@@ -491,5 +535,8 @@ async fn process(
             90,
         )
         .await?;
+    if q.embedded {
+        return Ok(json!({"code":code}));
+    }
     Ok(json!({"status":"redirect","redirect":q.callback("code",&code,&issuer)?}))
 }

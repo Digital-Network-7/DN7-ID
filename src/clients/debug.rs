@@ -217,7 +217,7 @@ pub(super) async fn manage(
     h: HeaderMap,
     Json(input): Json<Value>,
 ) -> Result<Json<Value>> {
-    let admin = s.admin(&h).await?;
+    let admin = s.verified_admin(&h).await?;
     let Request {
         id,
         action,
@@ -228,11 +228,7 @@ pub(super) async fn manage(
     }
     let mut tx = s.pool.begin().await?;
     // Administrator revocation and credential disclosure cannot interleave.
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND system_admin FOR SHARE")
-        .bind(admin.id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(denied)?;
+    s.lock_staff(&mut tx, &admin).await?;
     // Lock the parent before reading or creating the unique child. Never
     // accept the child ID itself as a management target.
     sqlx::query("SELECT id FROM clients WHERE id=$1 AND app_type='internal' AND debug_parent IS NULL FOR UPDATE")

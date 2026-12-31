@@ -30,6 +30,8 @@ pub struct Viewer {
     #[serde(skip)]
     pub auth_version: i64,
     #[serde(skip)]
+    pub(crate) admin_context: Option<String>,
+    #[serde(skip)]
     #[sqlx(flatten)]
     pub(crate) window: stepup::Window,
 }
@@ -103,6 +105,7 @@ impl State {
              (SELECT count(*) FROM passkeys k WHERE k.user_id=u.id) AS passkeys,u.created_at,u.renamed_at,
              u.last_language,s.device,s.remembered,s.ref AS current,s.sid,u.auth_version,
              s.authenticated_at,s.proof_epoch,s.proof_context,s.proof_restricted,
+             CASE WHEN s.admin_until>now() THEN s.admin_context END AS admin_context,
              coalesce(s.verified_at>now()-interval '15 minutes',false) AS verified,
              coalesce(s.strong_at>now()-interval '15 minutes',false) AS strong
              FROM sessions s JOIN users u ON u.id=s.user_id
@@ -110,6 +113,7 @@ impl State {
                SELECT id FROM roles WHERE builtin AND name='DN7-ID 管理员')
                AND (op.expires_at IS NULL OR op.expires_at>now())
              WHERE s.sid=$1 AND s.expires_at>now()
+             AND NOT (s.passkey_skipped AND (u.system_admin OR op.user_id IS NOT NULL))
              AND s.last_seen > now()-CASE WHEN s.remembered THEN interval '7 days' ELSE interval '30 minutes' END
              AND u.removed_at IS NULL AND u.deleting_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())"
         ).bind(sid).fetch_optional(&self.pool);
@@ -154,6 +158,7 @@ impl State {
         let ok: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM users u JOIN sessions s ON s.user_id=u.id
             WHERE u.id=$1 AND u.system_admin=$2 AND s.sid=$3 AND u.auth_version=$4 AND u.totp IS NOT NULL
+            AND s.proof_epoch=$5 AND NOT s.passkey_skipped
             AND (u.system_admin OR EXISTS(SELECT FROM memberships m JOIN roles r ON r.id=m.role_id
                   WHERE m.user_id=u.id AND r.builtin AND r.name='DN7-ID 管理员'
                     AND (m.expires_at IS NULL OR m.expires_at>statement_timestamp())))
@@ -164,6 +169,7 @@ impl State {
         .bind(me.system_admin)
         .bind(&me.sid)
         .bind(me.auth_version)
+        .bind(me.window.proof_epoch)
         .fetch_one(&mut **tx)
         .await?;
         if !ok {
@@ -303,7 +309,7 @@ async fn issue_with_registration(
     {
         return Err(denied());
     }
-    if row.get::<bool, _>("protected") && !row.get::<bool, _>("mfa") {
+    if row.get::<bool, _>("protected") && (!row.get::<bool, _>("mfa") || proof.skipped) {
         return Err(denied());
     }
     if let Some(key) = proof.passkey {

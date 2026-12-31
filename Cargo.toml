@@ -1,6 +1,6 @@
 [package]
 name = "dn7-id"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 rust-version = "1.90"
 publish = false
@@ -41,7 +41,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 image = {version = "0.25",default-features = false,features = ["jpeg","png","webp"]}
 hex = "0.4"
-age = {version = "0.11", default-features = false}
 percent-encoding = "2"
 
 [dev-dependencies]

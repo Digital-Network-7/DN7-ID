@@ -5,7 +5,8 @@ import {AdminList,useAdminSource} from './AdminList'
 import {Select} from './Select'
 import {Fragment, useEffect, useLayoutEffect, useState, type FormEvent} from 'react'
 import {Activity, AppWindow, ArrowLeft, ArrowRight, BookOpen, CalendarClock, ChevronRight, Copy, Database, ExternalLink, Eye, FileClock, Group, LayoutDashboard, LockKeyhole, Mail, Menu, MonitorSmartphone, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2, Shield, ShieldAlert, ShieldCheck, Trash2, UserRoundPlus, UsersRound, X} from 'lucide-react'
-import {api, copy, preference, date, formObject, type Items, type Row, type User, useAction, useData, useDN7} from './api'
+import {api, copy, preference, date, formObject, type Items, type Row, type User, useData, useDN7} from './api'
+import {useAdminAction} from './AdminVerification'
 import {ActionReason, Avatar, Brand, Clip, Dialog, Field, NicknameField, Loading, Notice, Pager, Setting, Submit, UserMenu, Verify, searchForm} from './ui'
 import {adminPerson,securityTab} from './navigation'
 import {publicGuidePath} from './docRequests'
@@ -27,7 +28,7 @@ const events:Record<string,string>=uiLabels({
  'admin.client.rotate':'轮换凭据','admin.client.revoke':'吊销旧密钥','admin.client.pause':'暂停应用','admin.client.resume':'启用应用','admin.client.delete':'删除应用',
  'admin.client.debug.enable':'启用调试','admin.client.debug.disable':'关闭调试','admin.client.debug.renew':'续期调试凭据',
  'admin.client.debug.reveal':'查看调试密钥','admin.client.debug.rotate':'轮换调试密钥','admin.client.debug.save':'保存调试回调',
- 'admin.reveal':'查看敏感资料','admin.reset':'发起密码重置','admin.user.transfer':'移交系统管理员权限','admin.user.ban':'封禁用户',
+ 'admin.verify':'验证管理员身份','admin.reveal':'查看敏感资料','admin.reset':'发起密码重置','admin.user.transfer':'移交系统管理员权限','admin.user.ban':'封禁用户',
  'admin.user.reset_nickname':'重置昵称','admin.user.reset_avatar':'恢复默认头像','admin.user.unban':'解封用户','admin.user.rename':'修改用户昵称','admin.user.exit':'退出用户会话','admin.avatar':'修改用户头像',
  'admin.risk.policy':'修改风险策略','admin.risk.release':'解除风险限制','admin.appeal.unlock':'验证审核身份',
  'maintenance.system_admin_requested':'申请恢复系统管理员账号','maintenance.system_admin_failed':'系统管理员账号恢复验证失败',
@@ -184,7 +185,7 @@ function Person({id,admin}:{id:string;admin:User}){
  const [dialog,set]=useState('')
  const [device,select]=useState<Row>()
  const [email,show]=useState('')
- const task=useAction()
+ const task=useAdminAction()
  const open=(k:string,session?:Row)=>{set(k);select(session);task.clear()}
  if(!data)return <Loading error={error} retry={reload}/>
  const u=data.user
@@ -216,7 +217,11 @@ function Person({id,admin}:{id:string;admin:User}){
        {u.avatar&&<button className="text-btn" onClick={()=>open('reset_avatar')}>{tr('恢复默认头像')}</button>}
      </>}/>
     <Setting title={tr("最近登录")} description={u.last_login?date(u.last_login):tr('暂无记录')}/>
-    <Setting title={u.email?tr('邮箱已验证'):tr("绑定邮箱")} description={email||u.email||tr('未绑定')} action={u.email&&!u.deleting_at?<>{system&&<button className="text-btn" onClick={()=>task.run(async()=>show(email?'':(await api('admin/reveal',{id:u.id,kind:'email'})).value))}><Eye/>{email?tr('隐藏'):tr('查看')}</button>}
+    <Setting title={u.email?tr('邮箱已验证'):tr("绑定邮箱")} description={email||u.email||tr('未绑定')} action={u.email&&!u.deleting_at?<>{system&&<button className="text-btn" disabled={task.busy} onClick={()=>task.run(async()=>{
+        if(email){show('');return}
+        const result=await task.post('admin/reveal',{id:u.id,kind:'email'})
+        if(result)show(result.value)
+      })}><Eye/>{email?tr('隐藏'):tr('查看')}</button>}
       <button className="secondary" onClick={()=>open('reset')}>{tr("触发重置")}</button></>:undefined}/>
     <Setting title={tr("二次验证")} description={u.mfa?tr('已开启'):tr('未开启')}/>
     {system&&<Setting title={tr("身份组")} description={u.groups?.map((g:Row)=>g.name).join(separator())||tr('未加入身份组')} action={<a href="/admin/groups">{tr("管理成员")}</a>}/>}
@@ -231,6 +236,7 @@ function Person({id,admin}:{id:string;admin:User}){
        action={!protectedAccount&&item.id&&<button className="text-btn negative" onClick={()=>open('exit',item)}>{tr('退出此设备')}</button>}/>)}
      {!u.sessions.length&&<div className="empty">{tr("暂无在线会话")}</div>}
    </div>
+   {task.verification}
    {!dialog&&<Notice>{task.error}</Notice>}
    {dialog&&<Dialog title={title} close={()=>{if(!task.busy)open('')}}>
      <form className="stack" onSubmit={submit}>
@@ -254,7 +260,7 @@ function Groups({admin}:{admin:User}){
  const members=useData<Items&{apps:Row[]}>(active?'admin/groups/'+active.id+'?page='+page:null)
  const [mode,select]=useState('')
  const [chosen,choose]=useState<Row>()
- const task=useAction()
+ const task=useAdminAction()
  const {toast,refresh,broadcast}=useDN7()
  function open(name:string,member?:Row){task.clear();choose(member);select(name)}
  function submit(e:FormEvent<HTMLFormElement>){
@@ -264,11 +270,13 @@ function Groups({admin}:{admin:User}){
         const result=await api('admin/groups',{...values,id:mode==='edit'?active?.id:undefined})
         set({...(mode==='edit'?active:{members:0,apps:0}),...values,id:result.id})
       }else if(mode==='delete'){
-        await api('admin/groups/delete',{id:active?.id});set(undefined)
+        if(!await task.post('admin/groups/delete',{id:active?.id}))return
+        set(undefined)
       }else{
         const userId=chosen?.id||Number(values.uid)
-        await api('admin/groups/member',{id:active?.id,user_id:userId,remove:mode==='remove',expires_at:chosenInstant(values),
-          ...(role?.builtin?{reason:values.reason,password:values.password,otp:values.otp}:{})})
+        const member={id:active?.id,user_id:userId,remove:mode==='remove',expires_at:chosenInstant(values)}
+        if(role?.builtin)await api('admin/groups/member',{...member,reason:values.reason,password:values.password,otp:values.otp})
+        else if(!await task.post('admin/groups/member',member))return
         if(role?.builtin&&userId===admin.id){
           broadcast('profile');await refresh()
           if(systemGroup&&mode==='remove')return
@@ -320,12 +328,13 @@ function Groups({admin}:{admin:User}){
     <Notice>{task.error}</Notice><Submit busy={task.busy}>{tr("确认")}</Submit>
    </form>
   </Dialog>}
+  {task.verification}
  </>
 }
 function Records({view,title,system}:{view:string;title:string;system:boolean}){
  const {source,search}=useAdminSource('audit',view)
  const [ip,reveal]=useState<Row>({})
- const task=useAction()
+ const task=useAdminAction()
  return <div className="stack section-stack">
   <div className="between"><h1>{title}</h1><SearchBox placeholder={tr("操作标识、目标或用户 ID")} onSearch={search}/></div>
   <Notice>{task.error}</Notice>
@@ -334,11 +343,13 @@ function Records({view,title,system}:{view:string;title:string;system:boolean}){
     <tbody>{items.map(r=><tr key={r.id}>
       <td>{events[r.action]||r.action}<small>{r.action}</small></td><td>{r.user_id||'—'}</td>
       <td className="truncate" title={r.target||r.detail?.reason}>{r.target||[r.detail?.os,r.detail?.browser].filter(Boolean).join(' · ')||'—'}</td>
-      <td>{!system?r.ip||'—':ip[r.id]||<button className="text-btn" onClick={()=>task.run(async()=>{
-        const {value}=await api('admin/reveal',{id:r.id,kind:'ip'});reveal({...ip,[r.id]:value||'—'})
+      <td>{!system?r.ip||'—':ip[r.id]||<button className="text-btn" disabled={task.busy} onClick={()=>task.run(async()=>{
+        const result=await task.post('admin/reveal',{id:r.id,kind:'ip'})
+        if(result)reveal({...ip,[r.id]:result.value||'—'})
       })}><Eye/>{tr("查看")}</button>}</td><td>{date(r.at)}</td>
     </tr>)}</tbody></table>}
   </AdminList>
+  {task.verification}
  </div>
 }
 
@@ -357,7 +368,7 @@ function Jobs({tab}:{tab:string}){
  const manual=tab==='manual'
  const {source,reload}=useAdminSource('jobs',manual?'manual':'')
  const [item,set]=useState<Row>()
- const task=useAction()
+ const task=useAdminAction()
  const {toast}=useDN7()
  const outcomes:Record<string,string>={deleted:tr('已删除'),anonymized:tr('已匿名化'),retained_by_law:tr('依法保留'),no_data:tr('无数据'),failed:tr('处理失败')}
  const states:Record<string,string>={pending:tr('待处理'),approved:tr('已同意'),denied:tr('已驳回'),queued:tr('排队中'),waiting:tr('等待拉取'),sent:tr('已完成'),sending:tr('发送中'),failed:tr('失败')}
@@ -374,7 +385,7 @@ function Jobs({tab}:{tab:string}){
       e.preventDefault()
       const fields=formObject(e.currentTarget)
       void task.run(async()=>{
-        await api('admin/jobs/resolve',{id:item.id,result:fields.result,confirm:!!fields.confirm})
+        if(!await task.post('admin/jobs/resolve',{id:item.id,result:fields.result,confirm:!!fields.confirm}))return
         set(undefined)
         reload()
         toast(tr('已记录处理结果'))
@@ -391,11 +402,12 @@ function Jobs({tab}:{tab:string}){
       <Notice>{task.error}</Notice><Submit busy={task.busy}>{tr("确认登记")}</Submit>
     </form>
   </Dialog>}
+  {task.verification}
  </>
 }
 function Settings(){
  const {data,error,reload}=useData<Row>('admin/settings')
- const task=useAction()
+ const task=useAdminAction()
  const {toast}=useDN7()
  if(!data)return <Loading error={error} retry={reload}/>
  return <div className="stack section-stack">
@@ -408,12 +420,17 @@ function Settings(){
    </div>
    <form className="card padded stack" onSubmit={e=>{
       e.preventDefault();const data=formObject(e.currentTarget)
-      void task.run(async()=>{await api('admin/settings',{reserved:data.reserved.split(/[\s,，]+/).filter(Boolean),challenge_after:Number(data.challenge_after)});reload();toast(tr('系统配置已保存'))})
+      void task.run(async()=>{
+        const reserved=data.reserved.split(/[\s,，]+/).filter(Boolean)
+        if(!await task.post('admin/settings',{reserved,challenge_after:Number(data.challenge_after)}))return
+        reload();toast(tr('系统配置已保存'))
+      })
    }}>
      <h2>{tr("注册与登录")}</h2>
      <label className="field">{tr("附加保留用户名")}<textarea name="reserved" rows={3} defaultValue={(data.settings.reserved||[]).join('\n')} placeholder={tr("每行一个用户名，内置官方名称始终保留")}/></label>
      <Field name="challenge_after" type="number" min="1" max="5" label={tr("连续登录失败多少次后要求交互验证")} defaultValue={data.settings.challenge_after||3} required/>
      <Notice>{task.error}</Notice><div className="end"><Submit busy={task.busy}>{tr("保存设置")}</Submit></div>
    </form>
+   {task.verification}
  </div>
 }

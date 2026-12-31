@@ -3,6 +3,11 @@
 use axum::{Router, extract::ConnectInfo};
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Arc, Weak},
+};
 use tokio::{
     net::TcpListener,
     sync::watch,
@@ -11,8 +16,34 @@ use tokio::{
 };
 use tower::ServiceExt;
 
-pub(super) async fn serve(listener: TcpListener, router: Router) {
+const PER_IP: usize = 32;
+
+#[derive(Default)]
+struct Connections(HashMap<IpAddr, Weak<()>>);
+
+impl Connections {
+    // Only the accept loop can take a slot. Dropping a connection task
+    // releases it, including on cancellation and header timeout.
+    fn reserve(&mut self, addr: IpAddr, proxy: Option<IpAddr>) -> Option<Arc<()>> {
+        let ip = addr.to_canonical();
+        if proxy.is_some_and(|p| p.to_canonical() == ip) {
+            return Some(Arc::new(()));
+        }
+        if let Some(slot) = self.0.get(&ip).and_then(Weak::upgrade) {
+            return (Arc::strong_count(&slot) <= PER_IP).then_some(slot);
+        }
+        if self.0.len() >= 1024 {
+            self.0.retain(|_, entry| entry.strong_count() > 0);
+        }
+        let slot = Arc::new(());
+        self.0.insert(ip, Arc::downgrade(&slot));
+        Some(slot)
+    }
+}
+
+pub(super) async fn serve(listener: TcpListener, router: Router, proxy: Option<IpAddr>) {
     let mut tasks = JoinSet::new();
+    let mut connections = Connections::default();
     let (stop, _) = watch::channel(false);
     let shutdown = super::shutdown();
     tokio::pin!(shutdown);
@@ -25,9 +56,11 @@ pub(super) async fn serve(listener: TcpListener, router: Router) {
                     Ok(v)=>v,
                     Err(e)=>{tracing::warn!(error=%e,"accept failed"); sleep(Duration::from_millis(200)).await; continue}
                 };
+                let Some(slot) = connections.reserve(addr.ip(), proxy) else { continue };
                 let app=router.clone();
                 let mut drain=stop.subscribe();
                 tasks.spawn(async move{
+                    let _slot = slot;
                     let service=service_fn(move |mut request:hyper::Request<hyper::body::Incoming>|{
                         request.extensions_mut().insert(ConnectInfo(addr));
                         app.clone().oneshot(request)
@@ -51,4 +84,29 @@ pub(super) async fn serve(listener: TcpListener, router: Router) {
     }
     stop.send_replace(true);
     while tasks.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_slots_are_per_ip_and_released_on_drop() {
+        let mut peers = Connections::default();
+        let a = "192.0.2.1".parse().unwrap();
+        let b = "192.0.2.2".parse().unwrap();
+        let mut slots: Vec<_> = (0..PER_IP)
+            .map(|_| peers.reserve(a, None).unwrap())
+            .collect();
+        assert!(
+            peers
+                .reserve("::ffff:192.0.2.1".parse().unwrap(), None)
+                .is_none()
+        );
+        assert!(peers.reserve(b, None).is_some());
+        assert!(peers.reserve(a, Some(a)).is_some());
+        assert!(peers.reserve(a, Some(b)).is_none());
+        slots.pop();
+        assert!(peers.reserve(a, None).is_some());
+    }
 }

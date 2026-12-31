@@ -3,7 +3,8 @@ import {formatNumber,UserFeedback,labels as uiLabels,separator,tr} from './local
 import {Select} from './Select'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { AppWindow, ArrowLeft, ArrowRight, Check, Ellipsis, KeyRound, Laptop, Pause, Pencil, Play, Plus, Route, ShieldCheck, Trash2, UsersRound } from 'lucide-react'
-import { api, type Row, useAction, useData, useDN7 } from './api'
+import { api, type Row, useData, useDN7 } from './api'
+import { useAdminAction } from './AdminVerification'
 import {appTypes,grantLabels,personalScopes,type AppType} from './rules'
 import { AppTypes, Clip, Confirm, Dialog, Field, Loading, Notice, Setting, Submit } from './ui'
 const policies:Record<string,string>=uiLabels({closed:'暂不开放',open:'所有登录用户',any:'满足任一身份组',all:'满足全部身份组'})
@@ -25,7 +26,7 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
  const [step,next]=useState(0)
  const [review,preview]=useState<Row>()
  const groups=useData(external&&step===2&&['any','all'].includes(data.policy)?'admin/groups':null)
- const task=useAction()
+ const task=useAdminAction()
  function patch(key:string,val:unknown){
    set(old=>{
      const n={...old,[key]:val}
@@ -49,7 +50,8 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
      ...(external?{policy,groups,required_scopes,sector_identifier_uri}:{logout_callbacks,webhook,backchannel_logout_uri})}
    void task.run(async()=>{
      if(!review){preview(await api('admin/apps/preview',payload));next(previewAt+1);return}
-     save(await api('admin/apps',{...payload,preview:review.preview}))
+     const result=await task.post('admin/apps',{...payload,preview:review.preview})
+     if(result)save(result)
    })
  }
  return <Dialog title={initial.id?tr('编辑应用'):tr('创建应用')} close={()=>{if(!task.busy)close()}} wide>
@@ -117,6 +119,7 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
      <Submit busy={task.busy}>{review?tr('确认保存'):external&&step===previewAt?tr('预览影响'):tr('下一步')}<ArrowRight/></Submit>
     </div>
   </form>
+  {task.verification}
  </Dialog>
 }
 function AppCard({app,edit,credentials,ask}:{
@@ -181,7 +184,7 @@ export default function Applications(){
  const [change,setChange]=useState<{app:Row;action:string}>()
  const [name,setName]=useState('')
  const {toast}=useDN7()
- const task=useAction()
+ const task=useAdminAction()
  function done(result:Row){
     if(result.app_type)select(result.app_type)
     setEdit(undefined);setChange(undefined);manage(undefined);apps.reload()
@@ -210,10 +213,12 @@ export default function Applications(){
    {change&&<Confirm title={actions[change.action]} close={()=>{if(!task.busy)setChange(undefined)}} label={actions[change.action]} danger={['delete','pause','revoke'].includes(change.action)} busy={task.busy} error={task.error}
      accept={()=>task.run(async()=>{
        if(change.action==='delete'&&name!==change.app.name)throw new UserFeedback(tr('请输入完整应用名称'))
-       done(await api('admin/apps/change',{id:change.app.id,action:change.action,confirm:true,name}))
+       const result=await task.post('admin/apps/change',{id:change.app.id,action:change.action,confirm:true,name})
+       if(result)done(result)
      })}>
       <p>{change.app.name} · {({pause:tr('将立即停止本应用的登录与授权。'),resume:change.app.app_type==='internal'?tr('所有正常账号均可登录，应用负责检查业务权限。'):tr('将按保存的准入规则重新鉴权。'),delete:tr('永久删除接入配置，无法恢复。应用本身的业务数据由应用管理。'),revoke:tr('旧密钥将立即失效。'),rotate:tr('新密钥只显示一次。旧密钥最多再保留一小时。')} as Record<string,string>)[change.action]}</p>
       {change.action==='delete'&&<Field label={tr("再次输入应用名称")} value={name} onChange={e=>setName(e.target.value)}/>}
    </Confirm>}
+   {task.verification}
  </>
 }

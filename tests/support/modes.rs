@@ -120,6 +120,9 @@ impl Site {
         };
         let callback = form["callbacks"][0].as_str().unwrap().to_owned();
         let data = system_admin.post("admin/apps", form, 200).await;
+        Self::from_credentials(endpoint, callback, &data)
+    }
+    fn from_credentials(endpoint: &'static str, callback: String, data: &Value) -> Self {
         let id = data["id"].as_str().unwrap().to_owned();
         let basic = STANDARD.encode(format!("{}:{}", id, data["secret"].as_str().unwrap()));
         Self {
@@ -153,8 +156,11 @@ impl Site {
         param(&self.start(b, scopes, prompt, false).await, "request")
     }
     async fn exchange(&self, f: &Instance, code: &str, status: u16) -> Value {
+        self.exchange_on(&f.router, code, status).await
+    }
+    async fn exchange_on(&self, router: &Router, code: &str, status: u16) -> Value {
         protocol(
-            &f.router,
+            router,
             &format!("{}/token", self.endpoint),
             &self.auth,
             &[
@@ -193,6 +199,18 @@ impl Site {
     async fn approve(&self, b: &mut Browser, scopes: &str, selected: Option<&[&str]>) -> String {
         let request = self.request(b, scopes, "").await;
         let mut answer = b.post("authorize", json!({"request":request}), 200).await;
+        if self.id.starts_with("dn7_dev_") {
+            assert_eq!(answer["status"], "debug_confirm");
+            assert_eq!(answer["app"]["debug"], true);
+            assert_eq!(answer["app"]["callback"], self.callback);
+            answer = b
+                .post(
+                    "authorize",
+                    json!({"request":request,"debug_confirm":true,"current":answer["current"]}),
+                    200,
+                )
+                .await;
+        }
         if let Some(approved) = selected {
             assert_eq!(answer["status"], "consent");
             answer = b
@@ -217,6 +235,76 @@ impl Site {
         param(callback, "code")
     }
 }
+
+// Use the service router connected as the restricted production role, including
+// for code exchange and refresh. The normal fixture owns its database.
+pub(super) async fn runtime_role_oidc(admin: &mut Browser) {
+    let mut form = app_config("distribution");
+    form["app_type"] = json!("internal");
+    let site = Site::register(admin, form).await;
+    let callback = "https://localhost:8443/admin/oidc/callback";
+    let credentials = admin
+        .post(
+            "admin/apps/debug",
+            json!({"id":site.id,"action":"enable","callbacks":[callback]}),
+            200,
+        )
+        .await;
+    let debug = Site::from_credentials("/oauth", callback.into(), &credentials);
+
+    for client in [&site, &debug] {
+        let code = client.approve(admin, "openid", None).await;
+        let tokens = client.exchange_on(&admin.router, &code, 200).await;
+        assert_eq!(claims(&tokens)["aud"], client.id);
+        let refreshed = protocol(
+            &admin.router,
+            "/oauth/token",
+            &client.auth,
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
+            ],
+            200,
+        )
+        .await;
+        assert!(refreshed["refresh_token"].is_string());
+        assert!(refreshed["refresh_token"] != tokens["refresh_token"]);
+        assert!(refreshed["access_token"] != tokens["access_token"]);
+        let info = protocol(
+            &admin.router,
+            "/oauth/userinfo",
+            &bearer(&refreshed),
+            &[],
+            200,
+        )
+        .await;
+        assert_eq!(info["sub"], "10001");
+    }
+    // A pending debug code cannot outlive a pause, even if the parent resumes.
+    let pending = debug.approve(admin, "openid", None).await;
+    for (action, status, error) in [
+        ("pause", 401, "invalid_client"),
+        ("resume", 400, "invalid_grant"),
+    ] {
+        admin
+            .post(
+                "admin/apps/change",
+                json!({"id":site.id,"action":action}),
+                200,
+            )
+            .await;
+        let denied = debug.exchange_on(&admin.router, &pending, status).await;
+        assert_eq!(denied["error"], error);
+    }
+
+    // Both issuers share the locking queries, but only internal clients refresh.
+    let external = Site::register(admin, app_config("forum")).await;
+    let code = external.approve(admin, "openid", Some(&[])).await;
+    let tokens = external.exchange_on(&admin.router, &code, 200).await;
+    assert_eq!(claims(&tokens)["aud"], external.id);
+    assert!(tokens.get("refresh_token").is_none());
+}
+
 fn bearer(tokens: &Value) -> String {
     format!("Bearer {}", tokens["access_token"].as_str().unwrap())
 }
@@ -1291,20 +1379,6 @@ async fn online_authorization_same_sector_stable_subject_separate_approvals() {
     f.close().await;
 }
 
-pub(super) async fn persistent_identity_for_backup(
-    f: &Instance,
-    system_admin: &mut Browser,
-) -> String {
-    let site = Site::register(system_admin, app_config("reader")).await;
-    let code = site
-        .approve(system_admin, "openid profile email", Some(&["profile"]))
-        .await;
-    let token = site.exchange(f, &code, 200).await;
-    let sub = claims(&token)["sub"].as_str().unwrap().to_owned();
-    assert_eq!(site.inspect(f, &token).await["active"], true);
-    sub
-}
-
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn internal_group_directory_requires_only_enabled_internal_credentials() {
@@ -1575,3 +1649,5 @@ async fn group_events_ban_expiry_and_deletion_have_independent_topics() {
 
 #[path = "app_debug.rs"]
 mod app_debug;
+#[path = "browser.rs"]
+mod browser;

@@ -102,6 +102,8 @@ async fn internal_debug_credentials_are_separate_and_expire() {
             .await;
         assert_eq!(param(&bad, "error"), "invalid_scope");
     }
+    let silent = debug.start(&b, "openid", "none", false).await;
+    assert_eq!(param(&silent, "error"), "interaction_required");
     let t = login(&debug, &f, &mut b).await;
     let real = login(&own, &f, &mut b).await;
     assert_eq!(t["scope"], "openid profile groups");
@@ -355,8 +357,21 @@ async fn upgrade_preserves_duplicate_names_and_external_rules() {
         FROM unnest(ARRAY['production','development','test']) env;
         INSERT INTO client_roles SELECT c.id,r.id FROM clients c CROSS JOIN roles r WHERE r.code='admin';")
         .execute(&mut *tx).await.unwrap();
+    let preflight = include_str!("../../deploy/check_admission.sql");
+    assert!(
+        sqlx::query_scalar::<_, bool>(preflight)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
     let ddl = &migrations.iter().find(|m| m.version == 21).unwrap().sql;
     sqlx::raw_sql(ddl).execute(&mut *tx).await.unwrap();
+    assert!(
+        !sqlx::query_scalar::<_, bool>(preflight)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
     let valid: bool = sqlx::query_scalar(
         "SELECT count(DISTINCT name)=3 AND bool_and(secret_hash='hash-'||id) AND
         bool_and(enabled=(id<>'development')) AND bool_and(id<>'production' OR name='Dist') AND

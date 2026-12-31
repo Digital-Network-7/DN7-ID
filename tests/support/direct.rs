@@ -37,6 +37,9 @@ async fn step(
 ) -> Value {
     data["request"] = req["request"].clone();
     data["step"] = json!(op);
+    data["sdk"] = json!("dn7-id-browser");
+    data["sdk_version"] = json!(env!("CARGO_PKG_VERSION"));
+    data["protocol"] = json!(1);
     let request = Request::post("/api/v1/auth/direct")
         .header("origin", origin)
         .header("user-agent", b.device)
@@ -294,6 +297,7 @@ async fn direct_local_debug_requires_id_confirmation_and_live_parent() {
     assert_eq!(t["debug"], true);
     assert_eq!(t["origin"], "https://localhost:8443");
     start(&f, &local, 401).await;
+    signout(&f, &local, &Value::Null, 401).await;
     step(
         &mut admin,
         &t,
@@ -548,5 +552,179 @@ async fn direct_related_origin_passkey_explicit_and_conditional() {
         assert_eq!(session["user"]["id"], user["user"]["id"]);
         assert_eq!(session["user"]["remembered"], true);
     }
+    f.close().await;
+}
+
+async fn via_silent(f: &Instance, b: &Browser, site: &Site) -> Value {
+    let t = start(f, site, 200).await;
+    let answer = silent(b, &t, ORIGIN_APP, 200).await;
+    let code = finish(f, site, &t, &answer, 200).await;
+    site.exchange(f, code["code"].as_str().unwrap(), 200).await
+}
+
+async fn signout(f: &Instance, site: &Site, tokens: &Value, expected: u16) -> Value {
+    protocol(
+        &f.router,
+        START,
+        &site.auth,
+        &[
+            ("action", "logout"),
+            ("ui", "custom"),
+            ("redirect_uri", &site.callback),
+            ("token", tokens["access_token"].as_str().unwrap_or_default()),
+            (
+                "id_token_hint",
+                tokens["id_token"].as_str().unwrap_or_default(),
+            ),
+        ],
+        expected,
+    )
+    .await
+}
+
+async fn confirm_signout(
+    b: &Browser,
+    t: &Value,
+    origin: &str,
+    confirmed: bool,
+    status: u16,
+) -> Value {
+    let payload = json!({"request":t["request"],"confirmed":confirmed,
+        "sdk":"dn7-id-browser","sdk_version":env!("CARGO_PKG_VERSION"),"protocol":1});
+    let req = Request::post("/api/v1/auth/direct/logout")
+        .header("origin", origin)
+        .header("sec-fetch-site", "same-site")
+        .header("content-type", "application/json")
+        .header("user-agent", b.device)
+        .header(
+            "cookie",
+            b.cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+        .body(Body::from(payload.to_string()))
+        .unwrap();
+    let r = b.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.status().as_u16(), status);
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    assert!(
+        !r.headers().contains_key("set-cookie"),
+        "a delayed response must not replace a newer session"
+    );
+    if status == 200 {
+        assert_eq!(r.headers()["access-control-allow-origin"], origin);
+        assert_eq!(r.headers()["access-control-allow-credentials"], "true");
+    }
+    let body: Value =
+        serde_json::from_slice(&to_bytes(r.into_body(), 4096).await.unwrap()).unwrap();
+    if status == 200 {
+        assert_eq!(body["status"], "complete");
+        assert!(body["receipt"].is_string());
+        assert_eq!(body.as_object().unwrap().len(), 2);
+    }
+    body
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn custom_logout_is_bound_to_the_initiating_session_and_receipt() {
+    let f = Instance::start().await;
+    let mut user = f.system_admin().await;
+    let site = app(&mut user).await;
+    let tokens = via_silent(&f, &user, &site).await;
+    let t = signout(&f, &site, &tokens, 200).await;
+    assert_eq!(t["ui"], "custom");
+    assert!(t.get("frame").is_none());
+    assert_eq!(t["origin"], ORIGIN_APP);
+    confirm_signout(&user, &t, ORIGIN_APP, false, 400).await;
+    confirm_signout(&user, &t, "https://drive.dn7.cn:8443", true, 403).await;
+    confirm_signout(&f.browser(), &t, ORIGIN_APP, true, 403).await;
+    user.post("embed/logout", json!({"request":t["request"]}), 400)
+        .await;
+    assert_eq!(site.inspect(&f, &tokens).await["active"], true);
+    let done = confirm_signout(&user, &t, ORIGIN_APP, true, 200).await;
+    assert_eq!(site.inspect(&f, &tokens).await["active"], false);
+    let retry = confirm_signout(&user, &t, ORIGIN_APP, true, 200).await;
+    assert_eq!(retry, done);
+    let result = finish(&f, &site, &t, &done, 200).await;
+    assert_eq!(
+        result,
+        json!({"action":"logout","ended":true,"reason":"signed_out"})
+    );
+    finish(&f, &site, &t, &done, 400).await;
+    confirm_signout(&user, &t, ORIGIN_APP, true, 400).await;
+    let retry = signout(&f, &site, &tokens, 200).await;
+    let already = confirm_signout(&user, &retry, ORIGIN_APP, true, 200).await;
+    assert_eq!(
+        finish(&f, &site, &retry, &already, 200).await["reason"],
+        "already_ended"
+    );
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM audit WHERE action='app.logout' AND target=$1 AND detail->>'origin'=$2")
+        .bind(&site.id).bind(ORIGIN_APP).fetch_one(&f.state.pool).await.unwrap();
+    assert_eq!(count, 1);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn custom_logout_preserves_a_different_session_and_rechecks_the_grant() {
+    let f = Instance::start().await;
+    let mut user = f.system_admin().await;
+    let site = app(&mut user).await;
+    let tokens = via_silent(&f, &user, &site).await;
+    let mut different = f.browser();
+    different
+        .post("auth/register", registration("FreshLogin"), 200)
+        .await;
+    let t = signout(&f, &site, &tokens, 200).await;
+    let changed = confirm_signout(&different, &t, ORIGIN_APP, true, 200).await;
+    assert_eq!(
+        finish(&f, &site, &t, &changed, 200).await,
+        json!({"action":"logout","ended":false,"reason":"session_changed"})
+    );
+    assert_eq!(
+        different.get("session", 200).await["user"]["username"],
+        "FreshLogin"
+    );
+    assert_eq!(site.inspect(&f, &tokens).await["active"], true);
+    let t = signout(&f, &site, &tokens, 200).await;
+    sqlx::query("DELETE FROM access_tokens WHERE client_id=$1")
+        .bind(&site.id)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    confirm_signout(&user, &t, ORIGIN_APP, true, 403).await;
+    signout(&f, &site, &tokens, 401).await;
+    assert!(user.get("session", 200).await["user"].is_object());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn browser_protocol_is_mandatory_only_for_sdk_calls() {
+    let f = Instance::start().await;
+    let mut user = f.system_admin().await;
+    let site = app(&mut user).await;
+    for (path, t) in [
+        ("/api/v1/auth/silent", start(&f, &site, 200).await),
+        ("/api/v1/auth/direct", begin(&f, &site, 200).await),
+    ] {
+        let request = Request::post(path)
+            .header("origin", ORIGIN_APP)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"request":t["request"],"step":"begin"}).to_string(),
+            ))
+            .unwrap();
+        let r = user.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(r.status(), 400);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(r.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["error"], "sdk_required");
+    }
+    let external = Site::register(&mut user, app_config("authorized")).await;
+    signout(&f, &external, &Value::Null, 401).await;
     f.close().await;
 }

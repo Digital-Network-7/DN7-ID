@@ -20,6 +20,10 @@ pub(crate) fn serve(req: Request) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../web/dist/dn7-id.js"),
         ),
+        "/dn7-id.d.ts" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../web/dist/dn7-id.d.ts"),
+        ),
         "/mark.svg" => ("image/svg+xml", include_bytes!("../web/dist/mark.svg")),
         "/manifest.webmanifest" => (
             "application/manifest+json",

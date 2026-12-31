@@ -1,6 +1,7 @@
 import {test,type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
 
+import {wire} from '../../sdk/browser/protocol.ts'
 const id='https://id.dn7.cn',origin='https://reader.dn7.cn'
 const request='r'.repeat(43), receipt='s'.repeat(43)
 function ticket(action='login'){return {origin,action,request,frame:id+'/embed/'+action+'?request='+request}}
@@ -25,8 +26,8 @@ async function setup(t:TestContext,extra:Record<string,unknown>={}){
   Object.assign(win,{top:win,self:win})
   Object.assign(globalThis,{window:win,document:doc,location:win.location})
   t.after(()=>{for(const name of ['window','document','location'])Reflect.deleteProperty(globalThis,name)})
-  const {install}=await import(new URL('../src/sdk/frame.js',import.meta.url).href)
-  install(win)
+  const {frames:frameFactory}=await import(new URL('../../sdk/browser/frame.ts',import.meta.url).href)
+  Object.assign(win,{DN7ID:{create:frameFactory(win)}})
   const calls:{url:string;init:RequestInit;body:Record<string,string>}[]=[]
   let answer:object={status:'login_required'}
   t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
@@ -52,7 +53,7 @@ test('public pages opt in to silent login and send only the receipt to their own
   assert.equal((await h.client.init()).status,'skipped')
   assert.equal(h.start.mock.callCount(),0)
   assert.equal((await h.client.init({silent:true})).status,'login_required')
-  assert.deepEqual(h.calls[0].body,{request})
+  assert.deepEqual(h.calls[0].body,{request,...wire})
   assert.equal(h.calls[0].init.credentials,'include')
   assert.equal(h.calls[0].init.redirect,'error')
   assert.equal(h.calls[0].url,id+'/api/v1/auth/silent')
@@ -77,7 +78,7 @@ test('protected pages use the same request for interactive login and check sourc
   assert.equal(h.start.mock.callCount(),1)
   assert.equal(h.onOpen.mock.callCount(),1)
   frame.dispatchEvent(new Event('load'))
-  assert.deepEqual(frame.sent[0],{target:id,data:{type:'dn7:init',request}})
+  assert.deepEqual(frame.sent[0],{target:id,data:{type:'dn7:init',request,...wire}})
   h.event({type:'dn7:ready'})
   h.client.setTheme({'--dn7-accent':'#234567','--dn7-gap':'14px','--dn7-text':'url(https://a)','--dn7-radius':'100px',display:'none'})
   assert.deepEqual(frame.sent.at(-1),{target:id,data:{type:'dn7:theme',request,theme:{'--dn7-accent':'#234567','--dn7-gap':'14px'}}})

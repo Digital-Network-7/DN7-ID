@@ -1,3 +1,4 @@
+import {wire} from './protocol.ts'
 import {environment,translate} from './text.ts'
 
 export const issuer='https://id.dn7.cn'
@@ -26,7 +27,7 @@ export function decode(raw:unknown):Data{
   }
   return data
 }
-async function send(url:string,body:Data,signal:AbortSignal,direct=false){
+export async function send(url:string,body:Data,signal:AbortSignal,direct=false){
   const to=new URL(url,location.href)
   if(to.protocol!=='https:'||to.origin!==(direct?issuer:location.origin)||to.username||to.password||to.hash)throw new Failure('invalid_endpoint')
   const controller=new AbortController()
@@ -37,7 +38,7 @@ async function send(url:string,body:Data,signal:AbortSignal,direct=false){
     signal.throwIfAborted()
     const response=await fetch(to.href,{method:'POST',credentials:direct?'include':'same-origin',
       redirect:'error',cache:'no-store',referrerPolicy:'strict-origin',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(body),signal:controller.signal})
+      body:JSON.stringify(direct?{...body,...wire}:body),signal:controller.signal})
     const parsed=decode(response.status===204?{}:await response.json())
     if(!response.ok)throw new Failure('failed')
     return parsed
@@ -99,7 +100,7 @@ export function connectLocal(request:string,signal:AbortSignal,onClose:()=>void)
       clearTimeout(timeout);pending=undefined
       try{callback.resolve(decode(data.reply))}catch(error){callback.reject(error)}
     }
-    port.postMessage({type:'connected'})
+    port.postMessage({type:'connected',...wire})
   }
   signal.addEventListener('abort',close,{once:true})
   const exchange=(step:string,data:Data={})=>new Promise<Data>((resolve,reject)=>{

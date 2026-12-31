@@ -1,3 +1,4 @@
+import {resolve} from 'node:path'
 import {test,after,type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'vite'
@@ -45,7 +46,7 @@ async function env(t:TestContext,config:Record<string,unknown>={},here=origin){
   const fallback=t.mock.fn((_:unknown)=>{})
   const start=t.mock.fn((_:unknown)=>initial)
   const onChange=t.mock.fn((_:Record<string,unknown>)=>{})
-  const {custom}=await server.ssrLoadModule('/src/sdk/custom.ts')
+  const {custom}=await server.ssrLoadModule('/@fs/'+resolve('../sdk/browser/custom.ts'))
   const form=custom({verify:box,start,complete,onChange,fallback,...config})
   t.after(()=>form.destroy())
   return {form,calls,responses,complete,start,onChange,fallback,box,get shadow(){return shadow!}}
@@ -176,7 +177,7 @@ test('localhost cannot use silent sign-in and only the confirmed official window
 })
 test('inactive form and unsupported origins never start authentication',async t=>{
   const h=await env(t)
-  const {custom}=await server.ssrLoadModule('/src/sdk/custom.ts')
+  const {custom}=await server.ssrLoadModule('/@fs/'+resolve('../sdk/browser/custom.ts'))
   const old=location.href
   for(const url of ['https://id.dn7.cn','https://other.example.org','http://localhost:8080','https://192.0.2.12']){
     location.href=url
@@ -268,7 +269,7 @@ test('an active password submission cancels conditional Passkey suggestions with
   assert.equal(h.complete.mock.callCount(),1)
 })
 test('the local relay can translate a localized ID error without falling back to a generic failure',async t=>{
-  const {translate}=await server.ssrLoadModule('/src/sdk/text.ts')
+  const {translate}=await server.ssrLoadModule('/@fs/'+resolve('../sdk/browser/text.ts'))
   const tr=translate()
   const localized=tr('登录验证码不正确，请重新输入。')
   assert.match(localized,/code/i)

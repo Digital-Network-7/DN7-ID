@@ -1,5 +1,5 @@
 // Render only ID-provided challenges. No HTML strings, theme hooks or third-party resources.
-import type {Verification} from '../protection.ts'
+import type {Verification} from '../../web/src/protection.ts'
 import {translate} from './text.ts'
 type Answer=number|number[]|string
 // Capture the classic script nonce while the SDK is being evaluated.

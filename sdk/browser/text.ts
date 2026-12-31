@@ -1,4 +1,4 @@
-import {deviceLanguage,deviceZone} from '../languages.ts'
+import {deviceLanguage,deviceZone} from '../../web/src/languages.ts'
 import {keys} from './keys.ts'
 
 declare const __DN7_SDK_TEXT__:Record<string,string[]>

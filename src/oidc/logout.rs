@@ -74,6 +74,21 @@ fn check_hint(cfg: &Config, raw: &str) -> Result<Hint> {
     Ok(hint)
 }
 
+pub(super) async fn ended_hint(s: &State, app: &str, raw: &str) -> Result<Uuid> {
+    if raw.len() > 8192 {
+        return Err(invalid_token());
+    }
+    let cfg = s.cfg.clone();
+    let raw = raw.to_owned();
+    let hint = tokio::task::spawn_blocking(move || check_hint(&cfg, &raw))
+        .await
+        .map_err(|_| invalid_token())??;
+    if hint.aud != app {
+        return Err(invalid_token());
+    }
+    Ok(hint.sid)
+}
+
 pub(super) async fn start(
     S(s): S<State>,
     h: HeaderMap,

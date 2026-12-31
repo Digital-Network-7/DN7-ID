@@ -5,6 +5,9 @@ use axum::extract::Query;
 
 #[path = "direct.rs"]
 mod direct;
+#[path = "signout.rs"]
+mod signout;
+const SIGNOUT: &str = "browser-signout";
 const DIRECT: &str = "browser-direct";
 const LOGIN: &str = "browser-login";
 const LOGOUT: &str = "browser-logout";
@@ -18,6 +21,10 @@ pub(crate) fn routes() -> Router<State> {
         .route(
             "/api/v1/auth/direct",
             post(direct::formal).options(preflight),
+        )
+        .route(
+            "/api/v1/auth/direct/logout",
+            post(signout::confirm).options(preflight),
         )
         .route("/api/v1/auth/direct/local", post(direct::local))
         .route("/.well-known/webauthn", get(direct::origins))
@@ -57,6 +64,26 @@ fn origin(s: &State, h: &HeaderMap) -> Result<String> {
         return Err(denied());
     }
     Ok(raw.to_owned())
+}
+
+fn caller(s: &State, h: &HeaderMap, v: &Value) -> Result<String> {
+    let o = origin(s, h)?;
+    if !matches!(head(h, "sec-fetch-site"), "" | "same-site")
+        || !matches!(head(h, "sec-fetch-dest"), "" | "empty")
+    {
+        return Err(denied());
+    }
+    if v["sdk"] != "dn7-id-browser"
+        || v["protocol"] != 1
+        || v["sdk_version"] != env!("CARGO_PKG_VERSION")
+    {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "sdk_required",
+            "请刷新页面后使用最新版 DN7 ID SDK",
+        ));
+    }
+    Ok(o)
 }
 
 fn cors(r: &mut Response, o: &str) -> Result<()> {
@@ -112,10 +139,10 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
     let p = Parameters::parse(&bytes)?;
     let custom = match p.get("ui") {
         "" | "frame" => false,
-        "custom" if p.get("action") == "login" => true,
+        "custom" if matches!(p.get("action"), "login" | "logout") => true,
         _ => return Err(bad("不支持的操作")),
     };
-    let c = app(&s, &h, &p, custom).await?;
+    let c = app(&s, &h, &p, custom && p.get("action") == "login").await?;
     let redirect = p.get("redirect_uri");
     if !c.callbacks.iter().any(|r| r == redirect) {
         return Err(denied());
@@ -150,24 +177,16 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
             q.kind()
         }
         "logout" => {
-            let mut headers = HeaderMap::new();
-            let token = HeaderValue::from_str(&format!("Bearer {}", p.get("token")))
-                .map_err(|_| invalid_token())?;
-            headers.insert("authorization", token);
-            let a = bearer(&s, &headers).await?;
-            if c.id != a.client.id || c.version != a.client.version {
-                return Err(denied());
-            }
-            a.require_scope("logout")?;
-            q.expected = Some(a.me.current);
-            LOGOUT
+            signout::bind(&s, &c, &p, &mut q).await?;
+            if custom { SIGNOUT } else { LOGOUT }
         }
         _ => return Err(bad("不支持的操作")),
     };
-    let request = s.public_ticket(&h, kind, &json!(q), 300).await?;
+    let ttl = if kind == SIGNOUT { 60 } else { 300 };
+    let request = s.public_ticket(&h, kind, &json!(q), ttl).await?;
     if custom {
         return Ok(Json(
-            json!({"action":action,"ui":"custom","request":request,"origin":o,"debug":debug,"expires_in":300}),
+            json!({"action":action,"ui":"custom","request":request,"origin":o,"debug":debug,"expires_in":ttl}),
         ));
     }
     Ok(Json(json!({"action":action,"request":request,"origin":o,
@@ -263,7 +282,7 @@ async fn complete(s: &State, q: &AuthRequest, key: &str, reply: Value) -> Result
 }
 
 async fn silent_login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
-    let o = origin(&s, &h)?;
+    let o = caller(&s, &h, &v)?;
     let key = required(&v, "request", 43)?;
     let (mut q, bound) = load(&s, LOGIN, key).await?;
     if o != bound {

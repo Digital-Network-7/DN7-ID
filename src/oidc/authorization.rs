@@ -22,6 +22,7 @@ struct AuthRequest {
     embedded: bool,
     custom: bool,
     expected: Option<Uuid>,
+    logout_family: Option<Uuid>,
 }
 
 impl AuthRequest {

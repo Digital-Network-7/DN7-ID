@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 const ORIGIN:&str = "http://localhost:7000";
 const PASSWORD:&str="Sky glass maple 7421";
-struct Browser { router:Router, device:&'static str, language:&'static str, timezone:&'static str, cookies:std::collections::BTreeMap<String,String> }
+struct Browser { router:Router, origin:String, device:&'static str, language:&'static str, timezone:&'static str, cookies:std::collections::BTreeMap<String,String> }
 impl Browser {
-    fn new(router:Router)->Self { Self{router,device:"DN7 integration desktop",language:"zh-CN",timezone:"Asia/Shanghai",cookies:Default::default()} }
+    fn new(router:Router)->Self { Self{router,origin:ORIGIN.to_owned(),device:"DN7 integration desktop",language:"zh-CN",timezone:"Asia/Shanghai",cookies:Default::default()} }
     async fn request(&mut self,method:&str,path:&str,payload:Value)->(StatusCode,Value) {
         let request=Request::builder().uri(path).method(method)
-            .header("Origin",ORIGIN).header("x-dn7-request","1")
+            .header("Origin",&self.origin).header("x-dn7-request","1")
             .header("x-dn7-language",self.language).header("x-dn7-timezone",self.timezone)
             .header("user-agent",self.device)
             .header("cookie", self.cookies.iter().map(|(k,v)|format!("{k}={v}")).collect::<Vec<_>>().join("; "))
@@ -66,7 +66,7 @@ impl Instance {
         let router=app(state.clone());
         Self{database,root,state,router,setup}
     }
-    fn browser(&self)->Browser {Browser::new(self.router.clone())}
+    fn browser(&self)->Browser {Browser{origin:self.state.cfg.issuer.clone(),..Browser::new(self.router.clone())}}
     async fn enrolled_system_admin(&self)->(Browser,totp_rs::TOTP) {
         let mut system_admin=self.browser();
         let challenge=system_admin.post("auth/setup",json!({"bootstrap":self.setup}),200).await;

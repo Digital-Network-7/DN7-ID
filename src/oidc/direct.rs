@@ -163,12 +163,7 @@ pub(super) async fn formal(
     mut h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Response> {
-    let caller = origin(&s, &h)?;
-    if !matches!(head(&h, "sec-fetch-site"), "" | "same-site")
-        || !matches!(head(&h, "sec-fetch-dest"), "" | "empty")
-    {
-        return Err(denied());
-    }
+    let caller = caller(&s, &h, &v)?;
     let flow = Flow::load(&s, &h, &v, false).await?;
     if caller != flow.origin {
         return Err(denied());

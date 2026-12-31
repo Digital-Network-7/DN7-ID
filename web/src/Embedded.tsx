@@ -7,6 +7,7 @@ import {logoutNotice} from './rules'
 import {useToasts} from './Toasts'
 import {Avatar,formatDN7Id,Loading,Notice,Submit,Verify} from './ui'
 
+import {compatible} from '../../sdk/browser/protocol.ts'
 const opaque=(value:unknown)=>typeof value==='string'&&/^[a-zA-Z0-9_-]{43}$/.test(value)
 function firstParty(origin:string){
   try{
@@ -114,7 +115,7 @@ export function Embedded(){
     }
     const receive=(event:MessageEvent)=>{
       if(closed.current||event.source!==window.parent||event.data?.request!==request)return
-      if(!started&&event.data.type==='dn7:init'&&firstParty(event.origin)){
+      if(!started&&event.data.type==='dn7:init'&&compatible(event.data)&&firstParty(event.origin)){
         started=true
         void connect(event.origin,request,endpoint)
       }else if(endpoint==='embed/login'&&event.data.type==='dn7:theme'&&peer.current?.origin===event.origin){

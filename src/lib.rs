@@ -261,8 +261,10 @@ async fn guard(
         } else {
             (None, None)
         };
-    let browser_cors = matches!(url, "/api/v1/auth/silent" | "/api/v1/auth/direct")
-        && matches!(*req.method(), Method::POST | Method::OPTIONS);
+    let browser_cors = matches!(
+        url,
+        "/api/v1/auth/silent" | "/api/v1/auth/direct" | "/api/v1/auth/direct/logout"
+    ) && matches!(*req.method(), Method::POST | Method::OPTIONS);
     let guide = url == "/docs" && matches!(*req.method(), Method::GET | Method::HEAD);
     let machine = protocol || url.starts_with("/api/v1/app/");
     let write = !matches!(*req.method(), Method::GET | Method::HEAD);

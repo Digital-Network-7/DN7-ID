@@ -1,0 +1,133 @@
+import {test,after,type TestContext} from 'node:test'
+import assert from 'node:assert/strict'
+import {createServer} from 'vite'
+import {resolve} from 'node:path'
+const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
+after(()=>server.close())
+const origin='https://drive.dn7.cn',request='a'.repeat(43),receipt='b'.repeat(43)
+async function setup(t:TestContext,here=origin){
+  const location=new URL(here)
+  const store=new Map<string,string>()
+  const host=Object.assign(new EventTarget(),{location,localStorage:{
+    getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>store.set(k,v),removeItem:(k:string)=>store.delete(k)
+  }})
+  Object.assign(host,{top:host})
+  Object.assign(globalThis,{window:host,location,document:{}})
+  t.after(()=>{for(const name of ['window','location','document'])Reflect.deleteProperty(globalThis,name)})
+  const {install}=await server.ssrLoadModule('/@fs/'+resolve('../sdk/browser/index.ts'))
+  const sdk=install(host)
+  const events:string[]=[]
+  const calls:RequestInit[]=[]
+  let fail=false
+  const start=t.mock.fn(async(data:Record<string,string>)=>{
+    events.push('start')
+    return {origin,action:data.action,ui:'custom',request,debug:false,expires_in:60}
+  })
+  const complete=t.mock.fn(async(data:Record<string,string>)=>{
+    assert.deepEqual(data,{request,receipt})
+    events.push('complete')
+    return {status:'complete',reason:'signed_out'}
+  })
+  const onLocalLogout=t.mock.fn(()=>events.push('local'))
+  const options={start,complete,onLocalLogout}
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    assert.equal(url,'https://id.dn7.cn/api/v1/auth/direct/logout')
+    events.push('id')
+    calls.push(init)
+    if(fail)throw Error('offline')
+    return Response.json({status:'complete',receipt})
+  })
+  return {sdk,options,events,start,complete,store,calls,host,offline:(v:boolean)=>{fail=v}}
+}
+test('explicit signout is single-flight, same-origin and keeps secret material out of browser storage',async t=>{
+  const h=await setup(t)
+  assert.equal(h.sdk.version,'0.1.11')
+  assert.equal((await h.sdk.logout(h.options)).status,'confirmation_required')
+  assert.equal((await h.sdk.logout({...h.options,confirm:()=>false})).status,'cancelled')
+  assert.deepEqual(h.events,[])
+  const options={...h.options,confirmed:true}
+  const [a,b]=await Promise.all([h.sdk.logout(options),h.sdk.logout(options)])
+  assert.deepEqual(a,b)
+  assert.equal(a.status,'complete')
+  assert.deepEqual(h.events,['local','start','id','complete'])
+  const call=h.calls[0]
+  assert.equal(call.credentials,'include')
+  assert.equal(call.redirect,'error')
+  assert.deepEqual(JSON.parse(String(call.body)),{request,confirmed:true,sdk:'dn7-id-browser',sdk_version:h.sdk.version,protocol:1})
+  assert.equal(JSON.stringify([...h.store]).includes(request),false)
+  assert.equal(JSON.stringify([...h.store]).includes(receipt),false)
+})
+test('an interrupted logout stays pending across instances, suppresses silent sign-in and supports explicit retry',async t=>{
+  const h=await setup(t)
+  h.offline(true)
+  const app=h.sdk.init(h.options)
+  const seen:string[]=[]
+  const stop=app.subscribe(()=>seen.push(app.getSnapshot().status))
+  assert.equal((await app.logout({confirmed:true})).status,'pending')
+  const second=h.sdk.init(h.options)
+  assert.equal((await second.silent()).status,'skipped')
+  assert.equal(h.start.mock.callCount(),1)
+  assert.ok(seen.includes('pending'))
+  h.offline(false)
+  assert.equal((await second.retryLogout()).status,'complete')
+  assert.equal(h.complete.mock.callCount(),1)
+  assert.equal((await app.retryLogout()).status,'skipped')
+  stop();app.destroy();second.destroy()
+})
+test('an unrelated browser session is never presented as a successful global sign-out',async t=>{
+  const h=await setup(t)
+  const app=h.sdk.init({...h.options,complete:()=>({status:'complete',reason:'session_changed'})})
+  const result=await app.logout({confirmed:true})
+  assert.equal(result.status,'session_changed')
+  assert.equal((await app.silent()).status,'skipped')
+  app.destroy()
+})
+test('only a registered production site can initiate global sign-out',async t=>{
+  const h=await setup(t,'https://localhost:8443')
+  assert.equal((await h.sdk.logout({...h.options,confirmed:true})).status,'local_only')
+  assert.deepEqual(h.events,['local'])
+})
+test('logout invalidates an unfinished silent request before any redemption',async t=>{
+  const h=await setup(t)
+  let resolveLogin!:(v:unknown)=>void
+  const waiting=new Promise<unknown>(resolve=>{resolveLogin=resolve})
+  const app=h.sdk.init({...h.options,start:(p:Record<string,string>)=>p.action==='login'?waiting:h.start(p)})
+  const login=app.silent()
+  assert.equal((await app.logout({confirmed:true})).status,'complete')
+  resolveLogin({action:'login',origin,request,frame:'https://id.dn7.cn/embed/login?request='+request})
+  assert.equal((await login).status,'cancelled')
+  assert.equal(h.complete.mock.callCount(),1)
+  app.destroy()
+})
+test('reject wrong origin and never silently open fallback or trust an invalid receipt',async t=>{
+  const h=await setup(t)
+  const fallback=t.mock.fn()
+  const r=await h.sdk.logout({...h.options,confirmed:true,fallback,start:()=>({origin:origin+':443',action:'logout',ui:'custom',request,debug:false})})
+  assert.equal(r.status,'pending')
+  assert.equal(h.calls.length+h.complete.mock.callCount()+fallback.mock.callCount(),0)
+})
+
+test('a pending marker received from another tab cancels silent sign-in and never submits the old response',async t=>{
+  const h=await setup(t)
+  const app=h.sdk.init(h.options)
+  h.store.set('dn7-id:logout:v1','pending')
+  h.host.dispatchEvent(Object.assign(new Event('storage'),{key:'dn7-id:logout:v1'}))
+  assert.equal((await app.silent()).status,'skipped')
+  assert.equal(h.start.mock.callCount(),0)
+  app.destroy()
+})
+test('React binding releases its sign-in client when unmounted',async t=>{
+  const h=await setup(t)
+  let client:DN7Browser.Client|undefined,cleanup:()=>void=()=>{}
+  const {useDN7ID,useSession}=h.sdk.react({
+    useEffect:(setup:()=>()=>void)=>{cleanup=setup()},
+    useState:()=>[null,(instance:DN7Browser.Client)=>{client=instance}],
+    useSyncExternalStore:(_:unknown,read:()=>DN7Browser.Snapshot)=>read()
+  })
+  useDN7ID(h.options)
+  assert.equal(useSession().paused,false)
+  assert.ok(client)
+  cleanup()
+  assert.equal((await client.logout({confirmed:true})).status,'cancelled')
+  assert.equal(h.start.mock.callCount(),0)
+})

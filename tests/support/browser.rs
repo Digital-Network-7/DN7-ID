@@ -38,7 +38,7 @@ async fn silent(b: &Browser, ticket: &Value, origin: &str, status: u16) -> Value
                 .collect::<Vec<_>>()
                 .join("; "),
         )
-        .body(Body::from(json!({"request":ticket["request"]}).to_string()))
+        .body(Body::from(json!({"request":ticket["request"],"sdk":"dn7-id-browser","sdk_version":env!("CARGO_PKG_VERSION"),"protocol":1}).to_string()))
         .unwrap();
     let r = b.router.clone().oneshot(req).await.unwrap();
     assert_eq!(r.status().as_u16(), status);
@@ -134,7 +134,11 @@ async fn browser_internal_login_and_confirmed_logout() {
             .contains(&format!("frame-ancestors {ORIGIN_APP};"))
     );
     assert!(!response.headers().contains_key("x-frame-options"));
-    for path in ["/api/v1/auth/silent", "/api/v1/auth/direct"] {
+    for path in [
+        "/api/v1/auth/silent",
+        "/api/v1/auth/direct",
+        "/api/v1/auth/direct/logout",
+    ] {
         let preflight = f
             .router
             .clone()

@@ -2,8 +2,10 @@ import {mountVerify} from './verify.ts'
 import {translate} from './text.ts'
 import {call,connectLocal,Failure,formal,issuer,opaque,resultError,site,type Data,type Endpoint} from './transport.ts'
 
+import {logout,signingOut,type Logout,type Confirm} from './logout.ts'
+import {session} from './state.ts'
 type Action='login'|'register'
-type Options={
+type Options=Logout&{
   verify:HTMLElement;start:Endpoint;complete:Endpoint
   onChange?:(state:Readonly<Data>)=>void
   fallback?:(info:{action:'login';screen_hint:'login'|'signup'})=>unknown
@@ -22,6 +24,7 @@ function passkeys(){
 // Each instance owns a single short-lived request. No password, authenticator
 // response or form value is kept in state, DOM attributes, storage or URLs.
 export function custom(options:Options){
+  const bus=session()
   const debug=site()==='debug'
   if(!options.verify||!options.start||!options.complete)throw new Failure('configuration')
   const view=mountVerify(options.verify)
@@ -46,6 +49,7 @@ export function custom(options:Options){
     request=human=pending=emailTicket=emailTo=''
     info={};exchange=undefined;expires=0
   }
+  const unbind=bus.interrupt(()=>{if(!destroyed&&active()){stop();view.clear();report('cancelled')}})
   function expire(){
     stop()
     view.render(undefined,undefined,tr('验证已过期，请重新验证'),()=>void init(action))
@@ -116,6 +120,7 @@ export function custom(options:Options){
     if(reply.status!==undefined&&reply.status!=='complete')throw new Failure(reply.status==='access_denied'?'access_denied':'failed')
     stop()
     view.clear()
+    bus.publish('signed_in')
     return report('complete')
   }
 
@@ -136,7 +141,8 @@ export function custom(options:Options){
     if(conditional&&response.passkey)void suggest(response.passkey)
     return report('ready',previous)
   }
-  function init(mode:Action='login'){
+  function init(mode:Action='login',interactive=false){
+    if(signingOut()||bus.getSnapshot().paused&&!interactive)return Promise.resolve({status:'skipped'})
     return run(async()=>{
       if(mode!=='login'&&mode!=='register')throw new Failure('invalid_mode')
       stop();controller=new AbortController();finishing=false
@@ -251,7 +257,10 @@ export function custom(options:Options){
     }catch(error){return report('failed',resultError(error))}
   }
   function official(){return run(goOfficial)}
-  function destroy(){destroyed=true;stop();view.destroy()}
-  return Object.freeze({init,confirmLocal,login,register,sendEmail,passkey,code,official,destroy,
+  function destroy(){destroyed=true;unbind();stop();view.destroy()}
+  return Object.freeze({init,
+    logout:(args:Confirm={})=>destroyed?Promise.resolve({status:'cancelled'}):logout({...options,...args}),
+    retryLogout:()=>destroyed?Promise.resolve({status:'cancelled'}):logout(options,true),
+    subscribe:bus.subscribe,getSnapshot:bus.getSnapshot,confirmLocal,login,register,sendEmail,passkey,code,official,destroy,
     links:Object.freeze({terms:issuer+'/terms',privacy:issuer+'/privacy',forgot:issuer+'/forgot',appeal:issuer+'/appeal',security:issuer+'/account/security'})})
 }

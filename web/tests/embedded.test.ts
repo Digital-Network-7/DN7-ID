@@ -5,6 +5,7 @@ import {act,createElement as h} from 'react'
 import {createRoot} from 'react-dom/client'
 import {setupHost,type Host} from './host.ts'
 
+import {wire} from '../../sdk/browser/protocol.ts'
 const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
 after(()=>server.close())
 const {Authorize}=await server.ssrLoadModule('/src/Auth.tsx')
@@ -53,7 +54,7 @@ async function mount(t:TestContext,path:string,answers:object[],signedIn=false,f
     await act(async()=>root.render(h(Embedded)))
   }
   const event=(data:object={},from=origin,source:unknown=parent)=>act(async()=>{
-    window.dispatchEvent(Object.assign(new Event('message'),{origin:from,source,data:{type:'dn7:init',request,...data}}))
+    window.dispatchEvent(Object.assign(new Event('message'),{origin:from,source,data:{type:'dn7:init',request,...wire,...data}}))
   })
   return {calls,sent,box,event}
 }

@@ -1,3 +1,4 @@
+import {compatible} from '../../sdk/browser/protocol.ts'
 import {useEffect,useRef,useState} from 'react'
 import {api,message,RequestError,type Row,type Session} from './api'
 import {tr} from './locale.ts'
@@ -58,7 +59,7 @@ export default function LocalApproval(){
       port.onmessage=async event=>{
         if(signal.aborted)return
         if(!linked){
-          if(event.data?.type==='connected'){
+          if(event.data?.type==='connected'&&compatible(event.data)){
             linked=true
             setTarget(info)
           }

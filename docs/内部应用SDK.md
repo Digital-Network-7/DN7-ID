@@ -29,7 +29,7 @@ index = "sparse+https://id.dn7.cn/sdk/cargo/"
 ```toml
 # Cargo.toml
 [dependencies]
-dn7-id-sdk = { registry = "dn7", version = "=0.1.12", features = ["axum"] }
+dn7-id-sdk = { registry = "dn7", version = "=0.1.13", features = ["axum"] }
 ```
 
 使用 Rust 1.90 及以上版本，无需 Axum 时省略 features。历史后端版本保留在只读索引。此地址不接受发布或管理请求。无需 crates.io 上的同名包、npm 包或额外凭据。
@@ -40,7 +40,7 @@ dn7-id-sdk = { registry = "dn7", version = "=0.1.12", features = ["axum"] }
 | 登录 | 浏览器用 `start_login`、`finish_bound_login`。官方跳转用 `authorization_ticket`、`finish_bound_redirect`。两种方式都先用 `bind_login` 绑定。后端保存 Pending，交付页面的只有 descriptor 或授权地址。 |
 | 业务授权 | 每个受保护的业务请求创建一次 `client.request(&session, Activity::Passive)`，调用 `identity()`。真实交互才用 UserAction，单次请求内合并重复检查。 |
 | 资料与目录 | 在该请求上调用 `profile`、`nickname`、`avatar`、`contact`、`account_link`。账号中心返回时一次性校验 `PendingReturn::finish`。全量目录用 `groups`，离线应用准入用 `access`。 |
-| 存储与刷新 | 实现 `Store` 的 load 与原子 replace。使用 `managed` 获取最新凭据后继续鉴权。刷新前记录租约，成功后按版本交换。响应丢失时禁止重复消费旧刷新令牌。原访问令牌到期且刷新结果不明时返回 `Uncertain`，需重新登录。 |
+| 存储与刷新 | 实现 `Store` 的 load 与原子 replace。使用 `managed` 获取最新凭据后继续鉴权。同一会话跨实例串行刷新，无并发重放宽限期。刷新前记录租约，成功后按版本交换。响应丢失时禁止重复消费旧刷新令牌。原访问令牌到期且刷新结果不明时返回 `Uncertain`，需重新登录。 |
 | 观察、撤销、退出 | `watch` 仅返回是否变化。`revoke` 撤销访问令牌。整页退出推荐 `end_session_ticket` 并校验回调 state。保留 `logout_confirmation` 与 `end_session`。自定义退出使用 `suspend_logout`、`complete_logout`。 |
 | Webhook 与补拉 | 签名使用 `Webhook::verify` 和请求原始字节。`events` 补拉，`profile.updated` 对应 ProfileUpdated，`process_event` 调用应用的 Inbox 事务处理后回执。也可独立调用 `acknowledge`。注销事件须提供真实清理结果。 |
 | 后端退出通知 | `backchannel` 核验退出 JWT 并调用 Inbox，按 jti 幂等消费，只撤销对应 sid。 |
@@ -67,7 +67,54 @@ Session、Stored、Pending 和 PendingLogout 仅供应用后端加密保存。�
 
 `client.discover().await` 可在启动时预检。首次携带凭据的请求和票据请求会自动检查内部签发方、固定端点、授权码、PKCE S256、签名算法、认证方式和退出能力。请求始终使用本地预设的地址，不跟随发现文档替换端点。发现文档与 JWKS 分别缓存 5 分钟，并发刷新合并，失败后冷却 5 秒。紧急撤下公钥时在各实例可信运维路径调用 `client.clear_jwks_cache().await`，刷新失败时不使用过期公钥。取得有效密钥集后再判断签名是否匹配。参考[发现规范](https://openid.net/specs/openid-connect-discovery-1_0.html)、[RP 发起退出规范](https://openid.net/specs/openid-connect-rpinitiated-1_0.html)及 [OAuth 安全最佳实践](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1)。
 
+## 在创建登录事务前预检
+
+从用户不可控的服务端配置构造 `Client`。调用 `preflight` 时会先核对发现文档，用 HTTP Basic 认证当前凭据。只在初始化、配置变更或手动检查时调用。调试环境使用 `Preflight::debug()`，正式凭据使用 `Preflight::production()`。两种凭据的配置独立，调试回调必须是已登记的 HTTPS 本机或局域网地址。
+
+```rust
+let mut config = dn7_id_sdk::Preflight::production();
+config.post_logout_redirect_uri = Some(&registered_logout_callback);
+config.webhook = Some("https://drive.dn7.cn/hooks/dn7");
+config.backchannel_logout_uri = Some("");
+let report = client.preflight(config).await?;
+if !report.is_match() { return Err(dn7_id_sdk::Error::Configuration); }
+```
+
+省略字段跳过检查，空字符串检查该项是否未配置。报告按项返回布尔值。`InvalidClient` 表示应用或凭据不可用。`Unavailable` 应留待稍后重试。成功只说明登记值匹配，仍需独立确认通知能送达。参见[接口参数](接口索引.md#内部应用预检)。
+
+## 整页回调和同步
+
+`LogoutState`、`PendingReturn`、`PendingFallback` 与登录的 `Pending` 都提供 `state()` 和 `expires_at()`。按「发起浏览器会话 + 用途 + state」隔离并行回调，截止时间使用 Unix 秒，不得晚于应用会话。一次性取出，核对实际回调路由，再用对应的方法完成。不要记录原始查询串。
+
+整页登录、账号管理或官方退出完成后，在业务后端核对回调并提交会话变更，再在返回页运行以下代码。`renderStatus` 和 `showRetry` 由应用实现。
+
+```js
+const client = DN7ID.init({
+  start: '/auth/dn7/start', complete: '/auth/dn7/complete',
+  sessionStatus: '/auth/dn7/status'
+})
+// 本站后端已核实回调并更新会话后执行
+const result = await client.syncSession()
+if (result.status === 'complete') renderStatus(client.getSnapshot())
+else showRetry()
+```
+
+`sessionStatus` 可以是应用同源 HTTPS 路径或请求自己后端的函数。路径使用 POST、空 JSON 对象和本站 Cookie。接口仅从业务服务端读取当前会话，验证来源，响应设置 `Cache-Control: no-store`。返回 `{"status":"signed_in"}`、`signed_out`、`pending` 或 `session_changed`。暂停时可附原 `logout_tag` 供重试。禁止用 URL 参数、浏览器缓存或回调页自报的身份决定结果。不要把令牌放进状态响应。
+
+`client.syncSession()` 和 `form.syncSession()` 仅更新界面及同源标签页。`complete` 表示已读取，具体状态看 `getSnapshot()`。`failed`、`busy` 和 `cancelled` 不覆盖已有状态。登录变化后，重新取得当前视图的退出标记。状态不能代替服务端鉴权，浏览器语言仍跟随系统设置。
+
 ## 自定义全域退出
+
+若网络中断，且后端已暂停该次登录，用户可明确选择官方确认。仅接受带 CSRF 的 POST。后端凭本站 Cookie 确定记录，核对原有 `logout_tag` 后调用以下方法。
+
+```rust
+let hosted = client.fallback_logout(&store, &key, logout_tag, &registered_logout_callback).await?;
+// 按浏览器和 state 保存 hosted.pending，仅向浏览器返回 hosted.url。
+// 在登记的回调路由原子取出 saved 后提交原始查询串（不含问号）。
+client.complete_fallback_logout(&store, &key, saved, raw_query).await?;
+```
+
+只允许正式内部应用沿用签名提示和原会话，最长 5 分钟，本地会话先到期时取较短者。无须调用 `managed` 或重新使用刷新令牌。未暂停、仍在续期、回调过期、版本变化和确认取消都不能清除新登录。若后端没有收到原请求，先按原标记重试暂停。不得以状态未知为由恢复访问。
 
 所有正式内部应用登录方式均可使用，包括静默登录。适用范围与正式浏览器来源一致，调试应用及授权应用不能发起。仅结束当前浏览器的 DN7 ID 会话和关联内部应用会话。其他浏览器、身份组授权、独立业务 API 密钥和记住的登录名保持原状。
 
@@ -170,6 +217,8 @@ await login.init()
 <script defer src="/identity.js"></script>
 ```
 
+已登录页面由本站后端在 `body` 上设置 `data-csrf` 与 `data-logout-tag`，输出时按 HTML 属性上下文转义。本站 `/auth/logout` 只能接受 POST，拒绝 GET。验证来源、CSRF、本站会话和原登录标记后才暂停该次登录，随后由后端创建一次性官方确认链接。ID 返回时使用单独登记的回调路由。
+
 应用服务端按当前页面设置 `<body data-guest="true" data-protected="false">`，按业务状态显示相应按钮。以下为 `/identity.js`，各框架也可在挂载后创建实例、卸载时调用 `client.destroy()`。
 
 ```js
@@ -184,8 +233,27 @@ const client = window.DN7ID.create({
   container: document.querySelector('#dn7-form'),
   start: '/auth/dn7/start',
   complete: '/auth/dn7/complete',
-  fallback({action, screen_hint}) {
-    location.assign(action === 'logout' ? '/auth/logout' : '/auth/login?screen_hint=' + screen_hint)
+  async fallback({action, screen_hint}) {
+    if (action !== 'logout') {
+      location.assign('/auth/login?screen_hint=' + encodeURIComponent(screen_hint || 'login'))
+      return
+    }
+    // 页面上由本应用后端注入的 CSRF 值和原登录标记
+    const {csrf, logoutTag} = document.body.dataset
+    if (!csrf || !logoutTag) throw Error('请刷新应用后重试')
+    const response = await fetch('/auth/logout', {
+      method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: {'Content-Type':'application/json', 'X-CSRF-Token':csrf},
+      body: JSON.stringify({logout_tag:logoutTag})
+    })
+    if (!response.ok) throw Error('未能发起退出')
+    const exit = await response.json()
+    const url = new URL(exit.url)
+    if (url.origin !== 'https://id.dn7.cn' || url.pathname !== '/logout/confirm' ||
+        url.username || url.password || url.hash || !url.searchParams.get('request')) {
+      throw Error('无效的退出确认地址')
+    }
+    location.assign(url.href)
   },
   onOpen() { shell.showModal() },
   onClose() { shell.close() },

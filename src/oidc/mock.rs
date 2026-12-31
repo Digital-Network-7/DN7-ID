@@ -75,7 +75,15 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     let endpoint = get("endpoint", "userinfo");
     let app_only = matches!(
         endpoint,
-        "groups" | "access" | "events" | "browser" | "direct" | "receipt" | "sdk" | "signout"
+        "preflight"
+            | "groups"
+            | "access"
+            | "events"
+            | "browser"
+            | "direct"
+            | "receipt"
+            | "sdk"
+            | "signout"
     );
     if app_only && !internal {
         return Err(bad("此接口仅用于内部应用"));
@@ -158,6 +166,9 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
         ("receipt", "success") => {
             json!({"action":"login","state":"mock_state","iss":issuer,"code":"mock_code"})
         }
+        ("preflight", "success" | "mismatch") => json!({"environment_matches":true,
+            "redirect_uri_matches":scenario=="success","webhook_matches":scenario=="success",
+            "post_logout_redirect_uri_matches":true,"backchannel_logout_uri_matches":true}),
         ("groups", "success") => json!({"items":[admin_group(), operator_group(),demo_group()]}),
         ("groups", "empty") => json!({"items":[]}),
         ("access", "success" | "denied") => json!({"allowed":scenario == "success"}),
@@ -339,6 +350,25 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn preflight_sample_has_no_live_identity_or_configuration() {
+        for (scenario, good) in [("success", true), ("mismatch", false)] {
+            let sample = internal(&format!("endpoint=preflight&scenario={scenario}")).await;
+            assert_eq!(
+                sample,
+                json!({"environment_matches":true,"redirect_uri_matches":good,
+                "webhook_matches":good,"post_logout_redirect_uri_matches":true,"backchannel_logout_uri_matches":true})
+            );
+        }
+        assert!(
+            example(
+                "app_type=authorized&endpoint=preflight",
+                "https://id.example.invalid"
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

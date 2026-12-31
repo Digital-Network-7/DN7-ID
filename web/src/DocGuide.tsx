@@ -22,7 +22,7 @@ export function AddressList(props:Context){
     ['公钥','GET',base+'/jwks'],
     ['令牌检查','POST',base+'/introspect'],
     ['令牌撤销','POST',base+'/revoke'],
-    ...(internal?[['浏览器 SDK','GET','https://id.dn7.cn/dn7-id.js'],['类型声明','GET',issuer+'/dn7-id.d.ts'],['Cargo 索引','GET',issuer+'/sdk/cargo/config.json'],['自定义退出','POST · SDK',issuer+'/api/v1/auth/direct/logout'],['相关来源','GET',issuer+'/.well-known/webauthn'],['自定义登录','POST · SDK',issuer+'/api/v1/auth/direct'],['申请登录或退出','POST · Basic',issuer+'/api/v1/app/browser'],['静默检查','POST · SDK',issuer+'/api/v1/auth/silent'],['兑换回执','POST · Basic',issuer+'/api/v1/app/browser/result'],['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
+    ...(internal?[['浏览器 SDK','GET','https://id.dn7.cn/dn7-id.js'],['类型声明','GET',issuer+'/dn7-id.d.ts'],['Cargo 索引','GET',issuer+'/sdk/cargo/config.json'],['自定义退出','POST · SDK',issuer+'/api/v1/auth/direct/logout'],['相关来源','GET',issuer+'/.well-known/webauthn'],['自定义登录','POST · SDK',issuer+'/api/v1/auth/direct'],['应用配置预检','POST · Basic',issuer+'/api/v1/app/preflight'],['申请登录或退出','POST · Basic',issuer+'/api/v1/app/browser'],['静默检查','POST · SDK',issuer+'/api/v1/auth/silent'],['兑换回执','POST · Basic',issuer+'/api/v1/app/browser/result'],['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
   ]
   return <>
     <p>支持自动发现的客户端可通过签发方获取端点列表。手动配置时，从下表复制当前服务的地址。</p>
@@ -154,7 +154,7 @@ export function SessionGuide(props:Context){
       <p>结合最新结果处理个人 API 密钥，保留用户主动禁用或撤销的决定。应用凭据无效、应用暂停或授权应用调用返回 401。服务异常或认证失败时暂停依赖核验的请求，保留重试，避免永久停用用户密钥。</p>
       <h3>续期和登录同步</h3>
       <p>真实交互可在检查表单中附加 <code>activity=true</code>。未记住时最多 12 小时、空闲 30 分钟，记住后最多 30 天、空闲 7 天，先到者生效。轮询和续期不计入交互。</p>
-      <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。合并并发请求，成功后一次替换两枚令牌。重复换码或重用旧刷新令牌会使该链失效。刷新结果不确定时停止使用旧刷新令牌。原访问令牌仍有效时须实时内省，到期后重新登录。</p>
+      <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。同一会话跨进程、跨实例串行续期，成功后原子替换两枚令牌。没有并发重用宽限期。重复换码或重用旧刷新令牌会使该链失效。刷新结果不确定时停止使用旧刷新令牌。原访问令牌仍有效时须实时内省，到期后重新登录。</p>
       <p>正式应用的访客页可在静默请求中附加 <code>dn7_watch=true</code>。收到观察票据后由后端完整保管，不解析或截断，使用 Basic 认证，每 20 至 30 秒向 <code>/oauth/watch</code> POST 表单字段 <code>watch</code>。若 <code>changed=true</code>，停止轮询并重新发起授权。票据有效 12 小时，不能证明用户身份。</p>
       <h3>正式应用统一退出</h3>
       <p>可在应用界面确认后使用 <a href="#logout">自定义全域退出</a>。下列两种方式由 DN7 ID 显示确认页。</p>

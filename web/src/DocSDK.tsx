@@ -98,6 +98,7 @@ export function SDKGuide(){
     <Initializer/>
     <Definitions rows={[
       ['DN7ID.init','返回统一客户端，支持 silent、login、register、logout、officialLogout、retryLogout 和状态订阅。'],
+      ['syncSession()','整页回调后向本站 sessionStatus 读取已核实的状态。init 与 custom 实例均可调用，状态变化同步到同源标签页。'],
       ['DN7ID.create',<>适合公开页、受保护页和 ID 小窗。用 <code>init({'{silent:true}'})</code> 在访客页检查登录，未登录时不打断访问。</>],
       ['DN7ID.custom','应用设计表单。传入 verify 容器、start、complete 和 onChange。页面挂载后调用 init()，先检查已有会话，未登录时自动运行 DN7 Verify。'],
       ['start · complete','可以传同源 HTTPS 路径或异步函数。请求均使用 POST JSON。前者交付请求描述，登录完成时后者返回 204 或 {"status":"complete"}。自定义退出需返回确认结果及 reason。'],
@@ -115,12 +116,46 @@ export function ModesGuide(){
     <Example title="静默检查和小窗登录" value={`const id = DN7ID.create({
   container: document.querySelector('#dn7-login'),
   start: '/auth/dn7/start', complete: '/auth/dn7/complete',
-  fallback: ({action}) => location.assign(action === 'logout' ? '/auth/logout' : '/auth/login')
+  async fallback({action, screen_hint}) {
+    if (action !== 'logout') {
+      location.assign('/auth/login?screen_hint=' + encodeURIComponent(screen_hint || 'login'))
+      return
+    }
+    // 页面上由本应用后端注入的 CSRF 值和原登录标记
+    const {csrf, logoutTag} = document.body.dataset
+    if (!csrf || !logoutTag) throw Error('请刷新应用后重试')
+    const response = await fetch('/auth/logout', {
+      method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      headers: {'Content-Type':'application/json', 'X-CSRF-Token':csrf},
+      body: JSON.stringify({logout_tag:logoutTag})
+    })
+    if (!response.ok) throw Error('未能发起退出')
+    const exit = await response.json()
+    const url = new URL(exit.url)
+    if (url.origin !== 'https://id.dn7.cn' || url.pathname !== '/logout/confirm' ||
+        url.username || url.password || url.hash || !url.searchParams.get('request')) {
+      throw Error('无效的退出确认地址')
+    }
+    location.assign(url.href)
+  }
 })
 await id.init({silent: true})    // 公开页
 // 受保护页面改用 await id.init({protected: true})
 // 点击按钮时调用 id.login()、id.register() 或 id.logout()`}/>
+    <p>应用后端给已登录页面设置 <code>data-csrf</code> 和 <code>data-logout-tag</code>。本站 <code>/auth/logout</code> 只接受 POST，拒绝 GET。核对来源、CSRF 和原登录标记，暂停原业务会话后才返回一次性确认地址。ID 返回应用的回调单独处理。</p>
     <p><code>setTheme()</code> 只影响 iframe。公开页可选用 saveWatch、checkWatch、isGuest 和 onWatchResult 同步登录状态。不要在同一页同时启动两条自动登录流程。</p>
+    <details className="doc-more"><summary>整页返回后的会话同步</summary>
+      <Example title="登录或退出回调完成后" value={`const client = DN7ID.init({
+  start: '/auth/dn7/start', complete: '/auth/dn7/complete',
+  sessionStatus: '/auth/dn7/status'
+})
+// 本站后端已核实回调并更新会话后执行
+const result = await client.syncSession()
+if (result.status === 'complete') renderStatus(client.getSnapshot())
+else showRetry()`}/>
+      <p>sessionStatus 使用同源 HTTPS POST，正文为 <code>{'{}'}</code>。后端按本站 Cookie 查询会话，返回字段 status，可选值为 signed_in、signed_out、pending、session_changed。等待退出时可附原始 logout_tag。接口必须只读，响应设置 Cache-Control: no-store。订阅回调仅更新界面，不能授予权限。</p>
+      <p>complete 代表读取成功。网络错误、旧结果或实例销毁不会清除暂停标记。页面更新后使用新登录对应的 logoutTag，勿自动重启静默登录。</p>
+    </details>
     <h3>应用自定义登录</h3>
     <p>调用 <code>DN7ID.custom()</code> 后保留一个专用空容器。现有 ID 会话有效时，SDK 直接交付回执。否则请等到 <code>ready</code> 再启用登录按钮。示例仅在访客页面挂载。</p>
     <details className="doc-more"><summary>原生 JavaScript · 密码和通行密钥</summary><Example title="原生登录表单" value={vanilla}/></details>

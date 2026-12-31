@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {docType,publicGuidePath,mockPath,runMock,readIssuer,scenarios} from '../src/docRequests.ts'
 
@@ -39,7 +40,8 @@ test('only internal apps can sample groups, access checks and events without use
  assert.deepEqual(scenarios('internal','groups'),['success','empty','invalid_client'])
  assert.deepEqual(scenarios('internal','events'),['success','invalid_client'])
  assert.deepEqual(scenarios('internal','access'),['success','denied','invalid_client'])
- for(const endpoint of ['groups','access','events'] as const){
+ assert.deepEqual(scenarios('internal','preflight'),['success','mismatch','invalid_client'])
+ for(const endpoint of ['preflight','groups','access','events'] as const){
    assert.deepEqual(scenarios('authorized',endpoint),[])
    assert.throws(()=>mockPath('authorized',endpoint,'success',[]))
    for(const scenario of scenarios('internal',endpoint)){
@@ -134,5 +136,15 @@ test('all reference snippets parse as JS or JSX without issuing network calls',a
      compilerOptions:{jsx:ts.JsxEmit.ReactJSX,allowJs:true,target:ts.ScriptTarget.ES2022}})
    assert.deepEqual(result.diagnostics,[])
   }
+ }
+})
+
+test('hosted sign-out is initiated by a protected POST in both integration guides',()=>{
+ for(const path of ['../src/DocSDK.tsx','../../docs/内部应用SDK.md']){
+   const source=readFileSync(new URL(path,import.meta.url),'utf8')
+   assert.doesNotMatch(source,/location\.assign\([^\n]*['"]\/auth\/logout/)
+   assert.match(source,/fetch\('\/auth\/logout',\s*\{\s*method:\s*'POST'/)
+   assert.match(source,/X-CSRF-Token/)
+   assert.match(source,/\.syncSession\(\)/)
  }
 })

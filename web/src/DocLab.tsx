@@ -85,6 +85,7 @@ export function SignoutGuide(){
     ]}/>
     <p>同源标签页同步状态。可用 <code>subscribe</code> 配合 <code>getSnapshot</code> 更新界面。用户主动重新登录时使用 <code>client.login()</code> 或 <code>form.init('login', true)</code>。跨域应用通过退出通知和下一次鉴权同步。</p>
     <details className="doc-more"><summary>请求凭据、重试与旧回执</summary>
+      <p>已暂停时用户可主动切换到官方确认页。应用先校验来源、CSRF 和原始标记，再调用 fallback_logout。此操作无需恢复会话或重新登录。回调和重试都只允许清理原业务会话。</p>
       <p>仅接受已登记的正式同源回调。应用后端用 Basic 向 <code>/api/v1/app/browser</code> 提交 action=logout、ui=custom、redirect_uri、token。可附带 id_token_hint 确认旧会话已结束。浏览器请求有效 60 秒，SDK 通过 <code>/api/v1/auth/direct/logout</code> 提交确认，后端再兑换一次性回执，回执有效 60 秒。</p>
       <p>发起时先原子暂停原会话，保留短时重试记录。重试只能关联同一条记录。确认旧会话结束后，即使旧回执迟到也不得清除新会话。若后端已完成但最终响应丢失，按该笔完成记录返回 already_ended。不能用一条未匹配的请求推断全域退出成功。</p>
     </details>
@@ -117,6 +118,13 @@ let check = id.request(&session, Activity::Passive);
 let user = check.identity().await?;
 let allowed = user.is_system_admin || user.in_group(configured_group_id);`
 
+const preflight=`// 初始化或编辑配置时执行。调试凭据改用 Preflight::debug()
+let mut settings = dn7_id_sdk::Preflight::production();
+settings.post_logout_redirect_uri = Some(&registered_logout_callback);
+settings.webhook = Some("https://drive.dn7.cn/hooks/dn7");
+let report = id.preflight(settings).await?;
+if !report.is_match() { return Err(dn7_id_sdk::Error::Configuration); }`
+
 const fallback=`// 顶层登录。完成绑定后只将 flow.url 交给浏览器。
 let flow = id.authorization_ticket(&[], Screen::Login).await?;
 id.bind_login(&attempts, &browser_key, flow.pending).await?;
@@ -127,7 +135,13 @@ let login = id.finish_bound_redirect(&attempts, &browser_key, raw_query).await?;
 let exit = id.end_session_ticket(&session, &registered_logout_callback).await?;
 // 服务端将 exit.pending 绑定到原会话版本，浏览器前往 exit.url。
 // 回调时一次性取出原记录。禁止删除不同版本的新会话。
-pending.verify_query(raw_query)?;`
+pending.verify_query(raw_query)?;
+
+// 已经通过 suspend_logout 暂停且用户主动选择官方确认时，改用下列流程。
+let hosted = id.fallback_logout(&store, &key, logout_tag, &registered_logout_callback).await?;
+// 绑定原浏览器，以 hosted.pending.state() 为索引，一次性保存至 expires_at()。
+// 只把 hosted.url 发给浏览器。以下在回调中使用原子取出的 saved。
+id.complete_fallback_logout(&store, &key, saved, raw_query).await?;`
 export function RustInstall(){
   return <>
     <p>后端推荐使用 Rust SDK，也可按下方协议自行实现。SDK 与 DN7 ID 同版本，仅后端包保留历史版本。已有应用可继续使用满足需求的旧版。</p>
@@ -135,10 +149,22 @@ export function RustInstall(){
       <Example title=".cargo/config.toml" value={cargoConfig}/>
       <Example title="Cargo.toml · Axum 特性可选" value={cargoDependency}/>
     </div>
+    <details className="doc-more"><summary>应用配置预检 · 无需用户登录</summary>
+      <p>应用后端使用本应用的 HTTP Basic 凭据向 <code>POST /api/v1/app/preflight</code> 提交表单。正式与调试凭据分别检查，调试凭据只能比对自己的配置。应用被停用、调试凭据过期或外部应用调用时返回 401 invalid_client。</p>
+      <Example title="Rust · 配置预检" value={preflight}/>
+      <Definitions rows={[
+        ['environment','必填。production 为正式凭据，debug 为调试凭据。'],
+        ['redirect_uri','必填。精确匹配已登记的登录回调，SDK 使用 Client 构造参数。'],
+        ['post_logout_redirect_uri · webhook · backchannel_logout_uri','按需提供。省略时跳过，传空字符串时检查该项未配置，传地址时逐字比对。']
+      ]}/>
+      <Example title="匹配结果示例" value={'{"environment_matches":true,"redirect_uri_matches":true,"post_logout_redirect_uri_matches":true,"webhook_matches":false}'}/>
+      <p>200 代表凭据有效，所有请求项均为 true 才算通过。每个客户端每分钟最多 60 次。不创建登录事务、不返回原始地址、不测试实际网络投递。可在接口测试选择“应用配置预检”查看模拟结果。</p>
+    </details>
     <Example title="Rust · 登录和实时准入片段" value={rust}/>
     <details className="doc-more"><summary>整页登录和退出回退</summary>
       <p>应用后端向固定端点 POST，校验 303 返回的票据地址。浏览器只打开 ID 的一次性链接。登录票据 10 分钟内有效，退出确认票据 5 分钟内有效。只允许正式内部应用发起全域退出，回调须预先登记。</p>
       <Example title="Rust · 通过原会话退出并校验回调" value={fallback}/>
+      <p>在业务后端检查来源、CSRF 及用户确认的 logout_tag。回调参数从同一浏览器的待处理记录一次性取出。LogoutState、PendingReturn、PendingFallback 提供 state() 和 expires_at()（Unix 秒）。中途取消或回调出错保持暂停，迟到的回调不能覆盖新登录。</p>
     </details>
     <details className="doc-more"><summary>登录绑定、会话清理与错误处理</summary>
       <Definitions rows={[
@@ -152,7 +178,7 @@ export function RustInstall(){
     </details>
     <details className="doc-more"><summary>会话存储、事件处理与后端能力</summary>
       <Definitions rows={[
-        ['Store','按 revision 原子替换。managed 合并同会话的并发刷新。调用 suspend_logout(&store, key, logout_tag, retry) 暂停原会话，complete_logout 核销回执。主动重试传 retry=true。'],
+        ['Store','按 revision 原子替换。同一会话在所有节点串行刷新。managed 使用共享存储版本控制，刷新令牌重用会撤销整条令牌链。调用 suspend_logout(&store, key, logout_tag, retry) 暂停原会话，complete_logout 核销回执。主动重试传 retry=true。'],
         ['鉴权与资料','introspect 核验应用和用户。request 提供 profile、contact、nickname、avatar、account_link。修改资料前需用户明确确认。'],
         ['身份组与同步','groups 获取目录，access 核验离线准入，watch 查询观察票据。权限按 UUID 匹配。服务异常时暂拒依赖该判断的操作，保留已有数据。'],
         ['通知','Webhook::verify 验原始正文。events 补拉，profile.updated 对应 ProfileUpdated。process_event 通过 Inbox 持久去重后确认。backchannel 校验退出令牌，按 jti 去重并只更新匹配 sid。'],

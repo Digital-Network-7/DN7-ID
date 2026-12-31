@@ -303,6 +303,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.13 ]]; then
+              echo '**内部应用**　支持应用配置预检、并行回调管理、暂停退出后切换官方确认，以及整页返回后同步同源标签页。'
+              echo
+              echo '**账号安全和稳定性**　改进高峰准入、共享网络验证、二次验证和发信保护。紧急退出保留凭据，清除凭据须重新验证。JWT 签名和验证采用 AWS-LC。'
+              echo
+              echo "**从 v0.1.12 升级**　沿用数据库结构和密钥。先核对密钥文件权限，执行迁移授权步骤并检查代理。详见[部署说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/部署与运维.md)及[在线接入指南](https://id.dn7.cn/docs?type=internal)。"
+              echo
+            fi
             if [[ "$tag" == v0.1.12 ]]; then
               echo '**内部应用 SDK**　新增浏览器会话绑定、整页票据登录和指定会话退出。校验内部签发方的发现文档，区分无权限、登录失效及临时不可用。更新公钥缓存和刷新结果不明时的处理。'
               echo

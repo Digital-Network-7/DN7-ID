@@ -6,7 +6,7 @@ import {join,basename} from 'node:path'
 import {pathToFileURL} from 'node:url'
 
 const runtime='https://id.dn7.cn/dn7-id.js'
-const unsupported=/(?:\/api\/v1\/(?:auth\/(?:direct|silent)|app\/(?:browser|logout)|embed\/)|\/oauth\/(?:token|introspect|revoke|userinfo|events|watch)\b|\/embed\/(?:login|logout)\b|client_secret\s*[:=])/i
+const unsupported=/(?:\/api\/v1\/(?:auth\/(?:direct|silent)|app\/(?:browser|logout|preflight)|embed\/)|\/oauth\/(?:token|introspect|revoke|userinfo|events|watch)\b|\/embed\/(?:login|logout)\b|client_secret\s*[:=])/i
 
 export function check(sources){
   const issues=[]

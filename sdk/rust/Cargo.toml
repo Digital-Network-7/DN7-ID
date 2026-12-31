@@ -1,6 +1,6 @@
 [package]
 name = "dn7-id-sdk"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2024"
 rust-version = "1.90"
 description = "Server-side integration for DN7 ID internal applications"

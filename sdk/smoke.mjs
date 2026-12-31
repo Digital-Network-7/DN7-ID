@@ -39,9 +39,11 @@ file('src/main.rs',`use dn7_id_sdk::{Client, Error, VERSION, Screen};
 async fn guide(store:impl dn7_id_sdk::Store,attempts:impl dn7_id_sdk::LoginStore,
     client_id:String,secret:String,callback:String,key:String,request:String,receipt:String,
     browser_key:[u8;32],configured_group_id:dn7_id_sdk::Uuid,app_deadline:u64,
-    registered_logout_callback:String,raw_query:&str,pending:dn7_id_sdk::LogoutState
+    registered_logout_callback:String,raw_query:&str,pending:dn7_id_sdk::LogoutState,
+    logout_tag:dn7_id_sdk::Uuid,saved:dn7_id_sdk::PendingFallback
 ) -> dn7_id_sdk::Result<()> {
     ${example('rust')}
+    ${example('preflight')}
     ${example('fallback')}
     Ok(())
 }

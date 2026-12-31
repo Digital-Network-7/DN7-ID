@@ -11,8 +11,12 @@ index = "sparse+https://id.dn7.cn/sdk/cargo/"
 ```toml
 # Cargo.toml
 [dependencies]
-dn7-id-sdk = { version = "=0.1.12", registry = "dn7", features = ["axum"] }
+dn7-id-sdk = { version = "=0.1.13", registry = "dn7", features = ["axum"] }
 ```
+
+## App setup
+
+Call `client.preflight(Preflight::production()).await?` with the registered login callback on the client. Use `Preflight::debug()` for local credentials. Set `post_logout_redirect_uri`, `webhook` or `backchannel_logout_uri` to `Some(url)` for an exact comparison, `Some("")` to require an empty setting, or `None` to skip. Check `is_match()`. This read-only check does not sign a user in or contact notification endpoints.
 
 ## Login and fallback
 
@@ -29,5 +33,9 @@ Reuse a single `Client` for each internal application. Optional startup call `cl
 `AccessDenied` maps to 403, including an explicit DN7 denial inside `invalid_grant`. `Inactive` maps to 401. Discovery and key service failures produce `Unavailable` (503). Stop the protected request on errors. Do not discard an otherwise valid session on temporary failure or repeat a credential with an ambiguous outcome. A lost refresh response fences the old refresh token. A remaining access token still requires introspection. When it expires, `Uncertain` requires a fresh login.
 
 For ID-hosted sign-out, first verify the view and local session, suspend that login and call `end_session_ticket(&session, &registered_callback)`. Bind `pending` to that login revision with a five-minute TTL, then redirect to `url`. Atomically consume the matching state and use `verify_query` before completing only the intended local sign-out. The ID hint stays in the server POST. For custom sign-out, give the signed-in view the independent marker from `Stored::logout_tag()` as `logoutTag`. Authenticate the app cookie, validate origin and CSRF, then submit `client.suspend_logout(&store, key, logout_tag, retry)`. Never find or authenticate a record using the marker. Respond with `{"status":"session_changed"}` on `Error::SessionChanged`. Bind the pending transaction to the original cookie, use `complete_logout` only on that record and cache a short-lived result to acknowledge lost responses.
+
+Use a CSRF-protected POST for sign-out initiation. A paused login can switch to official confirmation with `fallback_logout(&store, &key, original_tag, &registered_callback)`. Return only the hosted URL. Save the pending record once in the originating browser session. Resolve the raw callback with `complete_fallback_logout(&store, &key, pending, raw_query)`. Keep it paused on errors. `LogoutState`, `PendingReturn` and `PendingFallback` expose `state()` and `expires_at()` (Unix seconds). Serialize refreshes across replicas per session. Reusing a rotated refresh token revokes the family.
+
+The browser client can read the app backend's confirmed state with `syncSession()` after a hosted return. This updates UI hints only. The SDK uses AWS-LC for JWT operations.
 
 Never log or return serialized SDK credentials, pending records or bindings to clients. See the [integration guide](https://id.dn7.cn/docs?type=internal) and [HTTP contract test](https://github.com/Digital-Network-7/DN7-ID/blob/main/sdk/contract/tests/service.rs).

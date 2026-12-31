@@ -1089,6 +1089,32 @@ async fn binary_http_and_operator_recovery() {
     f.close().await;
 }
 
+#[cfg(unix)]
+#[test]
+fn identity_permissions_protect_reads_and_rotation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = case_dir().join("new").join("private");
+    let path = dir.join("identity.json");
+    Config::initialize(&path).unwrap();
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let read = || Config::local_files(&path, "db".into(), "redis".into(), ORIGIN.into());
+    for mode in [0o600, 0o400, 0o640, 0o644, 0o604, 0o620, 0o444] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            read().is_ok(),
+            matches!(mode, 0o600 | 0o400),
+            "mode {mode:o}"
+        );
+        if mode & 0o077 != 0 {
+            assert!(Config::rotate_signing(&path, false).is_err());
+        }
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
 #[test]
 fn deployment_material_is_separate_and_non_overwriting() {
     let dir = case_dir().join("private");
@@ -1209,10 +1235,37 @@ async fn initial_sql_runtime_role_and_oidc() {
     .unwrap();
     cfg.namespace = db.clone();
     let state = State::connect(cfg).await.unwrap();
+    let public_exec = |name: &str| {
+        sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        WHERE p.pronamespace='public'::regnamespace AND p.proname=$1 AND a.grantee=0 AND a.privilege_type='EXECUTE')"
+    ).bind(name.to_owned()).fetch_one(&state.pool)
+    };
+    let init_protected = !public_exec("dn7_operator").await.unwrap();
+    // Simulate an earlier installation with the old function defaults.
+    sqlx::raw_sql(
+        "ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.dn7_expire_audit() TO PUBLIC;
+        CREATE FUNCTION public.unrelated() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
     sqlx::raw_sql(&include_str!("../deploy/runtime.sql").replace("dn7_runtime", &runtime))
         .execute(&state.pool)
         .await
         .unwrap();
+    sqlx::query("CREATE FUNCTION public.future_check() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let upgraded = !public_exec("dn7_expire_audit").await.unwrap()
+        && !public_exec("future_check").await.unwrap();
+    assert!(public_exec("unrelated").await.unwrap());
+    assert!(
+        init_protected && upgraded,
+        "identity function grants, initial {init_protected}, upgraded {upgraded}"
+    );
     let reduced = PgPool::connect(&login(&runtime, "pg-runtime"))
         .await
         .unwrap();

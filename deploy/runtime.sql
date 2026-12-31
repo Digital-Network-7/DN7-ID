@@ -1,5 +1,23 @@
 -- Run as the migration owner on the dedicated DN7 ID database.
 -- This file is embedded in the migrate command. Do not grant role membership.
+-- Unscoped defaults affect functions created by the current owner in this DB.
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+-- Repair existing DN7 ID installations without changing other owners' objects.
+DO $acl$
+DECLARE
+    identity_function regprocedure;
+BEGIN
+    FOR identity_function IN
+        SELECT p.oid::regprocedure
+        FROM pg_catalog.pg_proc p
+        WHERE p.pronamespace='public'::regnamespace
+          AND p.proowner=current_user::regrole AND p.prokind='f'
+          AND (left(p.proname,4)='dn7_' OR p.proname='close_stale_appeals')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC',identity_function);
+    END LOOP;
+END
+$acl$;
 GRANT SELECT ON public._sqlx_migrations, public.live_clients, public.audit TO dn7_runtime;
 GRANT INSERT(user_id,action,target,ip,detail) ON public.audit TO dn7_runtime;
 GRANT SELECT,INSERT,UPDATE,DELETE ON

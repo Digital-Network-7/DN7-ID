@@ -31,6 +31,20 @@ fn public_jwk<T: openssl::pkey::HasPublic>(key: &Rsa<T>) -> Result<Value> {
 }
 
 impl Secrets {
+    // Check the same file descriptor used to read the key, including on rotation.
+    fn read(file: &fs::File) -> Result<Self> {
+        let meta = file.metadata()?;
+        ensure!(meta.is_file(), "expected a regular identity file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(
+                matches!(meta.permissions().mode() & 0o7777, 0o400 | 0o600),
+                "identity file requires mode 0400 or 0600 and a private mount"
+            );
+        }
+        Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
+    }
     fn create() -> Result<Self> {
         let rsa = Rsa::generate(3072)?;
         Ok(Self {
@@ -95,7 +109,7 @@ impl Config {
             fs::symlink_metadata(path)?.is_file(),
             "expected a regular secrets file"
         );
-        let mut material: Secrets = serde_json::from_slice(&fs::read(path)?)?;
+        let mut material = Secrets::read(&file)?;
         let now = chrono::Utc::now().timestamp();
         material.previous_keys.retain(|k| k.until > now);
         if activate {
@@ -145,6 +159,16 @@ impl Config {
 
     pub fn initialize(path: &Path) -> Result<()> {
         use std::io::Write;
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(dir)?;
+        }
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -168,7 +192,7 @@ impl Config {
             database,
             redis,
             issuer,
-            serde_json::from_slice(&fs::read(path)?)?,
+            Secrets::read(&fs::File::open(path)?)?,
         )?;
         ensure!(c.local, "local files require localhost");
         Ok(c)
@@ -233,8 +257,8 @@ impl Config {
     }
     pub fn read() -> Result<Self> {
         let file = val("DN7_SECRETS", "secrets/identity.json");
-        let keys = serde_json::from_slice(
-            &fs::read(&file).context("identity secrets missing, run dn7-id init first")?,
+        let keys = Secrets::read(
+            &fs::File::open(&file).context("identity secrets missing, run dn7-id init first")?,
         )?;
         let mut c = Self::new(
             secret_env("DATABASE_URL")?,

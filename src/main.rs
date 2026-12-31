@@ -41,9 +41,6 @@ async fn main() -> anyhow::Result<()> {
         let file = PathBuf::from(
             env::var("DN7_SECRETS").unwrap_or_else(|_| "secrets/identity.json".into()),
         );
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         Config::initialize(&file)?;
         println!(
             "已生成专用密钥文件 {}。仅在首次设置时使用 bootstrap 字段。",
@@ -80,6 +77,11 @@ async fn main() -> anyhow::Result<()> {
             cfg.trusted_proxy.is_some() != direct,
             "configure exactly one ingress mode: DN7_TRUSTED_PROXY or DN7_DIRECT=true"
         );
+        if direct {
+            tracing::warn!(
+                "DN7_DIRECT=true: using connection peer addresses. Do not run this mode behind Caddy or a shared gateway. Use a trusted reverse proxy in production."
+            );
+        }
     }
     #[cfg(not(feature = "embedded-ui"))]
     if command == "serve" {

@@ -22,6 +22,44 @@ impl IntoResponse for Error {
             self.1
         };
         let mut body = json!({"error":code,"message":self.2});
+        // Keep OAuth error names and HTTP statuses stable. The UI can distinguish
+        // retryable input from expired proofs without parsing translated prose.
+        let reason = match self.2 {
+            "此动态验证码已用过，请等待验证器显示新验证码。" => {
+                Some("otp_used")
+            }
+            "请检查当前密码后重试。" => Some("current_password_incorrect"),
+            "登录信息或验证信息不正确" => Some("invalid_credentials"),
+            "动态验证码不正确，请输入验证器中当前显示的验证码。" => {
+                Some("otp_incorrect")
+            }
+            "恢复码不正确或已使用，请输入其他恢复码。" => {
+                Some("recovery_incorrect")
+            }
+            "本次登录验证已失效，请重新登录。" => Some("login_expired"),
+            "登录验证码不正确，请重新输入。" => Some("login_code_incorrect"),
+            "验证尝试次数已用完，请稍后重新登录。" => Some("login_limit"),
+            "验证尝试次数已用完，请重新设置验证器。" => Some("otp_setup_limit"),
+            "这把通行密钥已添加，请使用其他通行密钥。" => {
+                Some("passkey_duplicate")
+            }
+            "通行密钥验证未完成。请重试或使用密码登录。" => {
+                Some("passkey_failed")
+            }
+            "通行密钥添加未完成，请重试。" => Some("passkey_add_failed"),
+            "邮箱验证码不正确，请重新输入。" => Some("email_code_incorrect"),
+            "原邮箱或新邮箱的验证码不正确，请核对后重试。" => {
+                Some("email_change_incorrect")
+            }
+            "本次邮箱验证已失效，请重新获取验证码。" => Some("email_expired"),
+            "验证码尝试次数已用完，请重新获取验证码。" => Some("email_limit"),
+            "密码重置链接已失效，请重新申请。" => Some("reset_expired"),
+            "本次验证已过期，请重新开始" => Some("verification_expired"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            body["reason"] = json!(reason);
+        }
         let description = match code {
             "invalid_client" => "Client authentication failed",
             "invalid_token" => "The access token is invalid or expired",

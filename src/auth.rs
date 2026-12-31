@@ -101,7 +101,8 @@ async fn register(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
             .await?
             .ok_or_else(denied)?;
         let key = hex::decode(field(&data, "secret")).map_err(|_| invalid_ticket())?;
-        let step = timestep(&totp(key.clone(), "10001".into())?, field(&v, "otp"))?;
+        let step = timestep(&totp(key.clone(), "10001".into())?, field(&v, "otp"))
+            .map_err(|_| wrong_otp())?;
         Some((s.seal("totp:10001", &key)?, step))
     } else {
         None
@@ -172,27 +173,62 @@ async fn register(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
     )
     .await
 }
+pub(super) fn wrong_otp() -> Error {
+    Error(
+        StatusCode::UNAUTHORIZED,
+        "invalid_credentials",
+        "动态验证码不正确，请输入验证器中当前显示的验证码。",
+    )
+}
+fn expired() -> Error {
+    bad("本次登录验证已失效，请重新登录。")
+}
+fn exhausted() -> Error {
+    Error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "验证尝试次数已用完，请稍后重新登录。",
+    )
+}
+
 pub async fn check_otp(s: &State, id: i64, version: i64, secret: &str, code: &str) -> Result<()> {
+    let mut conn = s.pool.acquire().await?;
+    otp_on(s, &mut conn, id, version, secret, code).await
+}
+
+async fn otp_on(
+    s: &State,
+    conn: &mut sqlx::PgConnection,
+    id: i64,
+    version: i64,
+    secret: &str,
+    code: &str,
+) -> Result<()> {
     let key = s.open(&format!("totp:{id}"), secret)?;
-    let step = timestep(&totp(key, id.to_string())?, code)?;
+    let step = timestep(&totp(key, id.to_string())?, code).map_err(|_| wrong_otp())?;
     let result=sqlx::query("UPDATE users SET totp_counter=$1 WHERE id=$2 AND auth_version=$3 AND totp_counter<$1 AND totp=$4")
-        .bind(step).bind(id).bind(version).bind(secret).execute(&s.pool).await?;
+        .bind(step).bind(id).bind(version).bind(secret).execute(&mut *conn).await?;
     if result.rows_affected() != 1 {
-        return Err(incorrect());
+        // A valid code cannot be reused to confirm a second action. A concurrent
+        // change of credentials must restart the verification instead.
+        let used: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM users WHERE id=$1 AND auth_version=$2 AND totp=$3 AND totp_counter>=$4)")
+            .bind(id).bind(version).bind(secret).bind(step).fetch_one(&mut *conn).await?;
+        if !used {
+            return Err(invalid_ticket());
+        }
+        return Err(Error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            "此动态验证码已用过，请等待验证器显示新验证码。",
+        ));
     }
     Ok(())
 }
 
-async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
-    guest(&s, &h).await?;
-    let login = required(&v, "login", 254)?.to_lowercase();
-    let ip_count = s.rate("login-ip", ip(&h), 60, 300).await?;
-    let failures: i64 = s
-        .redis
-        .clone()
-        .get::<_, Option<i64>>(s.key("fail", &login))
-        .await?
-        .unwrap_or(0);
+// Both buttons use the same device-bound verification, IP budget and escalation.
+pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value, failures: i64) -> Result<()> {
+    guest(s, h).await?;
+    let ip_count = s.rate("login-ip", ip(h), 60, 300).await?;
     if failures >= 10 {
         return Err(slow());
     }
@@ -201,13 +237,30 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
     )
     .fetch_one(&s.pool)
     .await?;
-    let verification = risk::check(&s, &h, &v, "login").await?;
+    let verification = risk::check(s, h, v, "login").await?;
     if (failures >= challenge_after || ip_count > 14) && !flag(&verification, "interactive") {
-        return Err(risk::require_challenge(&s, &h).await?);
+        return Err(risk::require_challenge(s, h).await?);
     }
-    let row=sqlx::query("SELECT id,email,password_hash,auth_version,totp IS NOT NULL AS otp,EXISTS(SELECT 1 FROM security_keys WHERE user_id=u.id) AS keys,
-        banned_until>now() AS banned FROM users u WHERE removed_at IS NULL AND (lower(username)=$1 OR lower(email)=$1 OR id=$2)")
-        .bind(&login).bind(login.parse::<i64>().unwrap_or(-1)).fetch_optional(&s.pool).await?;
+    Ok(())
+}
+
+async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+    let login = required(&v, "login", 254)?.to_lowercase();
+    let failures: i64 = s
+        .redis
+        .clone()
+        .get::<_, Option<i64>>(s.key("fail", &login))
+        .await?
+        .unwrap_or(0);
+    login_gate(&s, &h, &v, failures).await?;
+    let row = sqlx::query(
+        "SELECT id,password_hash,auth_version FROM users WHERE removed_at IS NULL
+        AND (lower(username)=$1 OR lower(email)=$1 OR id=$2)",
+    )
+    .bind(&login)
+    .bind(login.parse::<i64>().unwrap_or(-1))
+    .fetch_optional(&s.pool)
+    .await?;
     let encoded = row.as_ref().map(|r| r.get::<String, _>("password_hash"));
     if let Err(e) = s
         .verify_password(field(&v, "password"), encoded.as_deref())
@@ -216,8 +269,14 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
         if e.0 == StatusCode::UNAUTHORIZED {
             let count = s.rate("fail", &login, 12, 600).await?;
             let uid = row.as_ref().map(|r| r.get("id"));
-            s.audit(uid, "login.failed", None, ip(&h), json!({}))
-                .await?;
+            s.audit(
+                uid,
+                "login.failed",
+                None,
+                ip(&h),
+                json!({"language":locale::language(&h)}),
+            )
+            .await?;
             if count >= 3 {
                 tokio::time::sleep(Duration::from_millis(100 * count as u64)).await;
             }
@@ -225,34 +284,74 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
         return Err(e);
     }
     let row = row.ok_or_else(incorrect)?;
-    if row.get::<Option<bool>, _>("banned") == Some(true) {
-        return Err(denied());
+    let proof = Login {
+        id: row.get("id"),
+        ver: row.get("auth_version"),
+        remember: flag(&v, "remember"),
+        bind: risk::binding(&s, &h)?,
+        login: Some(login),
+        passkey: None,
+        skipped: false,
+    };
+    after_primary(&s, &h, proof).await
+}
+
+// Built only after server-side verification and kept in sealed, single-use
+// tickets. Never deserialize this type from a browser request.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Login {
+    pub id: i64,
+    pub ver: i64,
+    pub remember: bool,
+    pub bind: String,
+    pub login: Option<String>,
+    pub passkey: Option<Uuid>,
+    pub skipped: bool,
+}
+
+impl Login {
+    pub fn require_browser(&self, s: &State, h: &HeaderMap) -> Result<()> {
+        if risk::binding(s, h).as_deref().ok() != Some(self.bind.as_str()) {
+            return Err(denied());
+        }
+        Ok(())
     }
-    let id: i64 = row.get("id");
-    let ver: i64 = row.get("auth_version");
-    let remember = flag(&v, "remember");
-    let otp: bool = row.get("otp");
-    let keys: bool = row.get("keys");
-    let suspicious=sqlx::query_scalar::<_,bool>("SELECT
+    async fn complete(self, s: &State, h: &HeaderMap) -> Result<Response> {
+        if let Some(login) = &self.login {
+            s.redis.clone().del::<_, ()>(s.key("fail", login)).await?;
+        }
+        issue(s, h, self).await
+    }
+}
+
+pub(super) async fn after_primary(s: &State, h: &HeaderMap, mut proof: Login) -> Result<Response> {
+    // Re-read policy, authenticator and account state after verifying the
+    // primary credential. A version change also invalidates pending tickets.
+    let id = proof.id;
+    let row=sqlx::query("SELECT u.totp IS NOT NULL AS otp,u.email,
         (SELECT count(*) FROM audit WHERE user_id=$1 AND action='login.failed' AND at>greatest(
-          now()-interval '10 minutes',coalesce((SELECT max(at) FROM audit WHERE user_id=$1 AND action='login'),'-infinity'))) >= $2
-        OR ($3<>'' AND EXISTS (SELECT FROM sessions WHERE user_id=$1 AND last_seen>now()-interval '15 minutes' AND region<>'' AND region<>$3))")
-        .bind(id).bind(challenge_after).bind(head(&h,"x-dn7-region")).fetch_one(&s.pool).await?;
+          now()-interval '10 minutes',coalesce((SELECT max(at) FROM audit WHERE user_id=$1 AND action='login'),'-infinity')))
+            >= coalesce((p.settings->>'challenge_after')::bigint,3)
+        OR ($3<>'' AND EXISTS (SELECT FROM sessions WHERE user_id=$1 AND last_seen>now()-interval '15 minutes' AND region<>'' AND region<>$3))
+            AS suspicious FROM users u CROSS JOIN platform p WHERE u.id=$1 AND u.auth_version=$2
+            AND u.removed_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())")
+        .bind(id).bind(proof.ver).bind(head(h,"x-dn7-region")).fetch_optional(&s.pool).await?.ok_or_else(denied)?;
+    let suspicious: bool = row.get("suspicious");
+    let otp: bool = row.get("otp");
+    proof.skipped &= proof.passkey.is_some() && otp && !suspicious;
     if suspicious {
-        s.audit(Some(id), "security.login_check", None, ip(&h), json!({}))
-            .await?;
+        s.audit(
+            Some(id),
+            "security.login_check",
+            None,
+            ip(h),
+            json!({"language":locale::language(h)}),
+        )
+        .await?;
     }
-    if otp || keys {
-        let ticket = s
-            .ticket(
-                "second",
-                &json!({"id":id,"ver":ver,"remember":remember,"ip":ip(&h),"login":login}),
-                300,
-            )
-            .await?;
-        return Ok(
-            Json(json!({"status":"second","ticket":ticket,"otp":otp,"keys":keys})).into_response(),
-        );
+    if otp && !proof.skipped {
+        let ticket = s.ticket("second", &json!({"proof":proof}), 300).await?;
+        return Ok(Json(json!({"status":"second","ticket":ticket,"otp":true})).into_response());
     }
     if suspicious {
         let email: Option<String> = row.get("email");
@@ -261,15 +360,14 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
         {
             s.rate("login-verify", &id.to_string(), 4, 600).await?;
             let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
-            let ticket=s.ticket("login-code",&json!({"id":id,"ver":ver,"remember":remember,"ip":ip(&h),"login":login,"code":hash(&code)}),300).await?;
-            mail::queue(
-                &s,
-                id,
-                &to,
-                "DN7 ID 登录验证",
-                &format!("本次登录的验证码为 {code}，5 分钟内有效。请勿转发。"),
-            )
-            .await?;
+            let ticket = s
+                .ticket(
+                    "login-code",
+                    &json!({"proof":proof,"code":hash(&code)}),
+                    300,
+                )
+                .await?;
+            mail::login_code(s, h, id, &to, &code).await?;
             return Ok(Json(json!({"status":"mail_check","ticket":ticket})).into_response());
         }
         return Err(Error(
@@ -278,72 +376,109 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
             "检测到异常登录，暂无可用的验证方式。请稍后重试或提交账号申诉。",
         ));
     }
-    s.redis.clone().del::<_, ()>(s.key("fail", &login)).await?;
-    issue(&s, &h, id, ver, remember).await
+    proof.complete(s, h).await
 }
-pub async fn second_complete(s: &State, h: &HeaderMap, t: &Value) -> Result<Response> {
-    s.redis
-        .clone()
-        .del::<_, ()>(s.key("fail", field(t, "login")))
-        .await?;
-    issue(
-        s,
-        h,
-        number(t, "id")?,
-        number(t, "ver")?,
-        flag(t, "remember"),
-    )
-    .await
+async fn pending(s: &State, h: &HeaderMap, kind: &str, ticket: &str) -> Result<(Login, Value)> {
+    guest(s, h).await?;
+    let data = s.lookup(kind, ticket, false).await?.ok_or_else(expired)?;
+    let proof: Login = serde_json::from_value(data["proof"].clone()).map_err(|_| expired())?;
+    proof.require_browser(s, h)?;
+    Ok((proof, data))
 }
+
 async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
-    guest(&s, &h).await?;
-    let t = s.take("second", field(&v, "ticket")).await?;
-    if field(&t, "ip") != ip(&h) {
-        return Err(denied());
-    }
-    let id = number(&t, "id")?;
-    s.rate("second", &id.to_string(), 8, 300).await?;
-    if !field(&v, "recovery_code").is_empty() {
-        if !codes::consume(
-            &s,
-            id,
-            number(&t, "ver")?,
-            field(&v, "recovery_code"),
-            ip(&h),
-        )
-        .await?
-        {
-            return Err(incorrect());
-        }
-        return second_complete(&s, &h, &t).await;
-    }
-    let secret: Option<String> = sqlx::query_scalar("SELECT totp FROM users WHERE id=$1")
-        .bind(id)
-        .fetch_one(&s.pool)
-        .await?;
-    check_otp(
-        &s,
-        id,
-        number(&t, "ver")?,
-        &secret.ok_or_else(incorrect)?,
-        field(&v, "otp"),
+    let ticket = field(&v, "ticket");
+    let (proof, _) = pending(&s, &h, "second", ticket).await?;
+    let id = proof.id;
+    let attempts = s
+        .rate("second", &id.to_string(), 8, 300)
+        .await
+        .map_err(|e| {
+            if e.0 == StatusCode::TOO_MANY_REQUESTS {
+                exhausted()
+            } else {
+                e
+            }
+        })?;
+    let mut tx = s.pool.begin().await?;
+    let secret: String = sqlx::query_scalar(
+        "SELECT totp FROM users WHERE id=$1 AND auth_version=$2 AND totp IS NOT NULL
+        AND removed_at IS NULL AND (banned_until IS NULL OR banned_until<=now()) FOR UPDATE",
     )
-    .await?;
-    second_complete(&s, &h, &t).await
+    .bind(id)
+    .bind(proof.ver)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(expired)?;
+    let code = field(&v, "recovery_code");
+    let result = if !code.is_empty() {
+        if codes::consume_on(&s, &mut tx, id, proof.ver, code, ip(&h)).await? {
+            Ok(())
+        } else {
+            Err(Error(
+                StatusCode::UNAUTHORIZED,
+                "invalid_credentials",
+                "恢复码不正确或已使用，请输入其他恢复码。",
+            ))
+        }
+    } else {
+        otp_on(&s, &mut tx, id, proof.ver, &secret, field(&v, "otp")).await
+    };
+    if let Err(e) = result {
+        if e.0 == StatusCode::UNAUTHORIZED && attempts >= 8 {
+            // The account's rate window may end before this ticket expires.
+            // Do not let the exhausted ticket start another window.
+            s.lookup("second", ticket, true).await?;
+            return Err(exhausted());
+        }
+        return Err(e);
+    }
+    // GETDEL arbitrates concurrent submissions. A loser rolls back its
+    // counter or recovery-code update, even with two different valid codes.
+    s.lookup("second", ticket, true)
+        .await?
+        .ok_or_else(expired)?;
+    tx.commit().await?;
+    proof.complete(&s, &h).await
 }
 async fn mail_check(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
-    guest(&s, &h).await?;
-    let ticket = required(&v, "ticket", 64)?;
-    s.rate("check-login-code", ticket, 5, 300).await?;
-    let data = s
-        .lookup("login-code", ticket, false)
-        .await?
-        .ok_or_else(invalid_ticket)?;
-    if field(&data, "ip") != ip(&h) || !equal(field(&data, "code"), &hash(field(&v, "code"))) {
-        return Err(incorrect());
+    let ticket = field(&v, "ticket");
+    let (proof, data) = pending(&s, &h, "login-code", ticket).await?;
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM users WHERE id=$1 AND auth_version=$2 AND totp IS NULL
+            AND removed_at IS NULL AND (banned_until IS NULL OR banned_until<=now()))",
+    )
+    .bind(proof.id)
+    .bind(proof.ver)
+    .fetch_one(&s.pool)
+    .await?;
+    if !valid {
+        return Err(expired());
     }
-    s.take("login-code", ticket).await?;
-    second_complete(&s, &h, &data).await
+    let attempts = s
+        .rate("check-login-code", ticket, 5, 300)
+        .await
+        .map_err(|e| {
+            if e.0 == StatusCode::TOO_MANY_REQUESTS {
+                exhausted()
+            } else {
+                e
+            }
+        })?;
+    if !equal(field(&data, "code"), &hash(field(&v, "code"))) {
+        if attempts >= 5 {
+            return Err(exhausted());
+        }
+        return Err(Error(
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            "登录验证码不正确，请重新输入。",
+        ));
+    }
+    s.lookup("login-code", ticket, true)
+        .await?
+        .ok_or_else(expired)?;
+    proof.complete(&s, &h).await
 }
 pub fn routes() -> Router<State> {
     Router::new()

@@ -30,6 +30,10 @@ pub(super) async fn sample(
     res
 }
 
+fn sample_groups() -> Value {
+    json!([{"id":"d8d7cffa-77ad-4c9a-9f5e-530ff7cac10a","code":"demo","name":"示例身份组"}])
+}
+
 fn example(raw: &str, origin: &str) -> Result<Response> {
     if raw.len() > 512 {
         return Err(bad("示例请求过长"));
@@ -127,7 +131,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
                 body["id"] = json!(10002);
                 body["preferred_username"] = json!("dn7_demo");
                 body["mfa_enabled"] = json!(true);
-                body["groups"] = json!([{"id":"d8d7cffa-77ad-4c9a-9f5e-530ff7cac10a","code":"demo","name":"示例身份组"}]);
+                body["groups"] = sample_groups();
             }
             if internal || scopes.contains(&"email") {
                 body["email_verified"] = json!(true);
@@ -144,6 +148,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
             let mut body = json!({"active":true,"iss":issuer,"client_id":client,"sub":sub,
                 "token_type":"Bearer","exp":now+900,"scope":scopes.join(" ")});
             if internal {
+                body["groups"] = sample_groups();
                 body["sid"] = json!(SESSION);
             }
             body

@@ -41,7 +41,7 @@ async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Jso
 async fn confirm(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let verified = mail::verify_mail(&s, &h, "appeal-contact", &v).await?;
     let (login, contact) = (field(&verified, "login"), field(&verified, "email"));
-    let draft = json!({"login":login,"contact":contact,"bind":risk::binding(&s,&h)?});
+    let draft = json!({"login":login,"contact":contact,"language":verified["language"],"bind":risk::binding(&s,&h)?});
     let ticket = s.ticket("appeal-draft", &draft, 1200).await?;
     Ok(Json(json!({"ticket":ticket})))
 }
@@ -123,10 +123,11 @@ async fn submit(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     };
     s.take("appeal-questions", t).await?;
     let id=sqlx::query_scalar::<_,Uuid>("INSERT INTO appeals(login,contact,reason,state,user_id,revision,
-        verified_contact,score,possible,evidence,proof,due) VALUES($1,$2,$3,$4,$5,$6,true,$7,$8,$9,$10,
-        now()+$11::bigint*interval '1 minute') RETURNING id")
+        verified_contact,score,possible,evidence,proof,due,contact_language) VALUES($1,$2,$3,$4,$5,$6,true,$7,$8,$9,$10,
+        now()+$11::bigint*interval '1 minute',$12) RETURNING id")
         .bind(login).bind(contact).bind(explanation).bind(state).bind(uid).bind(ver)
-        .bind(card.score).bind(card.possible).bind(card.details).bind(proof).bind(minutes).fetch_one(&mut *tx).await?;
+        .bind(card.score).bind(card.possible).bind(card.details).bind(proof).bind(minutes)
+        .bind(draft["language"].as_str().unwrap_or("en")).fetch_one(&mut *tx).await?;
     if state == "supplement" {
         supplement_mail(&s, &mut tx, id, contact).await?;
     }
@@ -171,6 +172,25 @@ async fn pause_other(tx: &mut Tx<'_>, uid: i64) -> Result<()> {
         AND state IN ('waiting','ready')").bind(uid).execute(&mut **tx).await?;
     Ok(())
 }
+// The claimant's language follows the verified contact, independent of reviewers
+// and of any settings on the account being recovered.
+async fn contact_mail(
+    s: &State,
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    uid: i64,
+    contact: &str,
+    template: mail::Template<'_>,
+) -> Result<()> {
+    let language = sqlx::query_scalar::<_, String>(
+        "SELECT contact_language FROM appeals WHERE id=$1 AND contact=$2 AND verified_contact",
+    )
+    .bind(id)
+    .bind(contact)
+    .fetch_one(&mut **tx)
+    .await?;
+    mail::localized(&mut **tx, s, uid, contact, &language, template).await
+}
 async fn supplement_mail(s: &State, tx: &mut Tx<'_>, id: Uuid, contact: &str) -> Result<()> {
     let token = s
         .ticket(
@@ -179,11 +199,8 @@ async fn supplement_mail(s: &State, tx: &mut Tx<'_>, id: Uuid, contact: &str) ->
             72 * 3600,
         )
         .await?;
-    let content = format!(
-        "请在 72 小时内补充账号归属证明。可使用原验证器、恢复码或原登录设备。\n\n{}/appeal#supplement={token}\n\n请勿转发链接，客服不会要求您提供密码。",
-        s.cfg.issuer
-    );
-    mail::queue_on(&mut **tx, s, 0, contact, "DN7 ID 申诉补充核验", &content).await
+    let url = format!("{}/appeal#supplement={token}", s.cfg.issuer);
+    contact_mail(s, tx, id, 0, contact, mail::Template::Supplement(&url)).await
 }
 
 async fn supplement(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {

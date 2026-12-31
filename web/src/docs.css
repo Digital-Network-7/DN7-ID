@@ -3,6 +3,7 @@
   --bar:68px;--wrap:1210px;--inset:clamp(22px,4vw,62px);
   background:var(--paper);min-height:100svh;overflow-wrap:anywhere
 }
+.docs.docs-embedded{--bar:0px}
 .doc-bar{
   position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--paper) 95%,transparent);
   backdrop-filter:blur(18px);border-bottom:1px solid var(--line)

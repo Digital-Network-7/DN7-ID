@@ -220,7 +220,7 @@ struct Access {
     client: Client,
     me: Viewer,
     scopes: Vec<String>,
-    groups: Vec<Value>,
+    groups: Value,
     subject: String,
     picture_ref: Uuid,
 }
@@ -239,7 +239,7 @@ impl Access {
             ))
         }
     }
-    fn claims(&self, cfg: &Config) -> Value {
+    fn claims(mut self, cfg: &Config) -> Value {
         let u = &self.me;
         let mut data = json!({"sub":self.subject});
         match self.client.app_type {
@@ -249,8 +249,8 @@ impl Access {
                 data["nickname"] = json!(u.nickname);
                 data["picture"] = json!(u.avatar);
                 data["email_verified"] = json!(u.email.is_some());
-                data["mfa_enabled"] = json!(u.totp_enabled || u.keys > 0);
-                data["groups"] = json!(self.groups);
+                data["mfa_enabled"] = json!(u.totp_enabled);
+                data["groups"] = self.groups.take();
             }
             AppType::Authorized => {
                 if self.has("profile") {
@@ -282,9 +282,11 @@ async fn access(
     mode: AppType,
     digest: Option<String>,
     picture: Option<Uuid>,
+    userinfo: bool,
 ) -> Result<Access> {
     let row = sqlx::query(
-        "SELECT t.client_id,t.sid,t.family,
+        "SELECT t.client_id,t.sid,t.family,c.version,admission.required,admission.matched,
+       CASE WHEN $4 AND c.app_type='internal' THEN dn7_effective_groups(se.user_id) END AS groups,
        CASE WHEN c.app_type='internal' THEN se.user_id::text ELSE p.subject::text END AS subject,
        ARRAY(SELECT scope FROM unnest(t.scopes) AS scope
              WHERE c.app_type='internal' OR scope='openid' OR scope=ANY(g.approved)) AS effective
@@ -292,6 +294,7 @@ async fn access(
        JOIN clients c ON c.id=t.client_id AND c.enabled
        JOIN grants g ON g.client_id=t.client_id AND g.user_id=se.user_id AND g.revoked_at IS NULL
        LEFT JOIN pairwise_subjects p ON p.user_id=se.user_id AND p.sector=c.sector
+       CROSS JOIN LATERAL dn7_admission_counts(c.id,se.user_id) AS admission
        WHERE (t.digest=$1 OR t.family=$3) AND c.app_type=$2 AND t.expires_at>now()
          AND (c.app_type='internal' OR p.subject IS NOT NULL)
          AND c.required_scopes <@ t.scopes AND c.required_scopes <@ g.approved",
@@ -299,6 +302,7 @@ async fn access(
     .bind(digest)
     .bind(mode)
     .bind(picture)
+    .bind(userinfo)
     .fetch_optional(&s.pool)
     .await?
     .ok_or_else(invalid_token)?;
@@ -306,29 +310,40 @@ async fn access(
     let sid: String = row.get("sid");
     let (client, me) = tokio::try_join!(s.client(&id), s.session_by_hash(&sid))?;
     if client.app_type != mode
+        || client.version != row.try_get::<i64, _>("version")?
         || !client.enabled
         || client.required_scopes.iter().any(|p| p == "email") && me.email.is_none()
     {
         return Err(invalid_token());
     }
-    let groups = s.membership(&client, me.id).await?.ok_or(Error(
-        StatusCode::FORBIDDEN,
-        "insufficient_scope",
-        "当前账号没有此应用的访问权限",
-    ))?;
+    if !rules::admit(
+        &client.policy,
+        row.try_get("required")?,
+        row.try_get("matched")?,
+    ) {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "insufficient_scope",
+            "当前账号没有此应用的访问权限",
+        ));
+    }
     Ok(Access {
         client,
         me,
-        groups,
+        groups: if userinfo && mode == AppType::Internal {
+            row.try_get("groups")?
+        } else {
+            Value::Null
+        },
         scopes: row.try_get("effective")?,
         subject: row.try_get("subject")?,
         picture_ref: row.try_get("family")?,
     })
 }
 async fn bearer(s: &State, h: &HeaderMap) -> Result<Access> {
-    bearer_for(s, h, AppType::Internal).await
+    bearer_for(s, h, AppType::Internal, false).await
 }
-async fn bearer_for(s: &State, h: &HeaderMap, mode: AppType) -> Result<Access> {
+async fn bearer_for(s: &State, h: &HeaderMap, mode: AppType, userinfo: bool) -> Result<Access> {
     if !h.contains_key("authorization") {
         return Err(Error(StatusCode::UNAUTHORIZED, "", "需要访问令牌"));
     }
@@ -341,23 +356,25 @@ async fn bearer_for(s: &State, h: &HeaderMap, mode: AppType) -> Result<Access> {
     {
         return Err(invalid_token());
     }
-    access(s, mode, Some(hash(token)), None).await.map_err(|e| {
-        if e.0 == StatusCode::UNAUTHORIZED {
-            invalid_token()
-        } else {
-            e
-        }
-    })
+    access(s, mode, Some(hash(token)), None, userinfo)
+        .await
+        .map_err(|e| {
+            if e.0 == StatusCode::UNAUTHORIZED {
+                invalid_token()
+            } else {
+                e
+            }
+        })
 }
 async fn info(
     S(s): S<State>,
     Extension(mode): Extension<AppType>,
     h: HeaderMap,
 ) -> Result<Json<Value>> {
-    Ok(Json(bearer_for(&s, &h, mode).await?.claims(&s.cfg)))
+    Ok(Json(bearer_for(&s, &h, mode, true).await?.claims(&s.cfg)))
 }
 async fn picture(S(s): S<State>, Path(id): Path<Uuid>) -> Result<Response> {
-    let a = access(&s, AppType::Authorized, None, Some(id)).await?;
+    let a = access(&s, AppType::Authorized, None, Some(id), false).await?;
     a.require_scope("profile")?;
     let data = sqlx::query_scalar::<_, Vec<u8>>("SELECT image FROM avatars WHERE user_id=$1")
         .bind(a.me.id)
@@ -431,6 +448,7 @@ async fn introspect(
         "iss":mode.issuer(&s.cfg),"scope":a.scopes.join(" "),"token_type":"Bearer"});
     if mode == AppType::Internal {
         result["sid"] = json!(a.reference);
+        result["groups"] = row.try_get("groups")?;
     }
     Ok(Json(result))
 }

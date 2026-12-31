@@ -1,3 +1,4 @@
+import {UserFeedback,tr} from './locale.ts'
 import {useEffect,useRef,useState,type PointerEvent} from 'react'
 import {Camera,ImagePlus,RotateCw,RotateCcw,UserRound} from 'lucide-react'
 import {api,message,useAction,useDN7,type Row} from './api'
@@ -7,7 +8,7 @@ import {fitCrop,turnCrop,initialCrop,type Crop} from './protection'
 
 function draw(canvas:HTMLCanvasElement,image:ImageBitmap,crop:Crop){
   const ctx=canvas.getContext('2d')
-  if(!ctx)throw new Error('浏览器暂不支持图片处理')
+  if(!ctx)throw new UserFeedback(tr('浏览器暂不支持图片处理'))
   const fit=fitCrop(image.width,image.height,crop)
   ctx.clearRect(0,0,canvas.width,canvas.height)
   ctx.save()
@@ -25,7 +26,7 @@ async function exportSquare(image:ImageBitmap,crop:Crop){
   square.width=square.height=256
   draw(square,image,crop)
   const data=await new Promise<Blob|null>(resolve=>square.toBlob(resolve,'image/webp',.9))
-  if(!data?.size)throw new Error('图片处理失败，请重新选择')
+  if(!data?.size)throw new UserFeedback(tr('图片处理失败，请重新选择'))
   return avatarPayload(data,false)
 }
 
@@ -64,7 +65,7 @@ function CropArea({image,crop,change}:{image:ImageBitmap;crop:Crop;change:(c:Cro
   }
   return <>
     <div className="crop-view"><canvas tabIndex={0} width="640" height="640" ref={canvas}
-      aria-label="裁剪预览，可拖动或用方向键移动图片"
+      aria-label={tr("裁剪预览，可拖动或用方向键移动图片")}
       onPointerDown={pointer} onPointerMove={pointer} onPointerUp={pointer}
       onPointerCancel={pointer} onLostPointerCapture={pointer}
       onKeyDown={e=>{
@@ -73,19 +74,19 @@ function CropArea({image,crop,change}:{image:ImageBitmap;crop:Crop;change:(c:Cro
         if(vector){e.preventDefault();update({...crop,x:crop.x+vector[0]*.02,y:crop.y+vector[1]*.02})}
       }}/></div>
     <div className="crop-tools">
-      <button type="button" className="icon" title="旋转 90°" aria-label="顺时针旋转" onClick={()=>update(turnCrop(crop))}><RotateCw/></button>
-      <input className="desk-range" type="range" min="1" max="5" step=".01" value={crop.zoom} aria-label="缩放图片"
+      <button type="button" className="icon" title={tr("旋转 90°")} aria-label={tr("顺时针旋转")} onClick={()=>update(turnCrop(crop))}><RotateCw/></button>
+      <input className="desk-range" type="range" min="1" max="5" step=".01" value={crop.zoom} aria-label={tr("缩放图片")}
         onChange={e=>update({...crop,zoom:e.target.valueAsNumber})}/>
-      <button type="button" className="icon" title="重置裁剪" aria-label="重置裁剪" onClick={()=>update(initialCrop)}><RotateCcw/></button>
+      <button type="button" className="icon" title={tr("重置裁剪")} aria-label={tr("重置裁剪")} onClick={()=>update(initialCrop)}><RotateCcw/></button>
     </div>
-    <small>拖动调整位置，双指或滑动缩放。圆圈内是头像的显示范围。</small>
+    <small>{tr("拖动调整位置，双指或滑动缩放。圆圈内是头像的显示范围。")}</small>
   </>
 }
 
 export function AvatarMenu({choose,reset}:{choose:()=>void;reset:()=>void}){
-  return <div className="avatar-options" role="group" aria-label="头像操作">
-    <button type="button" onClick={choose}><ImagePlus/>更换头像</button>
-    <button type="button" onClick={reset}><UserRound/>恢复默认头像</button>
+  return <div className="avatar-options" role="group" aria-label={tr("头像操作")}>
+    <button type="button" onClick={choose}><ImagePlus/>{tr("更换头像")}</button>
+    <button type="button" onClick={reset}><UserRound/>{tr("恢复默认头像")}</button>
   </div>
 }
 export function AvatarPicker({user,updated,adminUserId}:{user:Row;updated:()=>Promise<void>;adminUserId?:number}){
@@ -115,8 +116,8 @@ export function AvatarPicker({user,updated,adminUserId}:{user:Row;updated:()=>Pr
     const current=++id.current
     let image:ImageBitmap|undefined
     const decode=async()=>{
-      if(typeof createImageBitmap==='undefined')throw new Error('当前浏览器不支持本地图片解码，请更新浏览器')
-      if(file.type==='image/svg+xml')throw new Error('请使用照片或位图格式')
+      if(typeof createImageBitmap==='undefined')throw new UserFeedback(tr('当前浏览器不支持本地图片解码，请更新浏览器'))
+      if(file.type==='image/svg+xml')throw new UserFeedback(tr('请使用照片或位图格式'))
       let source=await createImageBitmap(file)
       if(id.current!==current){source.close();return}
       const factor=4096/Math.max(source.width,source.height)
@@ -131,26 +132,26 @@ export function AvatarPicker({user,updated,adminUserId}:{user:Row;updated:()=>Pr
       setBitmap(source)
     }
     void decode().catch(e=>{
-      if(current===id.current)setError(e instanceof DOMException?'无法读取这张图片，请更换格式或选择另一张图片':message(e))
+      if(current===id.current)setError(e instanceof DOMException?tr('无法读取这张图片，请更换格式或选择另一张图片'):message(e))
     })
     return ()=>{id.current++;image?.close()}
   },[file])
   function save(useDefault:boolean){
     void action.run(async()=>{
       const blob=useDefault?avatarPayload(undefined,true):bitmap?await exportSquare(bitmap,crop):undefined
-      if(!blob)throw new Error('请先选择可用的图片')
+      if(!blob)throw new UserFeedback(tr('请先选择可用的图片'))
       await api(adminUserId?'admin/users/'+adminUserId+'/avatar':'account/avatar',blob)
       broadcast('profile')
       setReset(false);setFile(undefined);setBitmap(undefined)
       await updated()
     })
   }
-  const title=user.avatar?'修改头像':'上传头像'
+  const title=user.avatar?tr('修改头像'):tr('上传头像')
   return <div className="avatar-picker" ref={wrap} onKeyDown={e=>{
     if(menu&&e.key==='Escape'){setMenu(false);button.current?.focus()}
   }}>
     <input ref={input} type="file" hidden accept="image/jpeg,image/webp,image/png,image/avif,image/gif,image/heic,image/heif"
-      aria-label="选择头像文件" onChange={e=>{
+      aria-label={tr("选择头像文件")} onChange={e=>{
         const file=e.target.files?.[0];e.target.value=''
         if(!file)return
         action.clear();setBitmap(undefined);setCrop(initialCrop);setError('');setFile(file)
@@ -160,19 +161,19 @@ export function AvatarPicker({user,updated,adminUserId}:{user:Row;updated:()=>Pr
       <Avatar user={user} large/><span className="camera"><Camera/></span>
     </button>
     {menu&&user.avatar&&<AvatarMenu choose={pick} reset={()=>{setMenu(false);action.clear();setReset(true)}}/>}
-    {reset&&<Confirm title="恢复默认头像" label="确认恢复" close={close} busy={action.busy} error={action.error} accept={()=>save(true)}>
-        {adminUserId&&<p>正在操作 {user.nickname} · DN7-ID: {adminUserId}</p>}
-        当前头像将被移除，应用下次读取头像时会获得默认头像。
+    {reset&&<Confirm title={tr("恢复默认头像")} label={tr("确认恢复")} close={close} busy={action.busy} error={action.error} accept={()=>save(true)}>
+        {adminUserId&&<p>{tr("正在操作")} {user.nickname} · DN7-ID: {adminUserId}</p>}
+        {tr("当前头像将被移除，应用下次读取头像时会获得默认头像。")}
     </Confirm>}
-    {file&&<Dialog title="裁剪头像" close={close}>
+    {file&&<Dialog title={tr("裁剪头像")} close={close}>
       <div className="stack">
-        {adminUserId&&<p>正在操作 {user.nickname} · DN7-ID: {adminUserId}</p>}
-        {bitmap?<CropArea image={bitmap} crop={crop} change={setCrop}/>:error?<Notice>{error}</Notice>:<div className="empty"><Spinner/>正在本地处理图片</div>}
-        <p className="callout">原图仅在本机处理。{profileNotice}</p>
+        {adminUserId&&<p>{tr("正在操作")} {user.nickname} · DN7-ID: {adminUserId}</p>}
+        {bitmap?<CropArea image={bitmap} crop={crop} change={setCrop}/>:error?<Notice>{error}</Notice>:<div className="empty"><Spinner/>{tr("正在本地处理图片")}</div>}
+        <p className="callout">{tr("原图仅在本机处理。")}{tr(profileNotice)}</p>
         <Notice>{action.error}</Notice>
         <div className="between">
-          <button type="button" disabled={action.busy} className="text-btn" onClick={pick}>重新选图</button>
-          <button type="button" className="primary" disabled={!bitmap||action.busy} onClick={()=>save(false)}>{action.busy&&<Spinner/>}保存并同步</button>
+          <button type="button" disabled={action.busy} className="text-btn" onClick={pick}>{tr("重新选图")}</button>
+          <button type="button" className="primary" disabled={!bitmap||action.busy} onClick={()=>save(false)}>{action.busy&&<Spinner/>}{tr("保存并同步")}</button>
         </div>
       </div>
     </Dialog>}

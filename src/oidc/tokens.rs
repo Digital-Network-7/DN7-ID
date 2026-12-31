@@ -66,7 +66,7 @@ async fn exchange(s: &State, c: &Client, f: &FormData) -> Result<Json<Value>> {
         .session_by_hash(field(&code, "sid"))
         .await
         .map_err(ended)?;
-    if s.membership(c, me.id).await?.is_none() {
+    if !s.admits(c, me.id).await? {
         return Err(if c.app_type == AppType::Internal {
             withdrawn()
         } else {
@@ -171,7 +171,7 @@ async fn renew(s: &State, c: &Client, token: &str) -> Result<Json<Value>> {
     .await?;
     if let Some(sid) = sid {
         let me = s.session_by_hash(&sid).await.map_err(ended)?;
-        if s.membership(c, me.id).await?.is_none() {
+        if !s.admits(c, me.id).await? {
             return Err(withdrawn());
         }
         let raw = opaque();

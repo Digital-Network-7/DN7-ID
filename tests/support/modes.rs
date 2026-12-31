@@ -74,8 +74,8 @@ async fn registration_modes_preserve_legacy_credentials_and_grants() {
     for m in migrations.iter().filter(|m| m.version <= 10) {
         sqlx::raw_sql(&m.sql).execute(&mut *tx).await.unwrap();
     }
-    sqlx::raw_sql("INSERT INTO users(id,username,nickname,password_hash,terms,privacy)
-       VALUES(10001,'LegacyUser','旧用户','fixture','1','1');
+    sqlx::raw_sql("INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner,totp)
+       VALUES(10001,'LegacyUser','旧用户','fixture','1','1',true,'fixture');
        INSERT INTO clients(id,product,name,environment,secret_hash,previous_hash,home,callbacks,policy,enabled)
        VALUES ('legacy','test','old','production','original','previous','https://service.example.org',
             ARRAY['https://service.example.org/callback'],'open',true);
@@ -226,6 +226,204 @@ fn claims(tokens: &Value) -> Value {
         .unwrap();
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
 }
+async fn assert_internal_groups(f: &Instance, app: &Site, token: &Value, expected: Value) {
+    assert_eq!(app.info(f, token).await["groups"], expected);
+    let inspected = app.inspect(f, token).await;
+    assert_eq!(inspected["active"], true);
+    assert_eq!(inspected["groups"], expected);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn live_groups_open_app_tracks_changes_on_the_same_token() {
+    let (f, mut admin, mut user, drive, external) = sites().await;
+    let uid = user.get("session", 200).await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let code = drive.approve(&mut user, "openid", None).await;
+    let token = drive.exchange(&f, &code, 200).await;
+    assert!(claims(&token).get("groups").is_none());
+    assert_internal_groups(&f, &drive, &token, json!([])).await;
+
+    let managers = roles::group(&mut admin, "admin").await;
+    let admin_group = json!({"id":managers["id"],"code":"admin","name":"管理员"});
+    let new = admin
+        .post(
+            "admin/groups",
+            json!({"code":"drive_dev","name":"网盘开发"}),
+            200,
+        )
+        .await;
+    let mut custom = json!({"id":new["id"],"code":"drive_dev","name":"网盘开发"});
+    for g in [&custom, &admin_group] {
+        admin
+            .post(
+                "admin/groups/member",
+                json!({"id":g["id"],"user_id":uid}),
+                200,
+            )
+            .await;
+    }
+    assert_internal_groups(&f, &drive, &token, json!([admin_group, custom])).await;
+    user.get("admin/groups", 403).await;
+    let ext_code = external.approve(&mut user, "openid", Some(&[])).await;
+    let ext = external.exchange(&f, &ext_code, 200).await;
+    assert!(external.info(&f, &ext).await.get("groups").is_none());
+    assert!(external.inspect(&f, &ext).await.get("groups").is_none());
+
+    admin
+        .post(
+            "admin/groups/member",
+            json!({"id":managers["id"],"user_id":uid,"remove":true}),
+            200,
+        )
+        .await;
+    custom["name"] = json!("网盘研发");
+    admin.post("admin/groups", custom.clone(), 200).await;
+    assert_internal_groups(&f, &drive, &token, json!([custom])).await;
+    let fresh = drive.approve(&mut user, "openid", None).await;
+    assert!(!fresh.is_empty());
+    sqlx::query("UPDATE memberships SET manual_expires_at=now() WHERE user_id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_internal_groups(&f, &drive, &token, json!([])).await;
+
+    let events =
+        "SELECT count(*) FROM outbox WHERE kind='access.changed' AND user_id=$1 AND client_id=$2";
+    let count = || {
+        sqlx::query_scalar::<_, i64>(events)
+            .bind(uid)
+            .bind(&drive.id)
+            .fetch_one(&f.state.pool)
+    };
+    let before = count().await.unwrap();
+    dn7_id::jobs::clean(&f.state).await.unwrap();
+    assert_eq!(count().await.unwrap(), before + 1);
+    assert_internal_groups(&f, &drive, &token, json!([])).await;
+
+    let owner_code = drive.approve(&mut admin, "openid", None).await;
+    let owner = drive.exchange(&f, &owner_code, 200).await;
+    assert_internal_groups(&f, &drive, &owner, json!([admin_group])).await;
+    sqlx::query("UPDATE access_tokens SET expires_at=now() WHERE client_id=$1")
+        .bind(&drive.id)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(drive.inspect(&f, &owner).await, json!({"active":false}));
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn live_groups_restricted_apps_admit_only_on_required_roles() {
+    let (f, mut admin, mut user, _, _) = sites().await;
+    let uid = user.get("session", 200).await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let dev = roles::group(&mut admin, "developer").await;
+    let tester = roles::group(&mut admin, "tester").await;
+    for g in [&dev, &tester] {
+        admin
+            .post(
+                "admin/groups/member",
+                json!({"id":g["id"],"user_id":uid}),
+                200,
+            )
+            .await;
+    }
+    let mut apps = vec![];
+    for policy in ["any", "all"] {
+        let mut form = app_config(policy);
+        form["policy"] = json!(policy);
+        form["app_type"] = json!("internal");
+        form["groups"] = json!([tester["id"]]);
+        let app = Site::register(&mut admin, form).await;
+        let code = app.approve(&mut user, "openid", None).await;
+        let token = app.exchange(&f, &code, 200).await;
+        assert_internal_groups(
+            &f,
+            &app,
+            &token,
+            json!([
+                {"id":dev["id"],"code":"developer","name":"开发人员"},
+                {"id":tester["id"],"code":"tester","name":"内测用户"}
+            ]),
+        )
+        .await;
+        apps.push((app, token));
+    }
+    admin
+        .post(
+            "admin/groups/member",
+            json!({"id":tester["id"],"user_id":uid,"remove":true}),
+            200,
+        )
+        .await;
+    for (app, token) in apps {
+        assert_eq!(
+            app.inspect(&f, &token).await,
+            json!({"active":false,"error":"access_denied"})
+        );
+        let denied = protocol(&f.router, "/oauth/userinfo", &bearer(&token), &[], 403).await;
+        assert!(denied.get("groups").is_none());
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn live_groups_events_only_reach_current_internal_grants() {
+    let (f, mut admin, mut user, drive, external) = sites().await;
+    let uid = user.get("session", 200).await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let mut form = app_config("hook");
+    form["app_type"] = json!("internal");
+    form["webhook"] = json!("https://hook.example.org/events");
+    let hook = Site::register(&mut admin, form).await;
+    let mut retired = app_config("retired");
+    retired["app_type"] = json!("internal");
+    let retired = Site::register(&mut admin, retired).await;
+    sqlx::query("INSERT INTO grants(user_id,client_id,revoked_at) SELECT $1,id,CASE WHEN id=$2 THEN now() END FROM clients")
+        .bind(uid).bind(&retired.id).execute(&f.state.pool).await.unwrap();
+    let group = roles::group(&mut admin, "developer").await;
+    let changed = json!({"id":group["id"],"code":"developer","name":"开发团队"});
+    admin
+        .post(
+            "admin/groups/member",
+            json!({"id":group["id"],"user_id":uid}),
+            200,
+        )
+        .await;
+    admin.post("admin/groups", changed, 200).await;
+    admin
+        .post("admin/groups/delete", json!({"id":group["id"]}), 200)
+        .await;
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT client_id,state,payload FROM outbox WHERE kind='access.changed' AND user_id=$1",
+    )
+    .bind(uid)
+    .fetch_all(&f.state.pool)
+    .await
+    .unwrap();
+    for (app, state) in [(&drive, "waiting"), (&hook, "queued")] {
+        assert_eq!(
+            rows.iter()
+                .filter(|(id, s, data)| id == &app.id && s == state && data == "{}")
+                .count(),
+            3
+        );
+    }
+    assert!(
+        rows.iter()
+            .all(|(id, _, _)| id != &external.id && id != &retired.id)
+    );
+    assert_eq!(rows.len(), 6);
+    f.close().await;
+}
+
 async fn sites() -> (Instance, Browser, Browser, Site, Site) {
     let f = Instance::start().await;
     let mut admin = f.owner().await;

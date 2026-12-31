@@ -1,3 +1,4 @@
+import {tr} from './locale.ts'
 import {useLayoutEffect} from 'react'
 
 const minimum=1200
@@ -65,6 +66,35 @@ type Screen={
 }
 let active:Screen|undefined
 let initial:Screen|undefined
+let crossing:number|undefined
+
+function reveal(){
+  document.getElementById('dn7-launch')!.hidden=true
+  const root=document.getElementById('root')!
+  root.inert=false
+  active=initial=undefined
+  crossing=undefined
+  root.dispatchEvent(new Event('dn7-ready'))
+}
+
+// Start in the navigation handler, before session revalidation. Only the
+// winning revision may release this hold, including during popstate races.
+export function switchArea(target:'admin'|'account'|null,revision:number){
+  if(crossing!==undefined){
+    initial?.stop()
+    if(!target){reveal();return}
+  }else if(!target||active)return
+  crossing=revision
+  initial=active=show(destination('/'+target))
+}
+export function releasePage(message:string,revision:number,failed=false){
+  if(crossing!==undefined){
+    if(crossing!==revision)return
+    if(failed){initial?.stop();reveal();return}
+  }
+  initial?.phase(message)
+  initial?.gate.ready()
+}
 
 function show(message:string,elapsed=0,continuing=false){
   const screen=document.getElementById('dn7-launch')!
@@ -72,7 +102,7 @@ function show(message:string,elapsed=0,continuing=false){
   const status=document.getElementById('dn7-phase')!
   const started=Date.now()-elapsed
   const phase=(text:string)=>{
-    const label=Date.now()-started>=4000?text+'，请稍候':text
+    const label=Date.now()-started>=4000?text+' · '+tr('请稍候'):text
     if(status.textContent!==label)status.textContent=label
   }
   active?.stop()
@@ -84,11 +114,7 @@ function show(message:string,elapsed=0,continuing=false){
   const slow=setTimeout(()=>{phase(message)},Math.max(0,4000-elapsed))
   const gate=createLaunchGate(elapsed,()=>{
     clearTimeout(slow)
-    screen.hidden=true
-    root.inert=false
-    active=undefined
-    initial=undefined
-    root.dispatchEvent(new Event('dn7-ready'))
+    reveal()
   })
   return {
     started,gate,
@@ -118,6 +144,7 @@ export function syncPage(){
 }
 
 export function startPage(path:string){
+  if(path==='/docs'&&window.self!==window.top)return
   const nav=performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined
   const type=nav?.type??'navigate'
   const tab=currentTab()
@@ -125,17 +152,20 @@ export function startPage(path:string){
   const continuing=age!==null&&/^\/(account|admin|authorize)(\/|$)/.test(path)
   if(!shouldLaunch(tab,type)&&!continuing)return
 
-  const message=path==='/docs'?'正在载入技术文档':continuing?destination(path):'正在检查登录状态'
+  const message=path==='/docs'?tr('正在载入技术文档'):continuing?destination(path):tr('正在检查登录状态')
   initial=active=show(message,continuing?age:0,continuing)
+  const screen=initial
+  return ()=>{if(screen===initial&&crossing===undefined)screen.phase(tr(message))}
 }
 
 export function pageFailed(){
   initial?.stop()
   initial=active=undefined
+  crossing=undefined
   const screen=document.getElementById('dn7-launch')!
   screen.setAttribute('data-error','')
   screen.hidden=false
-  document.getElementById('dn7-phase')!.textContent='页面加载失败，请检查网络后重试'
+  document.getElementById('dn7-phase')!.textContent=tr('页面加载失败，请检查网络后重试')
 }
 
 // Hooks registering after the first reveal (polling, search, pagination)
@@ -144,11 +174,8 @@ export function useInitialWait(waiting:boolean){
   useLayoutEffect(()=>{if(waiting)return initial?.gate.hold()},[waiting])
 }
 
-export function PageReady({message}:{message:string}){
-  useLayoutEffect(()=>{
-    initial?.phase(message)
-    initial?.gate.ready()
-  },[message])
+export function PageReady({message,revision=0,failed=false}:{message:string;revision?:number;failed?:boolean}){
+  useLayoutEffect(()=>releasePage(message,revision,failed),[message,revision,failed])
   return null
 }
 
@@ -156,15 +183,15 @@ export function PageReady({message}:{message:string}){
 // takes longer, give the user the full animation even before navigation.
 export function checkingLogin(){
   let check:Screen|undefined
-  const timer=setTimeout(()=>{check=active=show('正在验证登录信息')},180)
+  const timer=setTimeout(()=>{check=active=show(tr('正在验证登录信息'))},180)
   return ()=>{
     clearTimeout(timer)
     check?.gate.ready()
   }
 }
 function destination(target:string){
-  return target.startsWith('/authorize')?'正在继续应用登录':
-    target.startsWith('/admin')?'正在打开管理后台':'正在打开账号中心'
+  return target.startsWith('/authorize')?tr('正在继续应用登录'):
+    target.startsWith('/admin')?tr('正在打开管理后台'):tr('正在打开账号中心')
 }
 export function enteringPage(target:string){
   const message=destination(target)

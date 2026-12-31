@@ -67,20 +67,21 @@ impl State {
         sqlx::query_as::<_,Client>("SELECT id,app_type,sector,required_scopes,name,home,product,description,icon,accent,enabled,policy,logout_callbacks,callbacks,version,secret_hash,previous_hash,previous_until FROM clients WHERE id=$1")
           .bind(id).fetch_optional(&self.pool).await?.ok_or_else(denied)
     }
-    pub async fn membership(&self, c: &Client, uid: i64) -> Result<Option<Vec<Value>>> {
-        if !c.enabled {
-            return Ok(None);
+    pub async fn admits(&self, c: &Client, uid: i64) -> Result<bool> {
+        if !c.enabled || c.policy == "closed" {
+            return Ok(false);
         }
         if c.policy == "open" {
-            return Ok(Some(Vec::new()));
+            return Ok(true);
         }
-        let rows=sqlx::query("SELECT r.id,r.code,r.name,m.user_id IS NOT NULL AS included FROM client_roles cr
-         JOIN roles r ON r.id=cr.role_id LEFT JOIN memberships m ON m.role_id=r.id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at>now())
-         WHERE cr.client_id=$1 ORDER BY r.code")
-            .bind(&c.id).bind(uid).fetch_all(&self.pool).await?;
-        let required = rows.len();
-        let groups:Vec<_>=rows.iter().filter(|r|r.get::<bool,_>("included")).map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"code":r.get::<String,_>("code")})).collect();
-        Ok(rules::admit(&c.policy, required as i64, groups.len() as i64).then_some(groups))
+        let (required, matched) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT required,matched FROM dn7_admission_counts($1,$2)",
+        )
+        .bind(&c.id)
+        .bind(uid)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(rules::admit(&c.policy, required, matched))
     }
 }
 fn uuid(v: &Value) -> Result<Uuid> {
@@ -88,7 +89,7 @@ fn uuid(v: &Value) -> Result<Uuid> {
 }
 async fn groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     s.admin(&h).await?;
-    let items=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(r)||jsonb_build_object('members',(SELECT count(*) FROM memberships WHERE role_id=r.id AND (expires_at IS NULL OR expires_at>now())),'apps',(SELECT count(*) FROM client_roles WHERE role_id=r.id)) FROM roles r ORDER BY r.created_at")
+    let items=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(r)||jsonb_build_object('members',(SELECT count(*) FROM memberships WHERE role_id=r.id AND (expires_at IS NULL OR expires_at>now())),'apps',(SELECT count(*) FROM client_roles WHERE role_id=r.id)) FROM roles r ORDER BY r.builtin DESC,r.created_at,r.code")
        .fetch_all(&s.pool).await?;
     Ok(Json(json!({"items":items})))
 }
@@ -99,8 +100,10 @@ async fn members(
     axum::extract::Query(p): axum::extract::Query<List>,
 ) -> Result<Json<Value>> {
     s.admin(&h).await?;
-    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',u.id,'nickname',u.nickname,'username',u.username,'expires_at',m.expires_at)
-        FROM memberships m JOIN users u ON m.user_id=u.id WHERE role_id=$1 AND u.removed_at IS NULL ORDER BY m.granted_at DESC,m.user_id LIMIT 31 OFFSET $2")
+    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',u.id,'nickname',u.nickname,'username',u.username,'expires_at',m.expires_at,
+            'automatic',m.automatic,'manual',m.manual AND (m.manual_expires_at IS NULL OR m.manual_expires_at>now()),'manual_expires_at',m.manual_expires_at)
+        FROM memberships m JOIN users u ON m.user_id=u.id WHERE role_id=$1 AND u.removed_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>now())
+        ORDER BY m.granted_at DESC,m.user_id LIMIT 31 OFFSET $2")
       .bind(id).bind(p.offset()).fetch_all(&s.pool).await?;
     let apps=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',c.id,'name',c.name,'product',c.product) FROM client_roles cr JOIN clients c ON c.id=cr.client_id WHERE cr.role_id=$1").bind(id).fetch_all(&s.pool).await?;
     let mut response = page(items, &p);
@@ -119,13 +122,14 @@ async fn create_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
     }
     let id = if v["id"].is_string() {
         sqlx::query_scalar::<_, Uuid>(
-            "UPDATE roles SET name=$1 WHERE id=$2 AND code=$3 RETURNING id",
+            "UPDATE roles SET name=$1 WHERE id=$2 AND code=$3 AND NOT builtin RETURNING id",
         )
         .bind(label)
         .bind(uuid(&v)?)
         .bind(&code)
-        .fetch_one(&s.pool)
+        .fetch_optional(&s.pool)
         .await?
+        .ok_or_else(|| conflict("内置身份组不能改名，身份组标识创建后不可更改"))?
     } else {
         sqlx::query_scalar::<_, Uuid>("INSERT INTO roles(name,code) VALUES($1,$2) RETURNING id")
             .bind(label)
@@ -146,12 +150,12 @@ async fn create_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
 async fn delete_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let admin = s.admin(&h).await?;
     let id = uuid(&v)?;
-    let changed = sqlx::query("DELETE FROM roles WHERE id=$1 AND NOT builtin")
+    let changed = sqlx::query("DELETE FROM roles WHERE id=$1 AND NOT builtin AND NOT EXISTS(SELECT FROM client_roles WHERE role_id=$1)")
         .bind(id)
         .execute(&s.pool)
         .await?;
     if changed.rows_affected() == 0 {
-        return Err(conflict("内置身份组不可删除"));
+        return Err(conflict("内置身份组不可删除，其他组请先解除应用关联"));
     }
     s.audit(
         Some(admin.id),
@@ -169,28 +173,55 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
     let uid = number(&v, "user_id")?;
     let expiry: Option<DateTime<Utc>> = serde_json::from_value(v["expires_at"].clone())?;
     let remove = flag(&v, "remove");
+    let mut tx = s.pool.begin().await?;
+    // Serialize with ownership transfer before changing the manual source.
+    sqlx::query("SELECT id FROM users WHERE id=$1 AND owner FOR UPDATE")
+        .bind(admin.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let automatic = sqlx::query_scalar::<_, bool>(
+        "SELECT automatic FROM memberships WHERE role_id=$1 AND user_id=$2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(uid)
+    .fetch_optional(&mut *tx)
+    .await?
+    .unwrap_or(false);
+    if (automatic || v.get("source").is_some()) && field(&v, "source") != "manual" {
+        return Err(conflict("站主自动资格随移交变更，只能调整手动授权"));
+    }
     if remove {
-        sqlx::query("DELETE FROM memberships WHERE role_id=$1 AND user_id=$2")
+        let statement = if automatic {
+            "UPDATE memberships SET manual=false,manual_expires_at=NULL WHERE role_id=$1 AND user_id=$2 AND manual"
+        } else {
+            "DELETE FROM memberships WHERE role_id=$1 AND user_id=$2 AND NOT automatic"
+        };
+        let result = sqlx::query(statement)
             .bind(id)
             .bind(uid)
-            .execute(&s.pool)
+            .execute(&mut *tx)
             .await?;
+        if result.rows_affected() == 0 {
+            return Err(conflict("该用户没有可移除的手动授权"));
+        }
     } else {
         if expiry.is_some_and(|e| e <= Utc::now()) {
             return Err(bad("到期时间应晚于当前时间"));
         }
-        sqlx::query("INSERT INTO memberships(role_id,user_id,expires_at) SELECT $1,id,$3 FROM users WHERE id=$2 AND removed_at IS NULL AND deleting_at IS NULL
-          ON CONFLICT(role_id,user_id) DO UPDATE SET expires_at=excluded.expires_at, granted_at=now() RETURNING user_id")
-            .bind(id).bind(uid).bind(expiry).fetch_one(&s.pool).await?;
+        sqlx::query("INSERT INTO memberships(role_id,user_id,manual_expires_at) SELECT $1,id,$3 FROM users WHERE id=$2 AND removed_at IS NULL AND deleting_at IS NULL
+          ON CONFLICT(role_id,user_id) DO UPDATE SET manual=true,manual_expires_at=excluded.manual_expires_at, granted_at=now() RETURNING user_id")
+            .bind(id).bind(uid).bind(expiry).fetch_one(&mut *tx).await?;
     }
-    s.audit(
-        Some(admin.id),
-        "admin.membership",
-        Some(&id.to_string()),
-        ip(&h),
-        json!({"user_id":uid,"expires_at":expiry,"removed":remove}),
+    sqlx::query(
+        "INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.membership',$2,$3,$4)",
     )
+    .bind(admin.id)
+    .bind(id.to_string())
+    .bind(ip(&h))
+    .bind(json!({"user_id":uid,"source":"manual","expires_at":expiry,"removed":remove}))
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(ok())
 }
 

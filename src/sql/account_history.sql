@@ -19,8 +19,12 @@ WITH history AS (
                WHEN 'security.login_check' THEN '异常登录验证'
                WHEN 'security.compromised' THEN '确认账号被盗，退出全部设备'
                WHEN 'security.totp' THEN '设置动态验证'
-               WHEN 'security.removed' THEN '移除验证方式'
-               WHEN 'security.added' THEN '绑定安全密钥'
+               WHEN 'security.removed' THEN '移除验证器'
+               WHEN 'security.passkey_added' THEN '添加通行密钥'
+               WHEN 'security.passkey_removed' THEN '移除通行密钥'
+               WHEN 'security.passkey_renamed' THEN '重命名通行密钥'
+               WHEN 'security.passkey_enabled' THEN '开启通行密钥免二次验证'
+               WHEN 'security.passkey_disabled' THEN '关闭通行密钥免二次验证'
                WHEN 'account.pending' THEN '申请注销账号'
                WHEN 'account.restored' THEN '撤销注销申请'
                WHEN 'security.recovered' THEN '恢复账号'
@@ -32,10 +36,12 @@ WITH history AS (
     FROM audit
     WHERE user_id = $1 AND at > now() - interval '90 days'
       AND action NOT LIKE 'admin.%'
+      AND ($6::timestamptz IS NULL OR (at,id) < ($6,$7))
 )
-SELECT jsonb_build_object('action', action, 'label', label, 'at', at, 'ip', ip, 'detail', detail)
+SELECT jsonb_build_object('action', action, 'label', label, 'at', at, 'ip', ip, 'detail', detail), (at,id)
 FROM history
 WHERE $2::text = ''
+   OR label = ANY($5::text[])
    OR strpos(lower(concat_ws(' ', label, action, detail->>'os', detail->>'browser', ip)), lower($2)) > 0
 ORDER BY at DESC, id DESC
 LIMIT $3 OFFSET $4

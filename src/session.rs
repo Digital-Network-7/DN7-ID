@@ -11,9 +11,11 @@ pub struct Viewer {
     pub nickname: String,
     pub owner: bool,
     pub email: Option<String>,
+    #[serde(skip)]
+    pub last_language: Option<String>,
     pub avatar: Option<String>,
     pub totp_enabled: bool,
-    pub keys: i64,
+    pub passkeys: i64,
     pub created_at: DateTime<Utc>,
     #[serde(skip)]
     pub authenticated_at: DateTime<Utc>,
@@ -93,8 +95,8 @@ impl State {
         let exists = cache.exists::<_, bool>(self.key("active", sid));
         let user=sqlx::query_as::<_,Viewer>(
             "SELECT u.id,u.username,u.nickname,u.owner,u.email,u.avatar,u.totp IS NOT NULL AS totp_enabled,
-             (SELECT count(*) FROM security_keys k WHERE k.user_id=u.id) AS keys,u.created_at,u.renamed_at,
-             s.device,s.remembered,s.ref AS current,s.sid,u.auth_version,
+             (SELECT count(*) FROM passkeys k WHERE k.user_id=u.id) AS passkeys,u.created_at,u.renamed_at,
+             u.last_language,s.device,s.remembered,s.ref AS current,s.sid,u.auth_version,
              s.authenticated_at
              FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.sid=$1 AND s.expires_at>now()
              AND s.last_seen > now()-CASE WHEN s.remembered THEN interval '7 days' ELSE interval '30 minutes' END
@@ -108,7 +110,9 @@ impl State {
     }
     pub(crate) async fn viewer(&self, h: &HeaderMap) -> Result<Viewer> {
         let raw = cookie(self, h, "session").ok_or_else(unauth)?;
-        self.session_by_hash(&hash(raw)).await
+        let me = self.session_by_hash(&hash(raw)).await?;
+        locale::remember_device(self, h, &me).await?;
+        Ok(me)
     }
     pub(crate) async fn admin(&self, h: &HeaderMap) -> Result<Viewer> {
         let who = self.viewer(h).await?;
@@ -202,14 +206,8 @@ async fn logout(S(s): S<State>, h: HeaderMap) -> Result<Response> {
     Ok(r)
 }
 // Device categories are labels. Independent browsers keep independent sessions.
-pub async fn issue(
-    s: &State,
-    h: &HeaderMap,
-    id: i64,
-    version: i64,
-    remember: bool,
-) -> Result<Response> {
-    issue_with_registration(s, h, id, version, remember, "", None).await
+pub async fn issue(s: &State, h: &HeaderMap, proof: auth::Login) -> Result<Response> {
+    issue_with_registration(s, h, proof, "", None).await
 }
 pub async fn issue_registration(
     s: &State,
@@ -219,20 +217,28 @@ pub async fn issue_registration(
     email: &str,
     backup: Option<Vec<String>>,
 ) -> Result<Response> {
-    issue_with_registration(s, h, id, 1, remember, email, backup).await
+    let proof = auth::Login {
+        id,
+        ver: 1,
+        remember,
+        bind: String::new(),
+        login: None,
+        passkey: None,
+        skipped: false,
+    };
+    issue_with_registration(s, h, proof, email, backup).await
 }
 async fn issue_with_registration(
     s: &State,
     h: &HeaderMap,
-    id: i64,
-    version: i64,
-    remember: bool,
+    proof: auth::Login,
     email: &str,
     backup: Option<Vec<String>>,
 ) -> Result<Response> {
+    let (id, version, remember) = (proof.id, proof.ver, proof.remember);
     let (device, os, browser) = device_info(h);
     let mut tx = s.pool.begin().await?;
-    let row=sqlx::query("SELECT auth_version,banned_until>now() AS banned,deleting_at,owner,(totp IS NOT NULL OR EXISTS (SELECT 1 FROM security_keys WHERE user_id=users.id)) AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
+    let row=sqlx::query("SELECT auth_version,banned_until>now() AS banned,deleting_at,owner,totp IS NOT NULL AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(incorrect)?;
     if row.get::<i64, _>("auth_version") != version
         || row.get::<Option<bool>, _>("banned") == Some(true)
@@ -242,20 +248,29 @@ async fn issue_with_registration(
     if row.get::<bool, _>("owner") && !row.get::<bool, _>("mfa") {
         return Err(denied());
     }
-    let proof = json!({"id":id,"ver":version,"remember":remember,"device":device});
+    if let Some(key) = proof.passkey {
+        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM passkeys WHERE user_id=$1 AND id=$2 AND (NOT $3 OR skip_second))")
+            .bind(id).bind(key).bind(proof.skipped).fetch_one(&mut *tx).await?;
+        if !valid {
+            return Err(invalid_ticket());
+        }
+    }
     if let Some(start) = row.get::<Option<DateTime<Utc>>, _>("deleting_at") {
         if Utc::now() >= start + chrono::Duration::days(15) {
             return Err(denied());
         }
-        let t = s.ticket("restore", &proof, 300).await?;
+        let t = s.ticket("restore", &json!(proof), 300).await?;
         return Ok(Json(json!({"status":"restore","ticket":t,"since":start})).into_response());
     }
     let raw = opaque();
     let sid = hash(&raw);
     let ttl = if remember { 2592000_i64 } else { 43200_i64 };
-    sqlx::query("INSERT INTO sessions(sid,user_id,device,remembered,ip,os,browser,expires_at,region) VALUES($1,$2,$3,$4,$5,$6,$7,now()+$8::bigint*interval '1 second',$9)")
-       .bind(&sid).bind(id).bind(device).bind(remember).bind(ip(h)).bind(os).bind(browser).bind(ttl).bind(head(h,"x-dn7-region")).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO sessions(sid,user_id,device,remembered,ip,os,browser,expires_at,region,passkey_id,passkey_skipped)
+       VALUES($1,$2,$3,$4,$5,$6,$7,now()+$8::bigint*interval '1 second',$9,$10,$11)")
+       .bind(&sid).bind(id).bind(device).bind(remember).bind(ip(h)).bind(os).bind(browser).bind(ttl).bind(head(h,"x-dn7-region"))
+       .bind(proof.passkey).bind(proof.skipped).execute(&mut *tx).await?;
     history::login(s, h, &mut tx, id).await?;
+    locale::remember_login(&mut tx, h, id).await?;
     sqlx::query("INSERT INTO audit(user_id,action,ip,detail) VALUES($1,'login',$2,$3)")
         .bind(id)
         .bind(ip(h))
@@ -271,7 +286,7 @@ async fn issue_with_registration(
     let pending = if email.is_empty() {
         None
     } else {
-        mail::start_email(s, &me, email).await.ok()
+        mail::start_email(s, h, &me, email).await.ok()
     };
     let mut response=Json(json!({"status":"ok","user":me,"codes":backup,"verify_email":pending,"email_pending":!email.is_empty()&&pending.is_none()})).into_response();
     set_cookie(s, response.headers_mut(), "session", &raw, ttl);
@@ -294,21 +309,25 @@ async fn issue_with_registration(
 async fn finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     crate::auth::guest(&s, &h).await?;
     let t = s.take("restore", field(&v, "ticket")).await?;
-    if field(&t, "device") != device_info(&h).0 {
-        return Err(denied());
-    }
-    let id = number(&t, "id")?;
-    let ver = number(&t, "ver")?;
+    let proof: auth::Login = serde_json::from_value(t).map_err(|_| invalid_ticket())?;
+    proof.require_browser(&s, &h)?;
+    let (id, ver) = (proof.id, proof.ver);
     {
         let r=sqlx::query("UPDATE users SET deleting_at=NULL WHERE id=$1 AND auth_version=$2 AND deleting_at>now()-interval '15 days' AND removed_at IS NULL")
             .bind(id).bind(ver).execute(&s.pool).await?;
         if r.rows_affected() != 1 {
             return Err(invalid_ticket());
         }
-        s.audit(Some(id), "account.restored", None, ip(&h), json!({}))
-            .await?;
+        s.audit(
+            Some(id),
+            "account.restored",
+            None,
+            ip(&h),
+            json!({"language":locale::language(&h)}),
+        )
+        .await?;
     }
-    issue(&s, &h, id, ver, flag(&t, "remember")).await
+    issue(&s, &h, proof).await
 }
 pub fn routes() -> Router<State> {
     Router::new()

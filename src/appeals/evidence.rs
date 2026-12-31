@@ -10,11 +10,10 @@ pub(super) struct Target {
     pub auth_version: i64,
     pub email: Option<String>,
     pub totp: Option<String>,
-    pub keys: bool,
     pub created_at: DateTime<Utc>,
 }
 pub(super) async fn target(s: &State, login: &str) -> Result<Option<Target>> {
-    Ok(sqlx::query_as("SELECT id,auth_version,email,totp,EXISTS(SELECT FROM security_keys WHERE user_id=u.id) keys,created_at
+    Ok(sqlx::query_as("SELECT id,auth_version,email,totp,created_at
         FROM users u WHERE (id=$1 OR lower(username)=lower($2)) AND NOT owner AND removed_at IS NULL
         AND deleting_at IS NULL AND (banned_until IS NULL OR banned_until<=now()) ORDER BY (id=$1) DESC LIMIT 1")
         .bind(login.parse::<i64>().unwrap_or(-1)).bind(login).fetch_optional(&s.pool).await?)
@@ -88,7 +87,7 @@ pub(super) async fn proof(
             return Ok(Some("otp"));
         }
     }
-    if user.email.as_deref() == Some(contact) && user.totp.is_none() && !user.keys {
+    if user.email.as_deref() == Some(contact) && user.totp.is_none() {
         return Ok(Some("email"));
     }
     Ok(None)

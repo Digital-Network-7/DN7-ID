@@ -1,3 +1,4 @@
+pub(crate) use crate::locale::email::Template;
 use crate::*;
 use axum::{extract::State as S, routing::post};
 use lettre::{
@@ -21,20 +22,35 @@ pub fn unavailable() -> Error {
         "暂未配置邮件服务，请联系站主管理员",
     )
 }
-pub async fn queue(s: &State, uid: i64, to: &str, title: &str, message: &str) -> Result<()> {
-    queue_on(&s.pool, s, uid, to, title, message).await
+pub(crate) async fn login_code(
+    s: &State,
+    h: &HeaderMap,
+    uid: i64,
+    to: &str,
+    code: &str,
+) -> Result<()> {
+    localized(
+        &s.pool,
+        s,
+        uid,
+        to,
+        locale::language(h),
+        Template::LoginCode(code),
+    )
+    .await
 }
-pub(crate) async fn queue_on<'e>(
+pub(crate) async fn localized<'e>(
     db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     s: &State,
     uid: i64,
     to: &str,
-    title: &str,
-    message: &str,
+    language: &str,
+    template: Template<'_>,
 ) -> Result<()> {
     if s.cfg.smtp.is_none() {
         return Err(unavailable());
     }
+    let (title, message) = template.render(language);
     let id = Uuid::new_v4();
     let sealed = s.seal(
         &format!("mail:{id}"),
@@ -64,44 +80,72 @@ pub(crate) async fn proof_mail(
     s.rate("verify-address", email, 5, 1800).await?;
     s.rate("verify-mail-source", ip(h), 12, 1800).await?;
     let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+    let language = locale::language(h);
     let token = s
         .ticket(
             kind,
-            &json!({"bind":risk::binding(s,h)?,"email":email,"login":login,"code":hash(&code)}),
+            &json!({"bind":risk::binding(s,h)?,"email":email,"login":login,"code":hash(&code),"language":language}),
             300,
         )
         .await?;
-    let title = if kind == "signup" {
-        "DN7 ID 注册验证"
+    let template = if kind == "signup" {
+        Template::Signup(&code)
     } else {
-        "DN7 ID 申诉邮箱验证"
+        Template::Contact(&code)
     };
-    queue_on(
-        &s.pool,
-        s,
-        0,
-        email,
-        title,
-        &format!("验证码 {code}，5 分钟内有效。请勿将验证码转交他人。"),
-    )
-    .await?;
+    localized(&s.pool, s, 0, email, language, template).await?;
     Ok(token)
 }
+fn mail_expired() -> Error {
+    bad("本次邮箱验证已失效，请重新获取验证码。")
+}
+
+fn mail_code_error(changing: bool, attempts: i64, status: StatusCode) -> Error {
+    if attempts >= 5 {
+        return Error(
+            status,
+            "verification_limit",
+            "验证码尝试次数已用完，请重新获取验证码。",
+        );
+    }
+    Error(
+        status,
+        if status == StatusCode::UNAUTHORIZED {
+            "invalid_credentials"
+        } else {
+            "invalid_request"
+        },
+        if changing {
+            "原邮箱或新邮箱的验证码不正确，请核对后重试。"
+        } else {
+            "邮箱验证码不正确，请重新输入。"
+        },
+    )
+}
+
 pub(crate) async fn verify_mail(s: &State, h: &HeaderMap, kind: &str, v: &Value) -> Result<Value> {
     let token = required(v, "email_ticket", 64)?;
-    s.rate("mail-proof-attempts", token, 5, 300).await?;
     let proof = s
         .lookup(kind, token, false)
         .await?
-        .ok_or_else(invalid_ticket)?;
-    if field(&proof, "bind") != risk::binding(s, h)?
-        || !equal(field(&proof, "code"), &hash(field(v, "email_code")))
-    {
-        return Err(bad("邮箱验证码无效或已过期"));
+        .ok_or_else(mail_expired)?;
+    if field(&proof, "bind") != risk::binding(s, h)? {
+        return Err(mail_expired());
     }
-    s.take(kind, token).await
+    let attempts = s.rate("mail-proof-attempts", token, 5, 300).await?;
+    if !equal(field(&proof, "code"), &hash(field(v, "email_code"))) {
+        return Err(mail_code_error(false, attempts, StatusCode::BAD_REQUEST));
+    }
+    s.lookup(kind, token, true).await?.ok_or_else(mail_expired)
 }
-pub async fn send(s: &State, id: Uuid, uid: i64, kind: &str, payload: &str) -> anyhow::Result<()> {
+pub async fn send(
+    s: &State,
+    id: Uuid,
+    uid: i64,
+    kind: &str,
+    payload: &str,
+    language: Option<&str>,
+) -> anyhow::Result<()> {
     let cfg = s
         .cfg
         .smtp
@@ -122,23 +166,13 @@ pub async fn send(s: &State, id: Uuid, uid: i64, kind: &str, payload: &str) -> a
         else {
             return Ok(());
         };
-        let action = match payload {
-            "login" => "账号完成登录",
-            "login.failed" => "发生未成功的登录尝试",
-            "security.login_check" => "本次异常登录需要额外验证，如非本人操作，请立即修改密码",
-            "security.compromised" => {
-                "已收到账号被盗报告，所有设备均已退出。请从可信设备重置密码并核对验证方式"
-            }
-            "password.changed" => "密码已更新",
-            "email.changed" => "绑定邮箱已更新",
-            "account.pending" => "账号已申请注销",
-            "account.restored" => "已撤销注销申请",
-            "security.code_used" => "已使用一枚一次性恢复码",
-            "security.codes_changed" => "已重新生成恢复码，原有恢复码已失效",
-            "security.recovered" => "账号已完成安全恢复",
-            _ => "二次验证方式已变更",
-        };
-        json!({"to":email,"subject":"DN7 ID 账号安全通知","body":format!("{action}。若非本人操作，请前往 {}/account/security 查看设备并保护账号。",s.cfg.issuer)})
+        let url = format!("{}/account/security", s.cfg.issuer);
+        let (title, body) = Template::Notice {
+            action: payload,
+            url: &url,
+        }
+        .render(language.unwrap_or("zh-CN"));
+        json!({"to":email,"subject":title,"body":body})
     };
     let message = Message::builder()
         .from(cfg.from.parse()?)
@@ -158,7 +192,12 @@ pub async fn send(s: &State, id: Uuid, uid: i64, kind: &str, payload: &str) -> a
     Ok(())
 }
 
-pub async fn start_email(s: &State, me: &session::Viewer, to: &str) -> Result<Value> {
+pub async fn start_email(
+    s: &State,
+    h: &HeaderMap,
+    me: &session::Viewer,
+    to: &str,
+) -> Result<Value> {
     let to = valid_mail(to)?;
     s.rate("mail-start", &me.id.to_string(), 5, 600).await?;
     s.rate("mail-recipient", &to, 5, 1800).await?;
@@ -178,25 +217,10 @@ pub async fn start_email(s: &State, me: &session::Viewer, to: &str) -> Result<Va
     };
     let ticket=s.ticket("email",&json!({"id":me.id,"version":me.auth_version,"sid":me.sid,"to":to,"code":hash(&code),"old":hash(&old)}),600).await?;
     let mut tx = s.pool.begin().await?;
-    queue_on(
-        &mut *tx,
-        s,
-        me.id,
-        &to,
-        "DN7 ID 邮箱验证",
-        &format!("绑定邮箱的验证码为 {code}，10 分钟内有效。请勿转发。"),
-    )
-    .await?;
+    let language = locale::language(h);
+    localized(&mut *tx, s, me.id, &to, language, Template::Bind(&code)).await?;
     if let Some(addr) = &me.email {
-        queue_on(
-            &mut *tx,
-            s,
-            me.id,
-            addr,
-            "DN7 ID 更换邮箱验证",
-            &format!("更换邮箱的原邮箱验证码为 {old}，10 分钟内有效。若非本人操作，请保护账号。"),
-        )
-        .await?;
+        localized(&mut *tx, s, me.id, addr, language, Template::Change(&old)).await?;
     }
     tx.commit().await?;
     Ok(json!({"ticket":ticket,"old_required":me.email.is_some()}))
@@ -204,24 +228,32 @@ pub async fn start_email(s: &State, me: &session::Viewer, to: &str) -> Result<Va
 async fn email_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     account::fresh(&s, &h, &me, &v).await?;
-    Ok(Json(start_email(&s, &me, field(&v, "email")).await?))
+    Ok(Json(start_email(&s, &h, &me, field(&v, "email")).await?))
 }
 async fn email_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let t = required(&v, "ticket", 90)?;
-    s.rate("email-attempt", t, 5, 600).await?;
     let data = s
         .lookup("email", t, false)
         .await?
-        .ok_or_else(invalid_ticket)?;
+        .ok_or_else(mail_expired)?;
     if field(&data, "sid") != me.sid
         || number(&data, "version")? != me.auth_version
-        || !equal(field(&data, "code"), &hash(field(&v, "code")))
-        || !equal(field(&data, "old"), &hash(field(&v, "old_code")))
+        || number(&data, "id")? != me.id
     {
-        return Err(incorrect());
+        return Err(mail_expired());
     }
-    s.take("email", t).await?;
+    let attempts = s.rate("email-attempt", t, 5, 600).await?;
+    let matches_new = equal(field(&data, "code"), &hash(field(&v, "code")));
+    let matches_old = equal(field(&data, "old"), &hash(field(&v, "old_code")));
+    if !(matches_new & matches_old) {
+        return Err(mail_code_error(
+            me.email.is_some(),
+            attempts,
+            StatusCode::UNAUTHORIZED,
+        ));
+    }
+    s.lookup("email", t, true).await?.ok_or_else(mail_expired)?;
     let mut tx = s.pool.begin().await?;
     appeals::ensure_clear(&mut tx, me.id).await?;
     sqlx::query("UPDATE users SET email=$2,auth_version=auth_version+1 WHERE id=$1 AND auth_version=$3 RETURNING id")
@@ -240,8 +272,9 @@ async fn request_reset(
     db: &mut sqlx::PgConnection,
     login: &str,
     admin: bool,
+    h: &HeaderMap,
 ) -> Result<()> {
-    let row=sqlx::query("SELECT id,auth_version,email FROM users WHERE removed_at IS NULL AND deleting_at IS NULL AND (id=$1 OR lower(username)=lower($2) OR lower(email)=lower($2)) FOR UPDATE")
+    let row=sqlx::query("SELECT id,auth_version,email,last_language AS language FROM users WHERE removed_at IS NULL AND deleting_at IS NULL AND (id=$1 OR lower(username)=lower($2) OR lower(email)=lower($2)) FOR UPDATE")
         .bind(login.parse::<i64>().unwrap_or(-1)).bind(login).fetch_optional(&mut *db).await?;
     let Some(r) = row else {
         if admin {
@@ -265,17 +298,10 @@ async fn request_reset(
         )
         .await?;
     let url = format!("{}/reset#ticket={ticket}", s.cfg.issuer);
-    queue_on(
-        db,
-        s,
-        id,
-        to,
-        "DN7 ID 重置密码",
-        &format!(
-            "请在 15 分钟内打开以下一次性链接重置密码。\n\n{url}\n\n若非本人操作，请忽略此邮件。"
-        ),
-    )
-    .await
+    let language = r
+        .get::<Option<&str>, _>("language")
+        .unwrap_or_else(|| if admin { "en" } else { locale::language(h) });
+    localized(db, s, id, to, language, Template::Reset(&url)).await
 }
 async fn forgot(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let login = required(&v, "login", 254)?;
@@ -285,7 +311,7 @@ async fn forgot(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
         .await?;
     if s.cfg.smtp.is_some() {
         let mut tx = s.pool.begin().await?;
-        request_reset(&s, &mut tx, login, false).await?;
+        request_reset(&s, &mut tx, login, false, &h).await?;
         tx.commit().await?;
     }
     Ok(Json(json!({"ok":true,"mail":s.cfg.smtp.is_some()})))
@@ -293,21 +319,19 @@ async fn forgot(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
 async fn reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     s.rate("reset", ip(&h), 20, 600).await?;
     let t = required(&v, "ticket", 90)?;
-    let data = s
-        .lookup("recover", t, false)
-        .await?
-        .ok_or_else(invalid_ticket)?;
+    let expired = || bad("密码重置链接已失效，请重新申请。");
+    let data = s.lookup("recover", t, false).await?.ok_or_else(expired)?;
     let id = number(&data, "id")?;
     let ver = number(&data, "version")?;
     let username=sqlx::query_scalar::<_,String>("SELECT username FROM users WHERE id=$1 AND auth_version=$2 AND removed_at IS NULL AND deleting_at IS NULL")
-        .bind(id).bind(ver).fetch_optional(&s.pool).await?.ok_or_else(invalid_ticket)?;
+        .bind(id).bind(ver).fetch_optional(&s.pool).await?.ok_or_else(expired)?;
     let ph = s.password_hash(auth::password(&v)?, &username).await?;
-    s.take("recover", t).await?;
+    s.lookup("recover", t, true).await?.ok_or_else(expired)?;
     if data["contact"].is_string() {
         appeals::recover(&s, &h, &data, t, &ph).await?;
         return Ok(Json(json!({"ok":true,"recovered":true})));
     }
-    account::change_password(&s, id, ver, &ph, ip(&h)).await?;
+    account::change_password(&s, id, ver, &ph, &h).await?;
     Ok(ok())
 }
 async fn admin_reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
@@ -318,7 +342,7 @@ async fn admin_reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resu
     }
     s.rate("admin-reset", &id.to_string(), 3, 600).await?;
     let mut tx = s.pool.begin().await?;
-    request_reset(&s, &mut tx, &id.to_string(), true).await?;
+    request_reset(&s, &mut tx, &id.to_string(), true, &h).await?;
     sqlx::query("INSERT INTO audit(user_id,action,target,ip) VALUES($1,'admin.reset',$2,$3)")
         .bind(me.id)
         .bind(id.to_string())

@@ -138,7 +138,7 @@ async fn rotate(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM security_keys WHERE user_id=$1")
+    sqlx::query("DELETE FROM passkeys WHERE user_id=$1")
         .bind(id)
         .execute(&mut *tx)
         .await?;

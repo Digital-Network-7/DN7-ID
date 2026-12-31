@@ -1,3 +1,4 @@
+import {Select} from './Select'
 import {useState, type FormEvent} from 'react'
 import {ArrowUpRight, Play, Terminal} from 'lucide-react'
 import {Clip, Notice, Spinner} from './ui'
@@ -52,14 +53,14 @@ export function Demo({origin,type}:{origin:string;type:AppType}){
       </div>
       <div className="doc-fields">
         <label className="field">模拟接口
-          <select value={endpoint} disabled={busy} onChange={e=>{choose(e.target.value as Endpoint);select('success');clear()}}>
+          <Select value={endpoint} disabled={busy} onChange={e=>{choose(e.target.value as Endpoint);select('success');clear()}}>
             {Object.entries(endpoints).map(([key,label])=><option value={key} key={key}>{label} · {key}</option>)}
-          </select>
+          </Select>
         </label>
         <label className="field">响应场景
-          <select value={scenario} disabled={busy||cases.length===1} onChange={e=>{select(e.target.value as Scenario);clear()}}>
+          <Select value={scenario} disabled={busy||cases.length===1} onChange={e=>{select(e.target.value as Scenario);clear()}}>
             {cases.map(k=><option key={k} value={k}>{outcomes[k]} · {k}</option>)}
-          </select>
+          </Select>
         </label>
       </div>
       {hasScopes&&<fieldset disabled={busy}>

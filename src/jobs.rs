@@ -31,7 +31,7 @@ pub async fn clean(s: &State) -> Result<usize> {
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM security_keys WHERE user_id=$1")
+        sqlx::query("DELETE FROM passkeys WHERE user_id=$1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -54,6 +54,7 @@ pub async fn clean(s: &State) -> Result<usize> {
         sqlx::query("UPDATE names SET user_id=NULL,expires_at=coalesce(expires_at,now()+interval '90 days') WHERE user_id=$1").bind(id).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM appeals a USING users u WHERE u.id=$1 AND lower(a.login) IN (lower(u.username),lower(u.email),u.id::text)").bind(id).execute(&mut *tx).await?;
         sqlx::query("UPDATE users SET username=NULL,nickname='用户已注销',avatar=NULL,email=NULL,password_hash=NULL,totp=NULL,totp_counter=-1,
+             language=NULL,timezone=NULL,last_language=NULL,
              auth_version=auth_version+1,ban_reason=NULL,banned_until=NULL,removed_at=now(),deleting_at=NULL,renamed_at=NULL,handle=gen_random_uuid() WHERE id=$1")
             .bind(id).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO audit(user_id,action) VALUES($1,'account.removed')")
@@ -102,6 +103,7 @@ async fn run(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
 #[derive(sqlx::FromRow)]
 struct Event {
     id: Uuid,
+    language: Option<String>,
     client_id: Option<String>,
     user_id: i64,
     kind: String,
@@ -168,7 +170,15 @@ impl Event {
                 "application did not acknowledge delivery"
             );
         } else {
-            mail::send(s, self.id, self.user_id, &self.kind, &self.payload).await?;
+            mail::send(
+                s,
+                self.id,
+                self.user_id,
+                &self.kind,
+                &self.payload,
+                self.language.as_deref(),
+            )
+            .await?;
         }
         Ok(Delivery::Acknowledged)
     }
@@ -177,7 +187,7 @@ async fn claim(s: &State) -> Result<Option<Event>> {
     let next=sqlx::query_as::<_,Event>("UPDATE outbox SET state='sending',attempt=attempt+1,due=now()
        WHERE id=(SELECT id FROM outbox WHERE state='queued' AND due<=now()
            AND (client_id IS NOT NULL OR kind<>'account.removed') ORDER BY due FOR UPDATE SKIP LOCKED LIMIT 1)
-       RETURNING id,client_id,coalesce(user_id,0) AS user_id,kind,payload,attempt,created_at").fetch_optional(&s.pool).await?;
+       RETURNING id,client_id,coalesce(user_id,0) AS user_id,kind,payload,language,attempt,created_at").fetch_optional(&s.pool).await?;
     Ok(next)
 }
 async fn dispatch(s: &State, event: Event) -> Result<()> {
@@ -256,19 +266,26 @@ async fn report(
     h: HeaderMap,
     axum::extract::Query(p): axum::extract::Query<List>,
 ) -> Result<Json<Value>> {
-    s.admin(&h).await?;
+    let me = s.admin(&h).await?;
+    let batch = p.scroll::<pagination::JobKey>(&s, me.id, "jobs")?;
+    let (at, id) = batch.after.unzip();
     if p.view == "manual" {
-        let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'client_id',payload::jsonb->>'client_id',
+        let items=sqlx::query_as("SELECT jsonb_build_object('id',id,'client_id',payload::jsonb->>'client_id',
             'name',payload::jsonb->>'name','product',payload::jsonb->>'product','subject',payload::jsonb->>'subject',
-            'at',created_at,'state',state,'kind',kind,'result',cleanup_result) FROM outbox
+            'at',created_at,'state',state,'kind',kind,'result',cleanup_result), (created_at,id) FROM outbox
             WHERE kind='account.removed' AND client_id IS NULL AND state IN ('waiting','failed')
-            ORDER BY created_at,id LIMIT 31 OFFSET $1").bind(p.offset()).fetch_all(&s.pool).await?;
-        return Ok(page(items, &p));
+            AND ($3::timestamptz IS NULL OR (created_at,id) > ($3,$4))
+            ORDER BY created_at,id LIMIT $2 OFFSET $1")
+            .bind(batch.offset()).bind(batch.limit()).bind(at).bind(id).fetch_all(&s.pool).await?;
+        return batch.response(items);
     }
-    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'client_id',CASE WHEN kind='account.removed'
+    let items=sqlx::query_as("SELECT jsonb_build_object('id',id,'client_id',CASE WHEN kind='account.removed'
         AND client_id IS NULL THEN payload::jsonb->>'client_id' ELSE client_id END,
-        'manual',kind='account.removed' AND client_id IS NULL,'kind',kind,'state',state,'at',created_at,'finished_at',finished_at,'attempt',attempt,'result',cleanup_result) FROM outbox ORDER BY created_at DESC,id DESC LIMIT 31 OFFSET $1").bind(p.offset()).fetch_all(&s.pool).await?;
-    Ok(page(items, &p))
+        'manual',kind='account.removed' AND client_id IS NULL,'kind',kind,'state',state,'at',created_at,'finished_at',finished_at,'attempt',attempt,'result',cleanup_result), (created_at,id)
+        FROM outbox WHERE $3::timestamptz IS NULL OR (created_at,id) < ($3,$4)
+        ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $1")
+        .bind(batch.offset()).bind(batch.limit()).bind(at).bind(id).fetch_all(&s.pool).await?;
+    batch.response(items)
 }
 pub(crate) fn valid_cleanup(result: &str) -> bool {
     matches!(

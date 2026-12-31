@@ -34,15 +34,23 @@ pub(super) async fn list(
     Query(p): Query<List>,
 ) -> Result<Json<Value>> {
     let me = s.admin(&h).await?;
-    let rows=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'login',login,'user_id',user_id,
+    let batch = p.scroll::<pagination::AppealKey>(&s, me.id, "appeals")?;
+    let after = batch.after;
+    let rows=sqlx::query_as("SELECT jsonb_build_object('id',id,'login',login,'user_id',user_id,
          'state',state,'created_at',created_at,'handled_at',handled_at,'due',due,'score',score,'possible',possible,
-         'competition',(SELECT count(*) FROM appeals b WHERE b.user_id=a.user_id AND b.handled_at IS NULL AND b.state<>'scheduled'))
+         'competition',(SELECT count(*) FROM appeals b WHERE b.user_id=a.user_id AND b.handled_at IS NULL AND b.state<>'scheduled')),
+         ((state='disputed'),(state='pending'),created_at,id)
       FROM appeals a WHERE (CASE $1 WHEN 'all' THEN true WHEN 'history' THEN handled_at IS NOT NULL
       ELSE handled_at IS NULL AND state<>'scheduled' END)
-      AND ($2='' OR lower(login)=lower($2) OR user_id::text=$2 OR id::text=$2)
-      ORDER BY (state='disputed') DESC,(state='pending') DESC,created_at DESC,id DESC LIMIT 31 OFFSET $3")
-      .bind(&p.view).bind(p.q.trim()).bind(p.offset()).fetch_all(&s.pool).await?;
-    let mut result = page(rows, &p);
+      AND ($2='' OR lower(login)=lower($2) OR user_id::text=$2
+           OR (length($2)=8 AND left(id::text,8)=lower($2))
+           OR (length($2)=36 AND id::text=lower($2)))
+      AND ($5::bool IS NULL OR ((state='disputed'),(state='pending'),created_at,id) < ($5,$6,$7,$8))
+      ORDER BY (state='disputed') DESC,(state='pending') DESC,created_at DESC,id DESC LIMIT $4 OFFSET $3")
+      .bind(&p.view).bind(p.q.trim()).bind(batch.offset()).bind(batch.limit())
+      .bind(after.map(|k|k.0)).bind(after.map(|k|k.1)).bind(after.map(|k|k.2)).bind(after.map(|k|k.3))
+      .fetch_all(&s.pool).await?;
+    let mut result = batch.response(rows)?;
     result.0["unlocked_until"] = json!(expires(&s, &me).await?);
     Ok(result)
 }
@@ -111,10 +119,11 @@ async fn approval(
     if competing {
         return Err(conflict("有其他待审申请或异议，请先对比资料并处理争议"));
     }
-    let current: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id=$1")
-        .bind(uid)
-        .fetch_one(&mut **tx)
-        .await?;
+    let (current, language): (Option<String>, String) =
+        sqlx::query_as("SELECT email,coalesce(last_language,'en') FROM users WHERE id=$1")
+            .bind(uid)
+            .fetch_one(&mut **tx)
+            .await?;
     if !flag(v, "verified") {
         return Err(bad("同意前请确认已核实该用户的申诉资料"));
     }
@@ -124,11 +133,16 @@ async fn approval(
         let token = s
             .ticket("appeal-objection", &json!({"id":id,"user":uid}), 48 * 3600)
             .await?;
-        let body = format!(
-            "您的账号有一份申诉已通过初审。24 小时后我们将发送恢复链接。如非本人操作，请立即在账号安全页提出异议，或打开以下链接确认异议。\n\n{}/appeal#object={token}\n\n请勿转发此链接。",
-            s.cfg.issuer
-        );
-        mail::queue_on(&mut **tx, s, uid, &to, "DN7 ID 账号申诉通知", &body).await?;
+        let url = format!("{}/appeal#object={token}", s.cfg.issuer);
+        mail::localized(
+            &mut **tx,
+            s,
+            uid,
+            &to,
+            &language,
+            mail::Template::Objection(&url),
+        )
+        .await?;
     }
     Ok(())
 }

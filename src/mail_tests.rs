@@ -1,5 +1,7 @@
 //! No network delivery. Read only messages produced inside this isolated test.
 use crate::{Config, State, app, config::Mail};
+#[path = "locale/tests.rs"]
+mod locale;
 include!("../tests/support/local.rs");
 async fn pending(s: &State, uid: i64, receiver: &str, subject: &str) -> String {
     let items = sqlx::query_as::<_, (Uuid, String)>(
@@ -51,6 +53,14 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     let uid = registered["user"]["id"].as_i64().unwrap();
     assert!(registered["user"]["email"].is_null());
     let text = pending(&f.state, uid, first, "DN7 ID 邮箱验证").await;
+    let wrong = b
+        .post(
+            "account/email/finish",
+            json!({"ticket":registered["verify_email"]["ticket"],"code":"invalid"}),
+            401,
+        )
+        .await;
+    assert_eq!(wrong["reason"], "email_code_incorrect");
     b.post(
         "account/email/finish",
         json!({"ticket":registered["verify_email"]["ticket"],"code":digits(&text)}),
@@ -58,6 +68,37 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     )
     .await;
     assert_eq!(b.get("session", 200).await["user"]["email"], first);
+    // Exhaustion cannot be bypassed by submitting the correct code later.
+    let limited = b
+        .post(
+            "account/email/start",
+            json!({"password":PASSWORD,"email":"limited@example.invalid"}),
+            200,
+        )
+        .await;
+    let proof = pending(&f.state, uid, "limited@example.invalid", "DN7 ID 邮箱验证").await;
+    let previous = pending(&f.state, uid, first, "DN7 ID 更换邮箱验证").await;
+    for index in 1..=5 {
+        let rejected = b
+            .post(
+                "account/email/finish",
+                json!({"ticket":limited["ticket"],"code":"invalid"}),
+                401,
+            )
+            .await;
+        let expected = if index == 5 {
+            "email_limit"
+        } else {
+            "email_change_incorrect"
+        };
+        assert_eq!(rejected["reason"], expected);
+    }
+    b.post(
+        "account/email/finish",
+        json!({"ticket":limited["ticket"],"code":digits(&proof),"old_code":digits(&previous)}),
+        429,
+    )
+    .await;
     let change = b
         .post(
             "account/email/start",
@@ -68,6 +109,19 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     assert_eq!(change["old_required"], true);
     let old = pending(&f.state, uid, first, "DN7 ID 更换邮箱验证").await;
     let new = pending(&f.state, uid, second, "DN7 ID 邮箱验证").await;
+    for pair in [
+        (digits(&old).to_string(), "invalid".to_string()),
+        ("invalid".to_string(), digits(&new).to_string()),
+    ] {
+        let wrong = b
+            .post(
+                "account/email/finish",
+                json!({"ticket":change["ticket"],"old_code":pair.0,"code":pair.1}),
+                401,
+            )
+            .await;
+        assert_eq!(wrong["reason"], "email_change_incorrect");
+    }
     b.post(
         "account/email/finish",
         json!({"ticket":change["ticket"],"old_code":digits(&old),"code":digits(&new)}),
@@ -75,6 +129,14 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     )
     .await;
     assert_eq!(b.get("session", 200).await["user"]["email"], second);
+    let reused = b
+        .post(
+            "account/email/finish",
+            json!({"ticket":change["ticket"],"old_code":digits(&old),"code":digits(&new)}),
+            400,
+        )
+        .await;
+    assert_eq!(reused["reason"], "email_expired");
     b.post("auth/logout", json!({}), 200).await;
     sqlx::query("INSERT INTO audit(user_id,action,ip) SELECT $1,'login.failed','local' FROM generate_series(1,3)")
        .bind(uid).execute(&f.state.pool).await.unwrap();
@@ -107,6 +169,14 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     );
     assert!(b.get("session", 200).await["user"].is_null());
     let text = pending(&f.state, uid, second, "DN7 ID 登录验证").await;
+    let wrong = b
+        .post(
+            "auth/mail_check",
+            json!({"ticket":risk["ticket"],"code":"invalid"}),
+            401,
+        )
+        .await;
+    assert_eq!(wrong["reason"], "login_code_incorrect");
     b.post(
         "auth/mail_check",
         json!({"ticket":risk["ticket"],"code":digits(&text)}),

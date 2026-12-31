@@ -64,6 +64,7 @@ export function CodeFlow(props:Context){
   const form='grant_type=authorization_code&code=CODE&redirect_uri=https%3A%2F%2Fapp.example.org%2Fcallback&code_verifier=VERIFIER'
   return <>
     <h3>1. 发起授权</h3>
+    <p>DN7 ID 托管密码和通行密钥（Passkey）登录，并按账号设置和登录风险处理二次验证。两种登录方式共用授权码流程。应用只需处理回调，无需接收密码、动态码或通行密钥凭据。</p>
     <p>后端为每次登录独立生成随机 <code>state</code>、<code>nonce</code> 和 <code>code_verifier</code>，将它们与当前会话、原页面绑定。用 PKCE S256 计算 <code>code_challenge</code>。下例中的大写变量和示例回调需替换。</p>
     <Example title="浏览器顶层跳转 · GET 或表单 POST" value={base+'/authorize'+query}/>
     <p>verifier 使用 43 至 128 个 URL 非保留字符。对其 ASCII 字节做 SHA-256，再以无填充的 Base64URL 编码得到 challenge。授权请求有效 10 分钟。{internal?'内部应用必须提供 state。需要直接打开注册页时添加 screen_hint=signup。':'请求必须包含管理员指定的全部必需范围。请始终发送并核对 state。'}</p>
@@ -92,13 +93,15 @@ export function ClaimsGuide({type}:{type:AppType}){
     <p>内部应用通过准入后按请求自动获准。默认范围为 <code>openid profile groups logout</code>。请只请求业务实际需要的资料。</p>
     <Definitions rows={[
       ['openid','sub 是十进制数字 ID 字符串，id 是对应数值。另有 preferred_username、nickname、picture、email_verified 和 mfa_enabled。数字 ID 请使用 64 位整数或十进制字符串保存。'],
-      ['groups','只包含与本应用准入相关的身份组，每项有 id、code、name。应用自己决定具体操作权限。'],
+      ['groups','当前用户全部有效身份组，包含未用于准入的组。以后新建的组也会在用户加入后自动出现。按 code 排序，每项仅含 id（UUID）、code 和 name。无组时返回 []。已过期的资格在查询时排除，不返回到期时间。'],
       ['email','完整已验证邮箱 email，未绑定时为 null。'],
       ['registered','返回注册时间 registered_at。'],
       ['profile.write','申请后可修改统一昵称和头像，保存前仍须用户确认。'],
       ['contacts.read','仅可查询与本应用有关联的用户的公开资料。'],
       ['logout','允许发起当前浏览器的统一退出，由 DN7 ID 提示确认。']
     ]}/>
+    <p>管理后台应用配置中的 <code>groups</code> 只控制登录准入。所有新旧内部应用都能在 UserInfo 成功响应和令牌内省的 <code>active=true</code> 响应中读取 <code>groups</code>。失效或拒绝响应及 ID 令牌均不含该字段。</p>
+    <p>在「接口测试」中选择内部应用，用户资料和令牌检查两个成功场景返回相同的示例身份组。</p>
   </>:<>
     <p>请求的范围以空格分隔。使用令牌响应中的实际 <code>scope</code>，避免假定所有可选项都已获准。缺少可选资料时仍应允许登录。</p>
     <Definitions rows={[
@@ -117,7 +120,10 @@ export function SessionGuide(props:Context){
     <p>在后端发送表单 POST，使用与换码相同的客户端认证方式。访问令牌最长有效 15 分钟，且受 DN7 ID 登录状态、授权和准入规则约束。</p>
     <Example title="实时鉴权" value={'POST '+base+'/introspect\nContent-Type: application/x-www-form-urlencoded\nAuthorization: Basic BASE64_CREDENTIALS\n\ntoken=ACCESS_TOKEN'}/>
     <p>仅在 <code>active=true</code> 时校验 <code>iss</code>、<code>client_id</code>、<code>sub</code>、<code>exp</code>、<code>scope</code>{internal?' 和 sid':''}，再判断本站业务权限。检查失败或服务不可达时暂停受保护操作，不能用旧 ID 令牌证明当前权限。</p>
-    {internal?<><h3>续期和登录同步</h3>
+    {internal?<><h3>DN7 Drive 如何区分普通功能和管理操作</h3>
+      <p>只登记一个内部应用，选择「所有登录用户」（<code>policy=open</code>）。每次管理操作前，Drive 后端从本次内省结果的 <code>groups</code> 中精确匹配 <code>code</code> 为 <code>admin</code> 的组或预设的管理员组 UUID，无需再请求 UserInfo。</p>
+      <p>仅判断 <code>groups.length &gt; 0</code> 会误放行其他组的成员。用户失去管理员组资格后，拒绝管理操作，保留普通登录。</p>
+      <h3>续期和登录同步</h3>
       <p>真实交互可在检查表单中附加 <code>activity=true</code>。未记住时最多 12 小时、空闲 30 分钟，记住后最多 30 天、空闲 7 天，先到者生效。轮询和续期不计入交互。</p>
       <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。合并并发请求，成功后一次替换两枚令牌。重复换码或重用旧刷新令牌会使该链失效。响应丢失时重新授权。</p>
       <p>访客页可在静默请求中附加 <code>dn7_watch=true</code>。收到观察票据后由后端保管，使用 Basic 认证，每 20 至 30 秒向 <code>/oauth/watch</code> POST 表单字段 <code>watch</code>。若 <code>changed=true</code>，停止轮询并重新发起授权。票据有效 12 小时，不能证明用户身份。</p>
@@ -125,7 +131,7 @@ export function SessionGuide(props:Context){
       <p>引导浏览器 GET 或表单 POST 到 <code>{issuer}/logout</code>。推荐传 <code>id_token_hint</code>、<code>client_id</code>、已登记的 <code>post_logout_redirect_uri</code> 和一次性 <code>state</code>。回调时再次校验 state。有效的旧会话提示不会结束新登录。</p>
       <p>也可携带 Bearer 令牌向 <code>/api/v1/app/logout</code> POST 空 JSON 对象，收到 <code>status=confirm</code> 后在顶层打开 <code>url</code>。确认链接有效 5 分钟。确认后退出当前浏览器内的 DN7 ID 和内部应用，其他设备不受影响。</p>
     </>:<>
-      <p>授权应用不发刷新令牌，调用检查接口不会延长 DN7 ID 登录。身份组仅由服务端检查。用户失去准入后检查结果为 <code>{'{"active":false}'}</code>。敏感操作应逐次检查，无法实时检查的网站只在下次认证时确认准入。</p>
+      <p>授权应用不发刷新令牌，调用检查接口不会延长 DN7 ID 登录。DN7 ID 检查身份组准入，授权应用的 UserInfo 和令牌内省均不返回 <code>groups</code>。用户失去准入后检查结果为 <code>{'{"active":false}'}</code>。敏感操作应逐次检查，无法实时检查的网站只在下次认证时确认准入。</p>
       <h3>网站独立退出</h3>
       <p>退出时清除本站会话和保存的令牌，保持 DN7 ID 登录。再次登录由用户点击发起。若 DN7 ID 有效且所需资料均已决定，通常会直接返回网站。</p>
       <p>DN7 ID 退出或过期后访问令牌失效，已建的本站会话由网站自行管理。用户整体撤销后相关令牌和待换授权码失效，下一次登录须重新授权。</p>
@@ -141,7 +147,7 @@ export function Extensions(){
     <details className="doc-more"><summary>修改资料、查询用户与账号中心</summary>
       <p>修改统一资料前先取得本人确认，说明内部应用和获得对应授权的网站会在下次读取时取得新资料。账号安全设置由 DN7 ID 处理。</p>
       <Definitions rows={[
-        ['POST /api/v1/app/profile','需 profile.write。JSON 提交 nickname 和 confirmed=true。'],
+        ['POST /api/v1/app/profile','需 profile.write。JSON 提交 nickname 和 confirmed=true。昵称去除首尾空白后须为 1 至 40 个 Unicode 码点，不能包含控制字符。'],
         ['POST /api/v1/app/avatar','需 profile.write。发送图片原始字节，最大 2 MiB，附带 X-DN7-Confirmed: 1。发送空内容恢复默认头像。'],
         ['GET /api/v1/app/users/{id}','需 contacts.read。仅返回关联用户的 id、nickname 和 picture。'],
         ['POST /api/v1/app/account-link','JSON 提交 section、已登记的 return_uri 和一次性 state。顶层打开响应 url，有效 30 分钟。section 可选 overview、profile、security、devices、grants、history、delete。overview 与 profile 都打开个人资料，可修改昵称和头像。修改用户名请传 security。返回时检查 state 和 dn7_result（done 或 cancelled），然后重新鉴权。']
@@ -151,6 +157,7 @@ export function Extensions(){
       <p>后端退出通知使用已登记的公网 HTTPS 443 接口，接收表单 <code>logout_token</code>。按 JWKS 验证 RS256 签名、类型 logout+jwt、iss、aud、iat、exp 及 events 中的 <code>http://schemas.openid.net/event/backchannel-logout</code>。拒绝含 nonce 的通知，以 jti 去重，按 sid 和 sub 清理会话。完成或重复收到时返回 200。自然到期不投递通知。</p>
       <p>业务事件单独向已登记的 HTTPS 443 地址投递。以通知签名密钥对时间戳、英文句点和原始请求体依次做 HMAC-SHA256，按十六进制恒定时间比对 <code>X-DN7-Signature</code>，检查 <code>X-DN7-Time</code> 的时间差。按事件 id 去重，持久接收后返回 2xx。最多尝试 8 次。</p>
       <p>事件包含 id、type、user_id、at 和 data。处理 profile.updated、grant.changed、access.changed、session.revoked 和 account.removed。两条通知渠道可能同时到达，重复处理应当安全。</p>
+      <p>增减成员、清理过期资格或组改名时，DN7 ID 向受影响用户授权过的所有内部应用发送 <code>access.changed</code>，已撤销的授权除外。通过 Webhook 或轮询接收，<code>data</code> 为空对象 <code>{'{}'}</code>。按 <code>user_id</code> 重新检查令牌和业务权限，不要直接退出用户。资格到期立即失效，无需等待通知。</p>
       <p>使用 Basic 认证调用 <code>GET /oauth/events</code>，每批最多 100 条。处理后向同一地址 POST 表单 <code>event_id</code>。注销即使已成功推送，也须提交 <code>result</code>，取值为 deleted、anonymized、no_data、retained_by_law 或 failed。</p>
     </details>
   </>

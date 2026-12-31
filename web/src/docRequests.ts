@@ -4,6 +4,12 @@ export function docType(search:string):AppType{
   return new URLSearchParams(search).get('type')==='internal'?'internal':'authorized'
 }
 
+// Only the public guide type belongs in a shared link, never the admin URL.
+export function publicGuidePath(frameURL?:string){
+  const type=frameURL?new URL(frameURL).searchParams.get('type'):null
+  return type==='internal'||type==='authorized'?'/docs?type='+type:'/docs'
+}
+
 export function discoveryPath(type:AppType){
   return (type==='internal'?'':'/oidc')+'/.well-known/openid-configuration'
 }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {docType,mockPath,runMock,readIssuer,scenarios} from '../src/docRequests.ts'
+import {docType,publicGuidePath,mockPath,runMock,readIssuer,scenarios} from '../src/docRequests.ts'
 
 test('use the configured public issuer even behind a development proxy, without session cookies',async()=>{
  const requested:string[]=[]
@@ -19,6 +19,14 @@ test('use the configured public issuer even behind a development proxy, without 
    await assert.rejects(()=>readIssuer('authorized',async()=>Response.json({issuer})))
  }
 })
+test('sharing the current guide keeps only its public integration type',()=>{
+ assert.equal(publicGuidePath(),'/docs')
+ assert.equal(publicGuidePath('https://id.dn7.cn/docs'),'/docs')
+ assert.equal(publicGuidePath('https://id.dn7.cn/docs?type=internal&other=ignored#test'),'/docs?type=internal')
+ assert.equal(publicGuidePath('http://localhost:17170/docs?type=authorized'),'/docs?type=authorized')
+ assert.equal(publicGuidePath('https://id.dn7.cn/docs?type=unknown'),'/docs')
+})
+
 test('sample URLs only contain documented selections and switches clear incompatible scenarios',()=>{
  assert.equal(mockPath('authorized','userinfo','success',['profile','email']),'/api/v1/mock?app_type=authorized&endpoint=userinfo&scenario=success&scope=openid+profile+email')
  assert.ok(mockPath('internal','userinfo','denied',[]).endsWith('scope=openid'))

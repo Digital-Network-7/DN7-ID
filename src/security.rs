@@ -1,11 +1,14 @@
 use crate::account::fresh;
+use crate::session::Viewer;
 use crate::*;
 use axum::{extract::State as S, routing::post};
 use sqlx::Row;
 use webauthn_rs::prelude::{
-    CredentialID, PublicKeyCredential, RegisterPublicKeyCredential, SecurityKey,
-    SecurityKeyAuthentication, SecurityKeyRegistration,
+    CredentialID, DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyRegistration,
+    PublicKeyCredential, RegisterPublicKeyCredential, WebauthnError,
 };
+
+type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
 async fn start_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
@@ -18,234 +21,425 @@ async fn start_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resul
     )
     .await
 }
+
+fn check_session(ticket: &Value, me: &Viewer) -> Result<()> {
+    if field(ticket, "sid") != me.sid
+        || number(ticket, "ver")? != me.auth_version
+        || number(ticket, "id")? != me.id
+    {
+        return Err(invalid_ticket());
+    }
+    Ok(())
+}
+
+// Lock the account before credentials. Revalidate the original session and
+// account revision after waiting, including during concurrent revocations.
+async fn lock_account(tx: &mut Tx<'_>, me: &Viewer) -> Result<(Option<Uuid>, bool)> {
+    appeals::ensure_clear(tx, me.id).await?;
+    sqlx::query_as("SELECT se.passkey_id,se.passkey_skipped FROM users u JOIN sessions se ON se.user_id=u.id
+        WHERE u.id=$1 AND u.auth_version=$2 AND se.sid=$3 AND se.expires_at>now()
+          AND se.last_seen>now()-CASE WHEN se.remembered THEN interval '7 days' ELSE interval '30 minutes' END
+          AND u.removed_at IS NULL AND u.deleting_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())
+        FOR UPDATE OF se")
+        .bind(me.id).bind(me.auth_version).bind(&me.sid).fetch_optional(&mut **tx).await?.ok_or_else(invalid_ticket)
+}
+
+async fn record(tx: &mut Tx<'_>, me: &Viewer, h: &HeaderMap, action: &str) -> Result<()> {
+    sqlx::query("INSERT INTO audit(user_id,action,ip) VALUES($1,$2,$3)")
+        .bind(me.id)
+        .bind(action)
+        .bind(ip(h))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+fn setup_limit() -> Error {
+    Error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "验证尝试次数已用完，请重新设置验证器。",
+    )
+}
+
 async fn finish_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    let data = s.take("enrol", field(&v, "ticket")).await?;
-    if field(&data, "sid") != me.sid || number(&data, "ver")? != me.auth_version {
-        return Err(denied());
-    }
+    let ticket = field(&v, "ticket");
+    let data = s
+        .lookup("enrol", ticket, false)
+        .await?
+        .ok_or_else(invalid_ticket)?;
+    check_session(&data, &me)?;
+    let attempts = s
+        .rate("enrol-attempts", ticket, 8, 600)
+        .await
+        .map_err(|e| {
+            if e.0 == StatusCode::TOO_MANY_REQUESTS {
+                setup_limit()
+            } else {
+                e
+            }
+        })?;
     let secret = hex::decode(field(&data, "secret")).map_err(|_| invalid_ticket())?;
     let step = crypto::timestep(
         &crypto::totp(secret.clone(), me.username.clone())?,
         field(&v, "otp"),
-    )?;
+    )
+    .map_err(|_| {
+        if attempts >= 8 {
+            setup_limit()
+        } else {
+            auth::wrong_otp()
+        }
+    })?;
     let protected = s.seal(&format!("totp:{}", me.id), &secret)?;
     let mut tx = s.pool.begin().await?;
-    appeals::ensure_clear(&mut tx, me.id).await?;
-    sqlx::query("UPDATE users SET totp=$1,totp_counter=$2,auth_version=auth_version+1 WHERE id=$3 AND auth_version=$4 RETURNING id")
-        .bind(protected).bind(step).bind(me.id).bind(me.auth_version).fetch_one(&mut *tx).await?;
+    let (_, signed_out) = lock_account(&mut tx, &me).await?;
+    s.take("enrol", ticket).await?;
+    sqlx::query("UPDATE users SET totp=$1,totp_counter=$2,auth_version=auth_version+1 WHERE id=$3")
+        .bind(protected)
+        .bind(step)
+        .bind(me.id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM sessions WHERE user_id=$1 AND sid<>$2")
         .bind(me.id)
         .bind(&me.sid)
         .execute(&mut *tx)
         .await?;
-    let response = codes::on_enrol(&s, &mut tx, &me).await?;
+    let mut response = codes::on_enrol(&s, &mut tx, &me).await?;
+    if signed_out {
+        response.0["signed_out"] = json!(true);
+    }
+    record(&mut tx, &me, &h, "security.totp").await?;
     tx.commit().await?;
-    s.audit(Some(me.id), "security.totp", None, ip(&h), json!({}))
-        .await?;
     Ok(response)
 }
-async fn remove_factor(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+
+async fn remove_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
+    if field(&v, "id") != "totp" || !me.totp_enabled {
+        return Err(bad("验证器未开启"));
+    }
+    if me.owner {
+        return Err(conflict("站主必须保留验证器"));
+    }
     fresh(&s, &h, &me, &v).await?;
     let mut tx = s.pool.begin().await?;
-    appeals::ensure_clear(&mut tx, me.id).await?;
-    let r=sqlx::query("SELECT owner,totp IS NOT NULL AS otp FROM users WHERE id=$1 AND auth_version=$2 FOR UPDATE")
-            .bind(me.id).bind(me.auth_version).fetch_one(&mut *tx).await?;
-    if field(&v, "id") == "totp" {
-        sqlx::query("UPDATE users SET totp=NULL,totp_counter=-1 WHERE id=$1")
-            .bind(me.id)
-            .execute(&mut *tx)
-            .await?;
-    } else {
-        let key = Uuid::parse_str(field(&v, "id")).map_err(|_| bad("安全密钥不存在"))?;
-        sqlx::query("DELETE FROM security_keys WHERE user_id=$1 AND id=$2 RETURNING id")
-            .bind(me.id)
-            .bind(key)
-            .fetch_one(&mut *tx)
-            .await?;
-    }
-    if r.get::<bool,_>("owner")&&!sqlx::query_scalar::<_,bool>("SELECT totp IS NOT NULL OR EXISTS (SELECT 1 FROM security_keys WHERE user_id=$1) FROM users WHERE id=$1").bind(me.id).fetch_one(&mut *tx).await?{
-        return Err(conflict("超级管理员至少要保留一种二次验证方式"))
-    }
-    sqlx::query("UPDATE users SET auth_version=auth_version+1 WHERE id=$1")
+    let (_, signed_out) = lock_account(&mut tx, &me).await?;
+    sqlx::query("UPDATE users SET totp=NULL,totp_counter=-1,auth_version=auth_version+1 WHERE id=$1 AND NOT owner RETURNING id")
+        .bind(me.id).fetch_one(&mut *tx).await?;
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id=$1")
         .bind(me.id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM recovery_codes WHERE user_id=$1 AND NOT EXISTS(SELECT 1 FROM security_keys WHERE user_id=$1)
-      AND NOT EXISTS(SELECT 1 FROM users WHERE id=$1 AND totp IS NOT NULL)").bind(me.id).execute(&mut *tx).await?;
+    record(&mut tx, &me, &h, "security.removed").await?;
     tx.commit().await?;
-    s.audit(Some(me.id), "security.removed", None, ip(&h), json!({}))
-        .await?;
-    Ok(ok())
+    Ok(Json(json!({"ok":true,"signed_out":signed_out})))
 }
-async fn keys(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
+
+async fn list(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'label',label,'created_at',created_at) FROM security_keys WHERE user_id=$1 ORDER BY created_at")
-        .bind(me.id).fetch_all(&s.pool).await?;
+    let items = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id',k.id,'label',k.label,'created_at',k.created_at,
+          'last_used_at',k.last_used_at,'skip_second',k.skip_second,
+          'current',coalesce(se.passkey_id=k.id,false),
+          'current_skipped',se.passkey_skipped AND se.passkey_id=k.id)
+         FROM passkeys k JOIN sessions se ON se.user_id=k.user_id AND se.sid=$2
+         WHERE k.user_id=$1 ORDER BY k.created_at,k.id",
+    )
+    .bind(me.id)
+    .bind(&me.sid)
+    .fetch_all(&s.pool)
+    .await?;
     Ok(Json(json!({"items":items})))
 }
-async fn key_data(s: &State, uid: i64) -> Result<Vec<SecurityKey>> {
-    sqlx::query_scalar::<_, Value>("SELECT data FROM security_keys WHERE user_id=$1")
-        .bind(uid)
-        .fetch_all(&s.pool)
-        .await?
-        .into_iter()
-        .map(|v| serde_json::from_value(v).map_err(|_| busy()))
-        .collect()
+
+fn full() -> Error {
+    bad("每个账号最多添加十把通行密钥")
 }
-async fn key_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+fn duplicate() -> Error {
+    conflict("这把通行密钥已添加，请使用其他通行密钥。")
+}
+fn missing() -> Error {
+    bad("通行密钥不存在或已移除")
+}
+fn add_failed() -> Error {
+    bad("通行密钥添加未完成，请重试。")
+}
+fn login_failed() -> Error {
+    Error(
+        StatusCode::UNAUTHORIZED,
+        "invalid_credentials",
+        "通行密钥验证未完成。请重试或使用密码登录。",
+    )
+}
+
+async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    fresh(&s, &h, &me, &v).await?;
-    let handle = sqlx::query_scalar::<_, Uuid>("SELECT handle FROM users WHERE id=$1")
-        .bind(me.id)
-        .fetch_one(&s.pool)
-        .await?;
-    let current = key_data(&s, me.id).await?;
-    if current.len() >= 10 {
-        return Err(bad("每个账号最多绑定十把安全密钥"));
+    if me.passkeys >= 10 {
+        return Err(full());
     }
+    fresh(&s, &h, &me, &v).await?;
+    let handle: Uuid =
+        sqlx::query_scalar("SELECT handle FROM users WHERE id=$1 AND auth_version=$2")
+            .bind(me.id)
+            .bind(me.auth_version)
+            .fetch_one(&s.pool)
+            .await?;
+    let current = sqlx::query_scalar::<_, sqlx::types::Json<Passkey>>(
+        "SELECT data FROM passkeys WHERE user_id=$1",
+    )
+    .bind(me.id)
+    .fetch_all(&s.pool)
+    .await?;
     let exclude: Vec<CredentialID> = current.iter().map(|k| k.cred_id().clone()).collect();
-    let (options, challenge) = s
+    let (options, state) = s
         .webauthn
-        .start_securitykey_registration(
-            handle,
-            &me.username,
-            &me.nickname,
-            Some(exclude),
-            None,
-            None,
-        )
+        .start_passkey_registration(handle, &me.username, &me.nickname, Some(exclude))
         .map_err(|_| busy())?;
+    // webauthn-rs requires UV but defaults to opportunistic discoverability.
+    // Request resident storage from both modern and older browsers.
+    let mut options = json!(options);
+    let selection = &mut options["publicKey"]["authenticatorSelection"];
+    selection["residentKey"] = json!("required");
+    selection["requireResidentKey"] = json!(true);
+    options["publicKey"]["timeout"] = json!(180000);
     let ticket = s
         .ticket(
-            "addkey",
-            &json!({"sid":me.sid,"ver":me.auth_version,"state":challenge}),
-            240,
+            "passkey-register",
+            &json!({
+                "id":me.id,"sid":me.sid,"ver":me.auth_version,"state":state
+            }),
+            180,
         )
         .await?;
     Ok(Json(json!({"ticket":ticket,"options":options})))
 }
-async fn key_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+
+async fn finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let label = required(&v, "label", 48)?;
-    let data = s.take("addkey", field(&v, "ticket")).await?;
-    if field(&data, "sid") != me.sid || number(&data, "ver")? != me.auth_version {
-        return Err(denied());
+    let data = s.take("passkey-register", field(&v, "ticket")).await?;
+    check_session(&data, &me)?;
+    let state: PasskeyRegistration = serde_json::from_value(data["state"].clone())?;
+    let response: RegisterPublicKeyCredential =
+        serde_json::from_value(v["credential"].clone()).map_err(|_| add_failed())?;
+    if response.type_ != "public-key"
+        || response.extensions.cred_props.as_ref().and_then(|p| p.rk) == Some(false)
+    {
+        return Err(add_failed());
     }
-    let state: SecurityKeyRegistration = serde_json::from_value(data["state"].clone())?;
-    let response: RegisterPublicKeyCredential = serde_json::from_value(v["credential"].clone())?;
     let key = s
         .webauthn
-        .finish_securitykey_registration(&response, &state)
-        .map_err(|_| incorrect())?;
-    let cred = crypto::enc(key.cred_id());
+        .finish_passkey_registration(&response, &state)
+        .map_err(|e| match e {
+            WebauthnError::CredentialAlreadyExists
+            | WebauthnError::CredentialExcludedFromRequest => duplicate(),
+            _ => add_failed(),
+        })?;
+    if key.cred_id().as_slice() != response.raw_id.as_slice() {
+        return Err(add_failed());
+    }
     let mut tx = s.pool.begin().await?;
-    appeals::ensure_clear(&mut tx, me.id).await?;
-    sqlx::query(
-        "UPDATE users SET auth_version=auth_version+1 WHERE id=$1 AND auth_version=$2 RETURNING id",
+    lock_account(&mut tx, &me).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE user_id=$1")
+        .bind(me.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if count >= 10 {
+        return Err(full());
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO passkeys(credential,user_id,label,data) VALUES($1,$2,$3,$4)
+        ON CONFLICT(credential) DO NOTHING",
     )
+    .bind(crypto::enc(key.cred_id()))
     .bind(me.id)
-    .bind(me.auth_version)
-    .fetch_one(&mut *tx)
+    .bind(label)
+    .bind(json!(key))
+    .execute(&mut *tx)
     .await?;
-    sqlx::query("INSERT INTO security_keys(credential,user_id,label,data) VALUES($1,$2,$3,$4)")
-        .bind(cred)
-        .bind(me.id)
-        .bind(label)
-        .bind(json!(key))
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id=$1 AND sid<>$2")
-        .bind(me.id)
-        .bind(&me.sid)
-        .execute(&mut *tx)
-        .await?;
-    let response = codes::on_enrol(&s, &mut tx, &me).await?;
+    if inserted.rows_affected() != 1 {
+        return Err(duplicate());
+    }
+    changed(&mut tx, &me, &h, "security.passkey_added").await?;
     tx.commit().await?;
-    s.audit(Some(me.id), "security.added", None, ip(&h), json!({}))
-        .await?;
-    Ok(response)
+    Ok(ok())
 }
 
-async fn verify_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let mut challenge = if !field(&v, "ticket").is_empty() {
-        auth::guest(&s, &h).await?;
-        let proof = s.take("second", field(&v, "ticket")).await?;
-        if field(&proof, "ip") != ip(&h) {
-            return Err(denied());
-        }
-        proof
-    } else {
-        let me = s.viewer(&h).await?;
-        json!({"id":me.id,"ver":me.auth_version,"sid":me.sid,"ip":ip(&h)})
-    };
-    let id = number(&challenge, "id")?;
-    s.rate("second", &id.to_string(), 8, 300).await?;
-    let (request, state) = s
-        .webauthn
-        .start_securitykey_authentication(&key_data(&s, id).await?)
-        .map_err(|_| incorrect())?;
-    challenge["state"] = json!(state);
-    let k = s.ticket("webauthn", &challenge, 180).await?;
-    Ok(Json(json!({"options":request,"ticket":k})))
+async fn changed(tx: &mut Tx<'_>, me: &Viewer, h: &HeaderMap, action: &str) -> Result<()> {
+    sqlx::query("UPDATE users SET auth_version=auth_version+1 WHERE id=$1")
+        .bind(me.id)
+        .execute(&mut **tx)
+        .await?;
+    record(tx, me, h, action).await
 }
-async fn verify_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
-    let data = s.take("webauthn", field(&v, "ticket")).await?;
-    if field(&data, "ip") != ip(&h) {
+
+async fn update(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let me = s.viewer(&h).await?;
+    let key = Uuid::parse_str(field(&v, "id")).map_err(|_| missing())?;
+    fresh(&s, &h, &me, &v).await?;
+    let mut tx = s.pool.begin().await?;
+    let (current, skipped) = lock_account(&mut tx, &me).await?;
+    let (label, enabled): (String, bool) = sqlx::query_as(
+        "SELECT label,skip_second FROM passkeys WHERE user_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(me.id)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(missing)?;
+    let mut signed_out = false;
+    match (v.get("label"), v.get("skip_second")) {
+        (Some(_), None) => {
+            let next = required(&v, "label", 48)?;
+            if next != label {
+                sqlx::query("UPDATE passkeys SET label=$3 WHERE user_id=$1 AND id=$2")
+                    .bind(me.id)
+                    .bind(key)
+                    .bind(next)
+                    .execute(&mut *tx)
+                    .await?;
+                changed(&mut tx, &me, &h, "security.passkey_renamed").await?;
+            }
+        }
+        (None, Some(Value::Bool(next))) => {
+            if *next && !me.totp_enabled {
+                return Err(conflict("请先开启验证器"));
+            }
+            if *next != enabled {
+                sqlx::query("UPDATE passkeys SET skip_second=$3 WHERE user_id=$1 AND id=$2")
+                    .bind(me.id)
+                    .bind(key)
+                    .bind(next)
+                    .execute(&mut *tx)
+                    .await?;
+                let action = if *next {
+                    "security.passkey_enabled"
+                } else {
+                    sqlx::query("DELETE FROM sessions WHERE user_id=$1 AND passkey_id=$2 AND passkey_skipped")
+                        .bind(me.id).bind(key).execute(&mut *tx).await?;
+                    signed_out = current == Some(key) && skipped;
+                    "security.passkey_disabled"
+                };
+                changed(&mut tx, &me, &h, action).await?;
+            }
+        }
+        _ => return Err(bad("请检查通行密钥设置")),
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true,"signed_out":signed_out})))
+}
+
+async fn remove(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let me = s.viewer(&h).await?;
+    let key = Uuid::parse_str(field(&v, "id")).map_err(|_| missing())?;
+    fresh(&s, &h, &me, &v).await?;
+    let mut tx = s.pool.begin().await?;
+    let (current, _) = lock_account(&mut tx, &me).await?;
+    let deleted = sqlx::query("DELETE FROM passkeys WHERE user_id=$1 AND id=$2")
+        .bind(me.id)
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() != 1 {
+        return Err(missing());
+    }
+    changed(&mut tx, &me, &h, "security.passkey_removed").await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true,"signed_out":current==Some(key)})))
+}
+
+async fn login_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    auth::login_gate(&s, &h, &v, 0).await?;
+    let (mut options, state) = s
+        .webauthn
+        .start_discoverable_authentication()
+        .map_err(|_| busy())?;
+    // This ceremony is explicit: only a button click should open the chooser.
+    options.mediation = None;
+    options.public_key.timeout = Some(180000);
+    let generation: i64 = sqlx::query_scalar("SELECT nextval('passkey_generation')")
+        .fetch_one(&s.pool)
+        .await?;
+    let ticket=s.ticket("passkey-login",&json!({
+        "bind":risk::binding(&s,&h)?,"remember":flag(&v,"remember"),"state":state,"generation":generation
+    }),180).await?;
+    Ok(Json(json!({"ticket":ticket,"options":options})))
+}
+
+async fn login_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+    auth::guest(&s, &h).await?;
+    let data = s.take("passkey-login", field(&v, "ticket")).await?;
+    let bind = risk::binding(&s, &h).map_err(|_| denied())?;
+    if field(&data, "bind") != bind {
         return Err(denied());
     }
-    let id = number(&data, "id")?;
-    let state: SecurityKeyAuthentication = serde_json::from_value(data["state"].clone())?;
-    let response: PublicKeyCredential = serde_json::from_value(v["credential"].clone())?;
+    let state: DiscoverableAuthentication = serde_json::from_value(data["state"].clone())?;
+    let response: PublicKeyCredential =
+        serde_json::from_value(v["credential"].clone()).map_err(|_| login_failed())?;
+    if response.type_ != "public-key" {
+        return Err(login_failed());
+    }
+    let (handle, credential) = s
+        .webauthn
+        .identify_discoverable_authentication(&response)
+        .map_err(|_| login_failed())?;
+    let mut tx = s.pool.begin().await?;
+    let (id,ver):(i64,i64)=sqlx::query_as("SELECT id,auth_version FROM users WHERE handle=$1
+        AND passkey_generation<$2 AND removed_at IS NULL AND (banned_until IS NULL OR banned_until<=now()) FOR UPDATE")
+        .bind(handle).bind(number(&data,"generation")?).fetch_optional(&mut *tx).await?.ok_or_else(login_failed)?;
+    let row = sqlx::query(
+        "SELECT id,data,skip_second FROM passkeys WHERE user_id=$1 AND credential=$2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(crypto::enc(credential))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(login_failed)?;
+    let key_id: Uuid = row.get("id");
+    let mut key: Passkey = serde_json::from_value(row.get("data")).map_err(|_| busy())?;
     let result = s
         .webauthn
-        .finish_securitykey_authentication(&response, &state)
-        .map_err(|_| incorrect())?;
-    let cred = crypto::enc(result.cred_id());
-    let mut tx = s.pool.begin().await?;
-    let raw = sqlx::query_scalar::<_, Value>(
-        "SELECT data FROM security_keys WHERE credential=$1 AND user_id=$2 FOR UPDATE",
-    )
-    .bind(&cred)
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let mut key: SecurityKey = serde_json::from_value(raw)?;
-    key.update_credential(&result).ok_or_else(incorrect)?;
-    sqlx::query("UPDATE security_keys SET data=$1 WHERE credential=$2 AND user_id=$3")
+        .finish_discoverable_authentication(&response, state, &[DiscoverableKey::from(&key)])
+        .map_err(|_| login_failed())?;
+    if !result.user_verified() {
+        return Err(login_failed());
+    }
+    key.update_credential(&result).ok_or_else(login_failed)?;
+    sqlx::query("UPDATE passkeys SET data=$1,last_used_at=now() WHERE id=$2")
         .bind(json!(key))
-        .bind(&cred)
-        .bind(id)
+        .bind(key_id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    if let Some(sid) = data["sid"].as_str() {
-        let me = s.viewer(&h).await?;
-        if me.sid != sid || me.auth_version != number(&data, "ver")? {
-            return Err(denied());
-        }
-        let proof = s
-            .ticket(
-                "keyproof",
-                &json!({"sid":sid,"ip":ip(&h),"ver":me.auth_version}),
-                90,
-            )
-            .await?;
-        Ok(Json(json!({"proof":proof})).into_response())
-    } else {
-        auth::guest(&s, &h).await?;
-        auth::second_complete(&s, &h, &data).await
-    }
+    auth::after_primary(
+        &s,
+        &h,
+        auth::Login {
+            id,
+            ver,
+            remember: flag(&data, "remember"),
+            bind,
+            login: None,
+            passkey: Some(key_id),
+            skipped: row.get("skip_second"),
+        },
+    )
+    .await
 }
+
 pub fn routes() -> Router<State> {
     Router::new()
         .route("/account/totp/start", post(start_totp))
         .route("/account/totp/finish", post(finish_totp))
-        .route("/account/keys", get(keys))
-        .route("/account/keys/start", post(key_start))
-        .route("/account/keys/finish", post(key_finish))
-        .route("/account/factors/remove", post(remove_factor))
-        .route("/auth/key/start", post(verify_start))
-        .route("/auth/key/finish", post(verify_finish))
+        .route("/account/factors/remove", post(remove_totp))
+        .route("/account/passkeys", get(list))
+        .route("/account/passkeys/start", post(start))
+        .route("/account/passkeys/finish", post(finish))
+        .route("/account/passkeys/update", post(update))
+        .route("/account/passkeys/remove", post(remove))
+        .route("/auth/passkey/start", post(login_start))
+        .route("/auth/passkey/finish", post(login_finish))
 }

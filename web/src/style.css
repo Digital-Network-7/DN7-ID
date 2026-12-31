@@ -303,6 +303,18 @@ main[data-workspace]:focus{outline:none}
 .admin-content{max-width:1536px;padding:34px clamp(24px,3vw,54px) 54px;margin:auto}
 .admin-content>.section-heading,.admin-content .section-stack>.between{flex-wrap:wrap;row-gap:16px}
 .admin-content .tabs{margin-bottom:4px}
+.admin-guide{height:100vh;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
+.admin-guide .admin-content{width:100%;max-width:none;min-height:0;margin:0;padding:0}
+.guide-view{height:100%;min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper);border-radius:0}
+.guide-link{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;padding:15px 20px;
+  color:var(--brand);border-bottom:1px solid var(--line);text-align:left
+}
+.guide-link:hover{background:var(--subtle)}
+.guide-link:focus-visible{outline-offset:-4px}
+.guide-link code{overflow-wrap:anywhere;user-select:all;-webkit-user-select:all;font-size:13px}
+.guide-view p[role=alert]{padding:8px 20px;color:var(--danger)}
+.guide-view iframe{width:100%;flex:1;min-height:0;border:0;display:block;background:var(--paper)}
 .metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
 .metric{padding:20px;color:var(--muted);font-size:13px}
 .metric strong{color:var(--text);font-size:30px;letter-spacing:-.04em;font-weight:610;font-variant-numeric:tabular-nums}
@@ -354,7 +366,7 @@ tbody tr:hover{background:var(--subtle)}
  .fold .sidebar-top{padding:0;justify-content:center}
  .fold .sidebar span,.fold .sidebar small,.fold .nav-category{display:none}
  .fold .sidebar nav{margin-top:20px}
- .fold .sidebar nav>div:nth-child(5){margin-top:24px}
+ .fold .sidebar .nav-break{margin-top:24px}
 }
 @media(max-width:1200px){
  .chart button:nth-child(even) small{display:none}
@@ -390,6 +402,7 @@ tbody tr:hover{background:var(--subtle)}
  .user-menu summary{gap:4px;padding-right:0}
  .account-main{width:calc(100% - 36px);padding-top:20px}
  .admin-content{padding:24px 18px 40px}
+ .guide-link{padding:13px 14px}
  .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
  .dashboard-row,.group-layout{grid-template-columns:minmax(0,1fr)}
  .group-list{max-height:260px}
@@ -526,4 +539,19 @@ tbody tr:hover{background:var(--subtle)}
   .app-card .actions{row-gap:14px}
   .association .setting{flex-wrap:wrap}
   .association .setting .grow{flex:1 1 50%}
+}
+/* Long translations need to wrap independently of the user's theme. */
+:root:not(:lang(zh)) :is(.primary,.secondary,.danger,.ghost,.check a,.badge){white-space:normal;overflow-wrap:anywhere}
+:root:not(:lang(zh)) .sidebar :is(a:not(.brand),button:not(.icon)){height:auto;min-height:44px;white-space:normal;overflow-wrap:anywhere}
+:root:not(:lang(zh)) .hero h2{font-size:clamp(25px,2.55vw,36px);overflow-wrap:anywhere}
+:root:not(:lang(zh)) .hero-bottom{flex-wrap:wrap}
+:root:not(:lang(zh)) .setting .actions{min-width:0;flex-shrink:1}
+:root:not(:lang(zh)) .admin-top .inline{min-width:0;overflow-wrap:anywhere}
+:root:not(:lang(zh)) .admin-top strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+:root:not(:lang(zh)) :is(.auth-panel,.card,.admin-content) h1{overflow-wrap:anywhere}
+@media(max-width:640px){
+  :root:not(:lang(zh)) :is(.card-title,.auth-panel .between,.end,.verify-line){flex-wrap:wrap}
+  :root:not(:lang(zh)) .split-setting{flex-wrap:wrap}
+  :root:not(:lang(zh)) .split-setting .grow{flex-basis:60%}
+  footer div{column-gap:14px}
 }

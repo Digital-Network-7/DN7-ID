@@ -12,7 +12,7 @@ const link=(href:string)=>({href:new URL(href,origin).href,target:'',rel:'',hasA
 
 test('signed-in account, management, detail and security tab links stay in one document',()=>{
   const paths=['/','/account/','/account/overview','/account/profile','/account/security','/account/devices',
-    '/account/grants','/account/history','/account/delete','/admin/','/admin/overview','/admin/apps',
+    '/account/grants','/account/history','/account/delete','/admin/','/admin/overview','/admin/docs','/admin/apps',
     '/admin/users','/admin/users/10001','/admin/groups','/admin/records','/admin/security','/admin/risk',
     '/admin/audit','/admin/settings','/terms','/privacy',
     ...['events','appeals','manual','jobs'].map(k=>'/admin/security?tab='+k)]

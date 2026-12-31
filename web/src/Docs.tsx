@@ -1,3 +1,4 @@
+import {RegistrationMark} from './ui'
 import {useEffect, useState} from 'react'
 import {ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Braces, Cable, CodeXml, FileCheck, Fingerprint, KeyRound, ListChecks, Play, ShieldCheck, Terminal, TriangleAlert} from 'lucide-react'
 import {Brand, Loading} from './ui'
@@ -43,16 +44,16 @@ function useSection(){
   return current
 }
 
-export function Guide({origin,type,retry}:{origin:string;type:AppType;retry?:()=>void}){
+export function Guide({origin,type,retry,embedded=false}:{origin:string;type:AppType;retry?:()=>void;embedded?:boolean}){
   const current=useSection()
   const visible=sections.filter(([id])=>type==='internal'||id!=='extensions')
-  return <div className="docs" id="top">
+  return <div className={embedded?'docs docs-embedded':'docs'} id="top">
     <a className="doc-skip" href="#start">跳到接入正文</a>
-    <header className="doc-bar"><div>
+    {!embedded&&<header className="doc-bar"><div>
       <div className="inline"><Brand/><span className="doc-label">技术文档</span></div>
       <div className="actions"><a href="#test" className="text-btn"><Play/>接口测试</a>
         <a className="doc-home" href="/">前往 DN7 ID<ArrowUpRight size={15}/></a></div>
-    </div></header>
+    </div></header>}
     <div className="doc-shell">
       <aside className="doc-index">
         <nav className="doc-switch" aria-label="接入类型">
@@ -78,7 +79,7 @@ export function Guide({origin,type,retry}:{origin:string;type:AppType;retry?:()=
             <h2 id={id+'-heading'}><Icon size={21}/>{label}</h2>
             <Section type={type} origin={origin}/>
           </section>)}
-        <footer><span><BookOpen size={15}/>DN7 ID 技术文档</span><a href="#top">返回顶部<ArrowUp size={15}/></a></footer>
+        <footer><span><BookOpen size={15}/>DN7 ID 技术文档</span>{!embedded&&<RegistrationMark/>}<a href="#top">返回顶部<ArrowUp size={15}/></a></footer>
       </main>
     </div>
   </div>
@@ -95,5 +96,5 @@ export default function Docs(){
     return ()=>{active=false}
   },[type,version])
   if(origin===undefined)return <Loading/>
-  return <Guide origin={origin||location.origin} type={type} retry={origin?undefined:()=>retry(v=>v+1)}/>
+  return <Guide embedded={window.self!==window.top} origin={origin||location.origin} type={type} retry={origin?undefined:()=>retry(v=>v+1)}/>
 }

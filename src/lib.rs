@@ -10,11 +10,13 @@ mod config;
 pub mod deploy;
 mod history;
 pub mod jobs;
+mod locale;
 mod mail;
 #[cfg(test)]
 mod mail_tests;
 mod oidc;
 mod outbound;
+mod pagination;
 pub mod recovery;
 mod risk;
 pub mod rules;
@@ -48,23 +50,8 @@ use tower_http::{compression::CompressionLayer, timeout::TimeoutLayer};
 use uuid::Uuid;
 use webauthn_rs::prelude::{Webauthn, WebauthnBuilder};
 
-#[derive(serde::Deserialize, Default)]
-#[serde(default)]
-struct List {
-    q: String,
-    page: u32,
-    view: String,
-}
-impl List {
-    fn offset(&self) -> i64 {
-        i64::from(self.page.max(1) - 1) * 30
-    }
-}
-fn page(mut rows: Vec<Value>, params: &List) -> Json<Value> {
-    let more = rows.len() > 30;
-    rows.truncate(30);
-    Json(json!({"items":rows,"page":params.page.max(1),"more":more}))
-}
+use pagination::{List, page};
+
 #[derive(Clone)]
 pub struct State {
     pub pool: PgPool,
@@ -240,6 +227,8 @@ async fn guard(
     let token_response = matches!(url, "/oauth/token" | "/oidc/token");
     let end_session = url == "/logout";
     let asset = url.starts_with("/assets/");
+    // Only the public guide may be framed by another DN7 ID page.
+    let guide = url == "/docs" && matches!(*req.method(), Method::GET | Method::HEAD);
     let machine = protocol || url.starts_with("/api/v1/app/");
     let write = !matches!(*req.method(), Method::GET | Method::HEAD);
     let browser_write = api && !machine && !end_session && write;
@@ -280,9 +269,16 @@ async fn guard(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    headers.insert("content-security-policy",HeaderValue::from_static("default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; font-src 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'"));
+    const CSP: &str = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; font-src 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'";
+    let (framing, policy) = if guide {
+        let policy = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'");
+        ("SAMEORIGIN", HeaderValue::from_str(&policy).unwrap())
+    } else {
+        ("DENY", HeaderValue::from_static(CSP))
+    };
+    headers.insert("x-frame-options", HeaderValue::from_static(framing));
+    headers.insert("content-security-policy", policy);
     if !st.cfg.local {
         headers.insert(
             "strict-transport-security",

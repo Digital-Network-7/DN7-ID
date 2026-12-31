@@ -3,10 +3,7 @@ use super::*;
 
 pub(super) async fn denial(s: &State, tx: &mut Tx<'_>, contact: &str, id: Uuid) -> Result<()> {
     if s.cfg.smtp.is_some() {
-        let msg = format!(
-            "申诉 {id} 未通过或已过期。若需要重新申请，请间隔 24 小时再试。请勿通过邮件发送密码或恢复码。"
-        );
-        mail::queue_on(&mut **tx, s, 0, contact, "DN7 ID 申诉结果", &msg).await?;
+        contact_mail(s, tx, id, 0, contact, mail::Template::Denied(id)).await?;
     }
     Ok(())
 }
@@ -27,11 +24,19 @@ async fn issue(
         )
         .await?;
     let url = format!("{}/reset#ticket={t}", s.cfg.issuer);
-    let body = format!(
-        "请在 15 分钟内打开以下一次性链接重置密码。\n\n{url}\n\n确认后会绑定当前邮箱、退出全部设备并移除原二次验证。请重新设置验证器或安全密钥。\n链接过期后可在 24 小时内前往 {}/appeal#resend={id} 重新获取。请勿转发。",
-        s.cfg.issuer
-    );
-    mail::queue_on(&mut **tx, s, uid, to, "DN7 ID 重置密码", &body).await?;
+    let resend = format!("{}/appeal#resend={id}", s.cfg.issuer);
+    contact_mail(
+        s,
+        tx,
+        id,
+        uid,
+        to,
+        mail::Template::Recovery {
+            url: &url,
+            resend: &resend,
+        },
+    )
+    .await?;
     sqlx::query("UPDATE appeals SET last_sent=now(),link_tag=$2,due=CASE WHEN state='waiting' THEN now()+interval '24 hours' ELSE due END,
          state='ready' WHERE id=$1").bind(id).bind(hash(&t)).execute(&mut **tx).await?;
     Ok(())
@@ -140,20 +145,21 @@ pub(crate) async fn recover(
     if changed.rows_affected() != 1 {
         return Err(invalid_ticket());
     }
-    let old: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id=$1")
-        .bind(uid)
-        .fetch_one(&mut *tx)
-        .await?;
+    let (old, language): (Option<String>, String) =
+        sqlx::query_as("SELECT email,coalesce(last_language,'en') FROM users WHERE id=$1")
+            .bind(uid)
+            .fetch_one(&mut *tx)
+            .await?;
     if let Some(prior) = old.filter(|email| email != contact) {
         history::remember(s, &mut tx, uid, "email", &prior).await?;
         if s.cfg.smtp.is_some() {
-            mail::queue_on(
+            mail::localized(
                 &mut *tx,
                 s,
                 uid,
                 &prior,
-                "DN7 ID 账号安全通知",
-                "您的账号已通过申诉完成恢复，原邮箱已解绑。如非本人操作，请联系站主。",
+                &language,
+                mail::Template::Unlinked,
             )
             .await?;
         }
@@ -162,7 +168,7 @@ pub(crate) async fn recover(
         WHERE id=$3 AND auth_version=$4 AND NOT owner AND removed_at IS NULL AND deleting_at IS NULL RETURNING id")
         .bind(ph).bind(contact).bind(uid).bind(version).fetch_one(&mut *tx).await?;
     history::clear_secrets(&mut tx, uid).await?;
-    sqlx::query("DELETE FROM security_keys WHERE user_id=$1")
+    sqlx::query("DELETE FROM passkeys WHERE user_id=$1")
         .bind(uid)
         .execute(&mut *tx)
         .await?;

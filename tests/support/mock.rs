@@ -79,6 +79,11 @@ async fn anonymous_samples_keep_data_public_and_separate() {
         let inspected = request(&f, &get("introspect"), 200).await;
         assert_eq!(payload["aud"], inspected["client_id"]);
         assert_eq!(inspected["active"], true);
+        assert_eq!(
+            inspected.get("groups"),
+            (mode == "internal").then_some(&internal["groups"])
+        );
+        assert!(payload.get("groups").is_none());
         assert_eq!(inspected["iss"], payload["iss"]);
         assert!(
             payload["iss"]

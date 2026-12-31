@@ -6,6 +6,7 @@ LEFT JOIN LATERAL (
     SELECT se.sid, se.ref AS reference, CASE WHEN c.app_type='internal' THEN se.user_id::text
                 ELSE pair.subject::text END AS subject, t.expires_at AS expires,
            membership.required, membership.matched,
+           CASE WHEN c.app_type='internal' THEN dn7_effective_groups(u.id) END AS groups,
            ARRAY(
                SELECT x FROM unnest(t.scopes) AS x
                WHERE c.app_type='internal' OR x='openid' OR x=ANY(g.approved)
@@ -15,14 +16,7 @@ LEFT JOIN LATERAL (
     JOIN users AS u ON u.id = se.user_id
     JOIN grants AS g ON g.user_id = u.id AND g.client_id = t.client_id
     LEFT JOIN pairwise_subjects AS pair ON pair.user_id=u.id AND pair.sector=c.sector
-    CROSS JOIN LATERAL (
-        SELECT count(*) AS required, count(m.user_id) AS matched
-        FROM client_roles AS r
-        LEFT JOIN memberships AS m
-          ON m.user_id = u.id AND m.role_id = r.role_id
-         AND (m.expires_at IS NULL OR m.expires_at > now())
-        WHERE r.client_id = c.id
-    ) AS membership
+    CROSS JOIN LATERAL dn7_admission_counts(c.id, u.id) AS membership
     WHERE t.digest = $1 AND t.client_id = c.id AND t.expires_at > now()
       AND g.revoked_at IS NULL AND c.required_scopes <@ g.approved AND c.required_scopes <@ t.scopes
       AND (c.app_type='internal' OR pair.subject IS NOT NULL)

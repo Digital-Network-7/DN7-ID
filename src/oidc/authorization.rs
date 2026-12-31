@@ -326,7 +326,7 @@ async fn process(
     if !cancel && q.prompt("select_account") && !flag(v, "selected") {
         return Ok(json!({"status":"select_account","app":info,"current":me.current}));
     }
-    if cancel || s.membership(c, me.id).await?.is_none() {
+    if cancel || !s.admits(c, me.id).await? {
         if let Some(key) = request {
             s.take("authorization", key).await?;
         }

@@ -3,7 +3,7 @@ import {renderToStaticMarkup} from 'react-dom/server'
 import {createElement} from 'react'
 import {test,after} from 'node:test'
 import assert from 'node:assert/strict'
-const server=await createServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
+const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
 after(async()=>{await server.close()})
 
 test('setup and registration forms distinguish first deployment from normal accounts',async()=>{
@@ -50,13 +50,21 @@ test('the application form keeps its type rules and leaves protocol addresses to
  const {AppForm}=await server.ssrLoadModule('/src/Apps.tsx')
  const form=(initial:Record<string,unknown>)=>renderToStaticMarkup(createElement(AppForm,{initial,save:()=>{},close:()=>{}}))
  assert.match(form({}),/value="authorized" selected=""/)
- assert.match(form({id:'registered',app_type:'internal'}),/不可更改/)
+ const internal=form({id:'registered',app_type:'internal'})
+ assert.match(internal,/不可更改/)
+ assert.match(internal,/全部有效身份组/)
+ assert.doesNotMatch(form({app_type:'authorized'}),/全部有效身份组/)
 })
 
 test('visitors can use both integration guides without an account or admin context',async()=>{
  const {Guide}=await server.ssrLoadModule('/src/Docs.tsx')
  const render=(type:string)=>renderToStaticMarkup(createElement(Guide,{type,origin:'https://id.example.org'}))
  const own=render('internal'),site=render('authorized')
+ const inline=renderToStaticMarkup(createElement(Guide,{type:'internal',origin:'https://id.example.org',embedded:true}))
+ assert.match(own,/前往 DN7 ID/)
+ assert.doesNotMatch(inline,/前往 DN7 ID|class="doc-bar"/)
+ assert.match(inline,/文档目录/)
+ assert.match(inline,/发送测试请求/)
  for(const page of [own,site]){
    assert.match(page,/技术文档/)
    assert.match(page,/href="\/docs\?type=internal"/)
@@ -95,7 +103,7 @@ test('only optional permissions can be withdrawn separately, internal associatio
  const render=(app_type:string)=>renderToStaticMarkup(createElement(Association,{
     app:{app_type,name:'站点',id:'example',active:true,required_scopes:['email'],approved:['email','registered']},revoke:()=>{}}))
  const own=render('internal')
- assert.match(own,/身份组/)
+ assert.match(own,/全部有效身份组/)
  assert.doesNotMatch(own,/撤销/)
  const partner=render('authorized')
  assert.match(partner,/必需/)
@@ -141,7 +149,8 @@ test('all account and management sections produce accessible navigation without 
  for(const section of ['overview','profile','security','devices','grants','history','delete']){
     const page=render(Account,section,false)
     assert.match(page,/aria-label="账号中心"/)
-    assert.match(page,/href="\/docs"/)
+    assert.doesNotMatch(page,/href="\/docs"/)
+    assert.match(page,/沪ICP备2026021336号/)
     assert.doesNotMatch(page,/href="\/admin/)
  }
  for(const page of [render(Account,'grants',false),render(Admin,'apps',true)]){
@@ -150,7 +159,7 @@ test('all account and management sections produce accessible navigation without 
  }
  assert.match(render(Account,'grants',false),/关联应用/)
  const manager=render(Admin,'apps',true)
- assert.ok(manager.includes('href="/docs"'))
+ assert.ok(manager.includes('href="/admin/docs"'))
  assert.ok(manager.indexOf('技术文档')<manager.indexOf('应用管理'))
  assert.doesNotMatch(manager,/签发方|接入地址|\.well-known|\/oauth\/authorize/)
  assert.match(render(Admin,'security',true),/注销处理/)
@@ -159,7 +168,7 @@ test('all account and management sections produce accessible navigation without 
  assert.match(render(Account,'delete',false),/授权网站可能仍保持登录/)
  assert.doesNotMatch(render(Account,'delete',false),/提交后所有设备将立即退出/)
  assert.doesNotMatch(render(Account,'delete',true),/<form/)
- for(const section of ['overview','users','groups','apps','records','security','risk','audit','settings']){
+ for(const section of ['overview','users','groups','docs','apps','records','security','risk','audit','settings']){
     const page=render(Admin,section,true)
     assert.match(page,/aria-label="管理菜单"/)
     assert.doesNotMatch(page,/主题设置|切换主题/)
@@ -231,13 +240,13 @@ test('two-factor actions match the password row while removal stays separate and
  const {default:Account}=await server.ssrLoadModule('/src/Account.tsx')
  const {Context}=await server.ssrLoadModule('/src/api.ts')
  const render=(owner:boolean,totp_enabled:boolean,keys:number)=>{
-   const user={id:owner?10001:10101,username:'Seabird',nickname:'小雨',keys,totp_enabled,owner}
+   const user={id:owner?10001:10101,username:'Seabird',nickname:'小雨',passkeys:keys,totp_enabled,owner}
    const page=renderToStaticMarkup(createElement(Context.Provider,{value:{session:{user,mail:true}}},createElement(Account,{user,section:'security'})))
    assert.doesNotMatch(page,/<h2>二次验证<\/h2>|<small>(?:未开启|已开启)<\/small>/)
    const section=page.split('<strong>登录密码</strong>')[1].split('账号被盗')[0]
    assert.doesNotMatch(section,/超级管理员必须开启|class="secondary"/)
    assert.doesNotMatch(section,/<button\b(?:(?!<\/button>)[\s\S])*?<button\b/)
-   assert.match(section,/<strong>安全密钥<\/strong>.*?class="actions">添加<\/div><svg[^>]*class="[^"]*\barrow\b/)
+   assert.match(section,/<strong>通行密钥<\/strong>.*?class="actions">添加<\/div><svg[^>]*class="[^"]*\barrow\b/)
    return section
  }
  const owner=render(true,true,0)
@@ -247,7 +256,8 @@ test('two-factor actions match the password row while removal stays separate and
  assert.doesNotMatch(off,/恢复码/)
  assert.match(off,/class="actions">设置<\/div><svg[^>]*class="[^"]*\barrow\b/)
  assert.doesNotMatch(off,/移除/)
- for(const page of [render(true,true,1),render(false,true,0)]){
+ assert.doesNotMatch(render(true,true,1),/>移除<\/button>/)
+ for(const page of [render(false,true,1),render(false,true,0)]){
    assert.match(page,/>移除<\/button>/)
    assert.match(page,/>更换<\/(?:div|button)><svg[^>]*class="[^"]*\barrow\b/)
  }
@@ -357,4 +367,75 @@ test('a completed verification never renders the pass ticket or a challenge answ
  const body=renderToStaticMarkup(createElement(HumanCheck,{check:{ready:true,step:{stage:'passed',ticket:'test-placeholder'}}}))
  assert.match(body,/安全验证已通过/)
  assert.doesNotMatch(body,/test-placeholder|<input|<button/)
+})
+
+test('menu fits narrow screens and dialogs, opens above the field and keeps native form semantics',async()=>{
+ const {Select,menuPosition}=await server.ssrLoadModule('/src/Select.tsx')
+ for(const [width,height] of [[320,610],[768,900],[1440,800]]){
+   const upper=menuPosition({left:width-140,width:120,top:height-80,bottom:height-40},width,height,600)
+   assert.equal(upper.top,'auto')
+   assert.ok(upper.left+upper.width<=width-8)
+   assert.ok(upper.maxHeight<=288)
+   const lower=menuPosition({left:22,width:200,top:20,bottom:62},width,height,200)
+   assert.equal(lower.top,68)
+   assert.equal(lower.left,22)
+ }
+ const markup=renderToStaticMarkup(createElement(Select,{name:'result',required:true,defaultValue:''},
+   createElement('option',{value:'',disabled:true},'请选择'),createElement('option',{value:'done'},'完成')))
+ assert.match(markup,/type="button"[^>]+role="combobox"/)
+ assert.equal(markup.match(/lucide-chevron-down/g)?.length,1)
+ assert.match(markup,/<select name="result"[^>]* required=""/)
+ assert.match(markup,/disabled="" selected=""/)
+})
+
+test('language changes apply only to UI labels and do not translate user or protocol data',async t=>{
+ const locale=await server.ssrLoadModule('/src/locale.ts')
+ const {Context}=await server.ssrLoadModule('/src/api.ts')
+ const {default:Account}=await server.ssrLoadModule('/src/Account.tsx')
+ const {Auth,Consent}=await server.ssrLoadModule('/src/Auth.tsx')
+ const profile={nickname:'账号安全',username:'example',created_at:'2026-01-01T21:36:00Z',id:10001,owner:true,totp_enabled:true,passkeys:2}
+ const site={name:'账号安全',domain:'example.org',app_type:'authorized'}
+ const doc={documentElement:{lang:''},title:'',querySelector:()=>null}
+ Object.assign(globalThis,{document:doc,location:new URL('http://localhost:17170/')})
+ const nav=Object.getOwnPropertyDescriptor(globalThis,'navigator')
+ const useBrowser=(tag:string)=>Object.defineProperty(globalThis,'navigator',{configurable:true,value:{languages:[tag],language:tag}})
+ const zone=Intl.DateTimeFormat().resolvedOptions().timeZone
+ t.after(async()=>{
+    useBrowser('zh-CN')
+    await locale.applyBrowserLocale()
+    if(nav)Object.defineProperty(globalThis,'navigator',nav)
+    else Reflect.deleteProperty(globalThis,'navigator')
+    Reflect.deleteProperty(globalThis,'document')
+    Reflect.deleteProperty(globalThis,'location')
+ })
+ for(const language of Object.keys(locale.languages)){
+   useBrowser(language)
+   await locale.applyBrowserLocale()
+   assert.equal(locale.timeZone,zone)
+   assert.equal(doc.documentElement.lang,language)
+   const render=(type:typeof Auth,props:object)=>renderToStaticMarkup(createElement(Context.Provider,{value:{session:{mail:true,user:type===Auth?null:profile}}},createElement(type,props)))
+   const html=render(Account,{user:profile,section:'overview'})
+   const login=render(Auth,{})
+   const consent=render(Consent,{request:{app:site,requested:['openid','email'],approved:[],scopes:['email'],required:[]},decide:()=>{}})
+   assert.ok(html.includes(locale.tr('个人资料')))
+   assert.doesNotMatch(html,/class="[^"]*preferences|role="combobox"|语言和时区|Language and time zone/)
+   assert.match(html,/title="账号安全"/)
+   assert.ok(consent.includes('账号安全'))
+   assert.ok(consent.includes('example.org'))
+   assert.ok(login.includes(locale.tr('使用通行密钥登录')))
+   assert.match(login,/沪ICP备2026021336号/)
+   assert.doesNotMatch(login,/href="\/docs"|安全密钥/)
+   assert.equal(locale.date(profile.created_at,true),new Intl.DateTimeFormat(language,{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(profile.created_at)))
+   if(language==='en'){
+      assert.match(html,/Profile/)
+      const {historyPath}=await server.ssrLoadModule('/src/history.ts')
+      const term=locale.tr('添加通行密钥')
+      const url=new URL(historyPath(2,term),'https://id.example/account/')
+      assert.equal(url.searchParams.get('q'),term)
+      assert.ok(url.searchParams.get('labels')?.includes('添加通行密钥'))
+      assert.doesNotMatch(login.replace('沪ICP备2026021336号',''),/\p{Script=Han}/u)
+      assert.doesNotMatch(locale.challengeText('依次点选圆环、菱形、三角形'),/\p{Script=Han}/u)
+      assert.doesNotMatch(locale.challengeText('数字依次为 1、2、3、4。请按顺序填写第 2、1、4、3 位数字。'),/\p{Script=Han}/u)
+   }
+ }
 })

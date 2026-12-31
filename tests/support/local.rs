@@ -7,12 +7,13 @@ use uuid::Uuid;
 
 const ORIGIN:&str = "http://localhost:7000";
 const PASSWORD:&str="Sky glass maple 7421";
-struct Browser { router:Router, device:&'static str, cookies:std::collections::BTreeMap<String,String> }
+struct Browser { router:Router, device:&'static str, language:&'static str, timezone:&'static str, cookies:std::collections::BTreeMap<String,String> }
 impl Browser {
-    fn new(router:Router)->Self { Self{router,device:"DN7 integration desktop",cookies:Default::default()} }
+    fn new(router:Router)->Self { Self{router,device:"DN7 integration desktop",language:"zh-CN",timezone:"Asia/Shanghai",cookies:Default::default()} }
     async fn request(&mut self,method:&str,path:&str,payload:Value)->(StatusCode,Value) {
         let request=Request::builder().uri(path).method(method)
             .header("Origin",ORIGIN).header("x-dn7-request","1")
+            .header("x-dn7-language",self.language).header("x-dn7-timezone",self.timezone)
             .header("user-agent",self.device)
             .header("cookie", self.cookies.iter().map(|(k,v)|format!("{k}={v}")).collect::<Vec<_>>().join("; "))
             .header("content-type","application/json")

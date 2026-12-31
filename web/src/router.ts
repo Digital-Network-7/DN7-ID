@@ -1,5 +1,6 @@
 import {createContext, startTransition, useContext, useLayoutEffect, useRef, useState} from 'react'
-import {bindWorkspace, createVisits, workspace, type View, type Route} from './navigation'
+import {switchArea} from './launch'
+import {areaDestination,bindWorkspace, createVisits, workspace, type View, type Route} from './navigation'
 import type {Session} from './api'
 
 export const RouteContext=createContext<View>({path:'/',search:'',revision:0})
@@ -27,7 +28,12 @@ export function useWorkspace(first:Route,signedIn:boolean,check:Check,accept:(se
     if(!workspace(first.path)&&!(signedIn&&first.path==='/register'))return
     const root=document.getElementById('root')!
     const visits=createVisits<Session>(
-      (next,force)=>signedIn?check(visible.current,next,force||!!visible.current.failed):undefined,
+      (next,force,revision)=>{
+        if(!signedIn)return
+        const from=visible.current
+        switchArea(areaDestination(from.path,next.path),revision)
+        return check(from,next,force||!!from.failed)
+      },
       (next,session)=>{
         if(next.failed){setPage(next);return}
         if(session)accept(session)

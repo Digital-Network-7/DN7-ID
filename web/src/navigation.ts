@@ -10,7 +10,7 @@ export function readRoute(url:Pick<Location,'pathname'|'search'>):Route{
   return {path:url.pathname.replace(/\/+$/,'')||'/',search:url.search}
 }
 const account=/^\/account(?:\/(?:overview|profile|security|devices|grants|history|delete))?$/
-const admin=/^\/admin(?:\/(?:overview|users(?:\/[1-9]\d{0,9})?|groups|apps|records|security|risk|audit|settings))?$/
+const admin=/^\/admin(?:\/(?:overview|users(?:\/[1-9]\d{0,9})?|groups|docs|apps|records|security|risk|audit|settings))?$/
 const tabQuery=/^\?tab=(events|appeals|manual|jobs)$/
 
 export function workspace(path:string){
@@ -18,6 +18,10 @@ export function workspace(path:string){
   if(admin.test(path))return 'admin'
   if(path==='/terms'||path==='/privacy')return 'legal'
   return null
+}
+export function areaDestination(from:string,to:string){
+  const a=workspace(from.replace(/\/+$/,'')||'/'),b=workspace(to.replace(/\/+$/,'')||'/')
+  return a==='account'&&b==='admin'||a==='admin'&&b==='account'?b:null
 }
 export function securityTab(search:string){
   return tabQuery.exec(search)?.[1]??'events'
@@ -83,7 +87,7 @@ export function sessionReader<T>(load:()=>Promise<T>){
 // The most recent click or history traversal owns the result. In particular,
 // a failed cross-area transition never makes its destination a trusted page.
 export function createVisits<T>(
-  check:(to:Route,retry:boolean)=>Promise<T>|undefined,
+  check:(to:Route,retry:boolean,revision:number)=>Promise<T>|undefined,
   display:(view:View,session?:T)=>void
 ){
   let revision=0,stopped=false
@@ -96,7 +100,7 @@ export function createVisits<T>(
     failed=undefined
     let session:T|undefined
     try{
-      const read=check(route,retry)
+      const read=check(route,retry,view.revision)
       if(read)session=await read
     }catch{
       if(current()){

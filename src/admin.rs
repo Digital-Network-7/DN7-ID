@@ -3,6 +3,7 @@ use axum::{extract::State as S, routing::post};
 use sqlx::Row;
 async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     s.admin(&h).await?;
+    let timezone = locale::timezone(&s, &h).await?;
     let data=sqlx::query_scalar::<_,Value>(
        "SELECT jsonb_build_object(
        'users',(SELECT count(*) FROM users WHERE removed_at IS NULL),
@@ -12,36 +13,42 @@ async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
        'pending',(SELECT count(*) FROM appeals WHERE state IN ('pending','disputed')),
        'failed_jobs',(SELECT count(*) FROM outbox WHERE state='failed'),
        'manual_jobs',(SELECT count(*) FROM outbox WHERE kind='account.removed' AND client_id IS NULL AND state IN ('waiting','failed')),
-       'trend',(SELECT jsonb_agg(jsonb_build_object('day',to_char(d,'MM/DD'),'count',n) ORDER BY d) FROM
-       (SELECT d,(SELECT count(*) FROM audit a WHERE a.action='login' AND a.at >= d AND a.at < d+interval '1 day') AS n
-       FROM generate_series(current_date-13,current_date,interval '1 day') d) AS activity),
+       'trend',(SELECT jsonb_agg(jsonb_build_object('date',d,'day',to_char(d,'MM/DD'),'count',n) ORDER BY d) FROM
+       (SELECT d,(SELECT count(*) FROM audit a WHERE a.action='login'
+         AND a.at >= (d::timestamp AT TIME ZONE $1)
+         AND a.at < ((d+1)::timestamp AT TIME ZONE $1)) AS n
+       FROM (SELECT (now() AT TIME ZONE $1)::date - i AS d FROM generate_series(0,13) i) days) AS activity),
        'recent',(SELECT coalesce(jsonb_agg(to_jsonb(a)),'[]') FROM
        (SELECT id,action,user_id,at FROM audit WHERE action<>'login' ORDER BY at DESC LIMIT 8) a))")
-       .fetch_one(&s.pool).await?;
+       .bind(timezone).fetch_one(&s.pool).await?;
     Ok(Json(data))
 }
 
 use axum::extract::{Path, Query};
 async fn users(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Json<Value>> {
-    s.admin(&h).await?;
+    let me = s.admin(&h).await?;
     let q = p.q.trim().to_ascii_lowercase();
     if q.len() > 254 {
         return Err(bad("查询过长"));
     }
-    let users=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'nickname',nickname,'avatar',avatar,'username',username,'owner',owner,
+    let batch = p.scroll::<pagination::NumberKey>(&s, me.id, "users")?;
+    let (at, id) = batch.after.unzip();
+    let users=sqlx::query_as("SELECT jsonb_build_object('id',id,'nickname',nickname,'avatar',avatar,'username',username,'owner',owner,
      'email_verified',email IS NOT NULL,'created_at',created_at,'pending',deleting_at IS NOT NULL,'banned',coalesce(banned_until>now(),false),
-     'mfa',totp IS NOT NULL OR EXISTS(SELECT 1 FROM security_keys WHERE user_id=u.id))
-     FROM users u WHERE removed_at IS NULL AND ($1='' OR id=$2 OR lower(username) LIKE $1||'%' OR lower(email)=$1 OR strpos(nickname,$1)>0)
-     ORDER BY created_at DESC,id LIMIT 31 OFFSET $3")
-     .bind(&q).bind(q.parse::<i64>().unwrap_or(-1)).bind(p.offset()).fetch_all(&s.pool).await?;
-    Ok(page(users, &p))
+     'mfa',totp IS NOT NULL), (created_at,id)
+     FROM users u WHERE removed_at IS NULL AND ($1='' OR id=$2 OR starts_with(lower(username),$1) OR lower(email)=$1 OR strpos(lower(nickname),lower($1))>0)
+     AND ($5::timestamptz IS NULL OR created_at < $5 OR (created_at=$5 AND id > $6))
+     ORDER BY created_at DESC,id LIMIT $4 OFFSET $3")
+     .bind(&q).bind(q.parse::<i64>().unwrap_or(-1)).bind(batch.offset()).bind(batch.limit())
+     .bind(at).bind(id).fetch_all(&s.pool).await?;
+    batch.response(users)
 }
 async fn detail(S(s): S<State>, h: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
     s.admin(&h).await?;
     let mut user=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'nickname',nickname,'username',username,'avatar',avatar,'owner',owner,
         'email',CASE WHEN email IS NOT NULL THEN left(email,1)||'***@***' END,
         'created_at',created_at,'deleting_at',deleting_at,'reason',ban_reason,'banned',coalesce(banned_until>now(),false),'until',banned_until,
-        'mfa',totp IS NOT NULL OR EXISTS(SELECT 1 FROM security_keys WHERE user_id=u.id),
+        'mfa',totp IS NOT NULL,
         'bans',(SELECT coalesce(jsonb_agg(to_jsonb(b)),'[]') FROM
          (SELECT at,action,detail->>'reason' AS reason,detail->>'until' AS until FROM audit
           WHERE target=u.id::text AND action IN ('admin.user.ban','admin.user.unban') ORDER BY at DESC,id DESC LIMIT 30) b),
@@ -51,14 +58,18 @@ async fn detail(S(s): S<State>, h: HeaderMap, Path(id): Path<i64>) -> Result<Jso
     Ok(Json(json!({"user":user})))
 }
 async fn audit(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Json<Value>> {
-    s.admin(&h).await?;
-    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'user_id',user_id,'action',action,'target',target,'at',at,'detail',detail)
+    let me = s.admin(&h).await?;
+    let batch = p.scroll::<pagination::NumberKey>(&s, me.id, "audit")?;
+    let (at, id) = batch.after.unzip();
+    let items=sqlx::query_as("SELECT jsonb_build_object('id',id,'user_id',user_id,'action',action,'target',target,'at',at,'detail',detail), (at,id)
        FROM audit WHERE CASE $1::text WHEN 'admin' THEN action LIKE 'admin.%' WHEN 'security' THEN action LIKE 'security.%' OR action='login.failed' OR action LIKE 'account.%' OR action LIKE 'password.%'
        WHEN 'auth' THEN action IN ('login','login.failed','register','authorization','authorization.denied','authorization.switch','grant.revoked') ELSE true END
-       AND ($2='' OR action LIKE '%'||$2||'%' OR user_id=$3 OR target=$2)
-       ORDER BY at DESC,id DESC LIMIT 31 OFFSET $4")
-        .bind(&p.view).bind(&p.q).bind(p.q.parse::<i64>().unwrap_or(-1)).bind(p.offset()).fetch_all(&s.pool).await?;
-    Ok(page(items, &p))
+       AND ($2='' OR strpos(action,$2)>0 OR user_id=$3 OR target=$2)
+       AND ($6::timestamptz IS NULL OR (at,id) < ($6,$7))
+       ORDER BY at DESC,id DESC LIMIT $5 OFFSET $4")
+        .bind(&p.view).bind(&p.q).bind(p.q.parse::<i64>().unwrap_or(-1)).bind(batch.offset()).bind(batch.limit())
+        .bind(at).bind(id).fetch_all(&s.pool).await?;
+    batch.response(items)
 }
 async fn reveal(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.admin(&h).await?;
@@ -107,6 +118,22 @@ async fn avatar(
     .await?;
     Ok(result)
 }
+async fn transfer_preview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
+    let me = s.admin(&h).await?;
+    let preview = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object(
+            'manual',m.manual AND (m.manual_expires_at IS NULL OR m.manual_expires_at>now()),
+            'manual_expires_at',m.manual_expires_at,
+            'apps',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'product',c.product,
+                'name',c.name,'environment',c.environment) ORDER BY c.product,c.name,c.environment),'[]')
+                FROM client_roles cr JOIN clients c ON cr.client_id=c.id WHERE cr.role_id=m.role_id))
+         FROM memberships m WHERE m.user_id=$1 AND m.automatic",
+    )
+    .bind(me.id)
+    .fetch_one(&s.pool)
+    .await?;
+    Ok(Json(preview))
+}
 async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.admin(&h).await?;
     let id = number(&v, "id")?;
@@ -119,9 +146,13 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
         .bind(me.id)
         .fetch_one(&mut *tx)
         .await?;
-    let user=sqlx::query("SELECT id,owner,deleting_at IS NOT NULL OR coalesce(banned_until>now(),false) AS blocked,
-       totp IS NOT NULL OR EXISTS(SELECT 1 FROM security_keys WHERE user_id=users.id) AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
-       .bind(id).fetch_one(&mut *tx).await?;
+    let user = sqlx::query(
+        "SELECT id,owner,deleting_at IS NOT NULL OR coalesce(banned_until>now(),false) AS blocked,
+       totp IS NOT NULL AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
     let mut notes = json!({});
     match action {
         "rename" => {
@@ -236,6 +267,7 @@ pub fn routes() -> Router<State> {
         .route("/admin/overview", get(overview))
         .route("/admin/users", get(users))
         .route("/admin/users/{id}", get(detail))
+        .route("/admin/users/transfer", get(transfer_preview))
         .route("/admin/users/change", post(change))
         .route(
             "/admin/users/{id}/avatar",

@@ -149,6 +149,14 @@ async fn account_security() {
         .await;
     assert_eq!(auth["status"], "second");
     assert!(user.get("session", 200).await["user"].is_null());
+    let used = user
+        .post(
+            "auth/second",
+            json!({"ticket":auth["ticket"],"otp":code}),
+            401,
+        )
+        .await;
+    assert_eq!(used["reason"], "otp_used");
     sqlx::query("UPDATE users SET totp_counter=-1 WHERE id=$1")
         .bind(id)
         .execute(&f.state.pool)
@@ -161,7 +169,7 @@ async fn account_security() {
     )
     .await;
     assert_eq!(user.get("session", 200).await["user"]["id"], id);
-    let uri=user.post("account/keys/start",json!({"password":PASSWORD,"otp":generator.generate((chrono::Utc::now().timestamp()+30) as u64)}),200).await;
+    let uri=user.post("account/passkeys/start",json!({"password":PASSWORD,"otp":generator.generate((chrono::Utc::now().timestamp()+30) as u64)}),200).await;
     assert!(
         uri["options"]["publicKey"]["challenge"]
             .as_str()
@@ -226,13 +234,7 @@ async fn private_app_grant_and_revocation() {
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let group = admin
-        .post(
-            "admin/groups",
-            json!({"code":"operator","name":"维护组"}),
-            200,
-        )
-        .await;
+    let group = roles::group(&mut admin, "operator").await;
     let gid = group["id"].as_str().unwrap();
     let redirect = "https://dist.example.org/callback";
     let spec = json!({"app_type":"internal","product":"分发服务","name":"管理端","environment":"production","policy":"any","groups":[gid],"enabled":true,"home":"https://dist.example.org/","callbacks":[redirect]});
@@ -780,7 +782,7 @@ async fn routine_service_contract() {
         .await;
     assert_eq!(meta["issuer"], ORIGIN);
     let groups = admin.get("admin/groups", 200).await;
-    assert_eq!(groups["items"].as_array().unwrap().len(), 2);
+    assert_eq!(groups["items"].as_array().unwrap().len(), 6);
     let uid = user
         .post("auth/register", registration("Riverside"), 200)
         .await["user"]["id"]
@@ -819,6 +821,9 @@ async fn static_pages_and_protocol_errors_are_distinct() {
         "/account/profile",
         "/docs",
         "/docs?type=authorized",
+        "/docs?type=internal",
+        "/docs/other",
+        "/admin/docs",
         "/admin/users",
         "/authorize?request=unused",
     ] {
@@ -829,7 +834,21 @@ async fn static_pages_and_protocol_errors_are_distinct() {
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK, "{route}");
-        assert_eq!(r.headers()["x-frame-options"], "DENY");
+        let docs = matches!(
+            route,
+            "/docs" | "/docs?type=authorized" | "/docs?type=internal"
+        );
+        let (frame, ancestor) = if docs {
+            ("SAMEORIGIN", "frame-ancestors 'self'")
+        } else {
+            ("DENY", "frame-ancestors 'none'")
+        };
+        assert_eq!(r.headers()["x-frame-options"], frame, "{route}");
+        let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        assert!(
+            csp.split(';').any(|rule| rule.trim() == ancestor),
+            "{route}"
+        );
         assert!(
             r.headers()["content-type"]
                 .to_str()
@@ -1387,13 +1406,19 @@ async fn transfer_is_atomic_and_keeps_group_membership_independent() {
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let operator = admin
+    let operator = roles::group(&mut admin, "operator").await;
+    let admins = roles::group(&mut admin, "admin").await;
+    let expiry = chrono::Utc::now() + chrono::Duration::days(1);
+    admin
         .post(
-            "admin/groups",
-            json!({"name":"值班管理","code":"operator"}),
+            "admin/groups/member",
+            json!({"id":admins["id"],"user_id":10001,"source":"manual","expires_at":expiry}),
             200,
         )
         .await;
+    let preview = admin.get("admin/users/transfer", 200).await;
+    assert_eq!(preview["manual"], true);
+    assert_eq!(preview["apps"], json!([]));
     admin
         .post(
             "admin/groups/member",
@@ -1444,6 +1469,20 @@ async fn transfer_is_atomic_and_keeps_group_membership_independent() {
         .await;
     assert_eq!(members["items"][0]["id"], 10001);
     assert_eq!(members["items"].as_array().unwrap().len(), 1);
+    let admins = successor
+        .get(
+            &format!("admin/groups/{}", admins["id"].as_str().unwrap()),
+            200,
+        )
+        .await;
+    let members = admins["items"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    let former = members.iter().find(|m| m["id"] == 10001).unwrap();
+    let current = members.iter().find(|m| m["id"] == uid).unwrap();
+    assert_eq!(former["automatic"], false);
+    assert_eq!(former["expires_at"], preview["manual_expires_at"]);
+    assert_eq!(current["automatic"], true);
+    assert_eq!(current["manual"], false);
     f.close().await;
 }
 
@@ -1711,73 +1750,798 @@ async fn password_and_preserved_name_boundaries() {
     f.close().await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn security_key_full_registration_login_and_removal() {
+mod passkey_tests {
+    use super::*;
     use webauthn_authenticator_rs::{prelude::WebauthnAuthenticator, softpasskey::SoftPasskey};
-    let f = Instance::start().await;
-    let _owner = f.owner().await;
-    let mut person = f.browser();
-    let user = person
-        .post("auth/register", registration("SkyKeyUser"), 200)
-        .await;
-    let start = person
-        .post("account/keys/start", json!({"password":PASSWORD}), 200)
-        .await;
-    let origin = url::Url::parse(ORIGIN).unwrap();
-    let mut verifier = WebauthnAuthenticator::new(SoftPasskey::new(true));
-    let credential = verifier
-        .do_registration(
-            origin.clone(),
-            serde_json::from_value(start["options"].clone()).unwrap(),
-        )
-        .unwrap();
-    person
-        .post(
-            "account/keys/finish",
-            json!({"ticket":start["ticket"],"credential":credential,"label":"本地测试密钥"}),
-            200,
-        )
-        .await;
-    assert_eq!(person.get("session", 200).await["user"]["keys"], 1);
-    person.post("auth/logout", json!({}), 200).await;
-    let login = person
-        .post(
-            "auth/login",
-            json!({"login":"SkyKeyUser","password":PASSWORD}),
-            200,
-        )
-        .await;
-    assert_eq!(login["status"], "second");
-    assert_eq!(login["keys"], true);
-    let mut verify = |start: &Value| {
-        let response = verifier
-            .do_authentication(
-                origin.clone(),
-                serde_json::from_value(start["options"].clone()).unwrap(),
-            )
+
+    // The test token signs real WebAuthn challenges. SoftPasskey has no resident
+    // storage, so this adapter handles account selection and returns its handle.
+    struct Device {
+        token: WebauthnAuthenticator<SoftPasskey>,
+        handle: Value,
+        credential: Value,
+        id: Value,
+    }
+    impl Device {
+        async fn add(b: &mut Browser, label: &str, proof: Value) -> Self {
+            let start = b.post("account/passkeys/start", proof, 200).await;
+            let mut options = start["options"].clone();
+            let selection = &mut options["publicKey"]["authenticatorSelection"];
+            assert_eq!(selection["residentKey"], "required");
+            assert_eq!(selection["requireResidentKey"], true);
+            assert_eq!(selection["userVerification"], "required");
+            selection["requireResidentKey"] = json!(false);
+            let handle = options["publicKey"]["user"]["id"].clone();
+            let mut token = WebauthnAuthenticator::new(SoftPasskey::new(true));
+            let response = token
+                .do_registration(
+                    url::Url::parse(ORIGIN).unwrap(),
+                    serde_json::from_value(options).unwrap(),
+                )
+                .unwrap();
+            let credential = json!(response)["rawId"].clone();
+            let added=b.post("account/passkeys/finish",
+                json!({"ticket":start["ticket"],"credential":response,"label":label,"skip_second":true}),200).await;
+            assert!(added["codes"].is_null());
+            let list = b.get("account/passkeys", 200).await;
+            let item = list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["label"] == label)
+                .unwrap();
+            assert_eq!(item["skip_second"], false);
+            assert!(item["last_used_at"].is_null());
+            Self {
+                token,
+                handle,
+                credential,
+                id: item["id"].clone(),
+            }
+        }
+        async fn assertion(&mut self, b: &mut Browser) -> Value {
+            self.assertion_with_uv(b, true).await
+        }
+        async fn assertion_with_uv(&mut self, b: &mut Browser, uv: bool) -> Value {
+            let mut proof = b
+                .post("auth/verify/start", json!({"action":"login"}), 200)
+                .await;
+            if proof["stage"] == "click" {
+                proof = b
+                    .post(
+                        "auth/verify/solve",
+                        json!({"action":"login","ticket":proof["ticket"]}),
+                        200,
+                    )
+                    .await;
+            }
+            assert_eq!(proof["stage"], "passed");
+            let start = b
+                .post(
+                    "auth/passkey/start",
+                    json!({"human_ticket":proof["ticket"],"remember":true}),
+                    200,
+                )
+                .await;
+            let mut options = start["options"].clone();
+            assert!(options["mediation"].is_null());
+            assert_eq!(options["publicKey"]["userVerification"], "required");
+            assert_eq!(options["publicKey"]["allowCredentials"], json!([]));
+            if !uv {
+                options["publicKey"]["userVerification"] = json!("discouraged");
+            }
+            options["publicKey"]["allowCredentials"] =
+                json!([{"id":self.credential,"type":"public-key"}]);
+            let mut assertion = json!(
+                self.token
+                    .do_authentication(
+                        url::Url::parse(ORIGIN).unwrap(),
+                        serde_json::from_value(options).unwrap()
+                    )
+                    .unwrap()
+            );
+            assertion["response"]["userHandle"] = self.handle.clone();
+            json!({"ticket":start["ticket"],"credential":assertion,"skip_second":true,"id":10001})
+        }
+        async fn login(&mut self, b: &mut Browser) -> Value {
+            let assertion = self.assertion(b).await;
+            b.post("auth/passkey/finish", assertion, 200).await
+        }
+    }
+
+    async fn fresh_otp(f: &Instance, id: i64, otp: &totp_rs::TOTP) -> String {
+        sqlx::query("UPDATE users SET totp_counter=-1 WHERE id=$1")
+            .bind(id)
+            .execute(&f.state.pool)
+            .await
             .unwrap();
-        json!({"ticket":start["ticket"],"credential":response})
-    };
-    let auth = person
-        .post("auth/key/start", json!({"ticket":login["ticket"]}), 200)
+        otp.generate_current().unwrap()
+    }
+
+    async fn enrol(person: &mut Browser) -> (totp_rs::TOTP, Value) {
+        let seed = person
+            .post("account/totp/start", json!({"password":PASSWORD}), 200)
+            .await;
+        let otp = totp_rs::TOTP::from_url(seed["uri"].as_str().unwrap()).unwrap();
+        let backup = person
+            .post(
+                "account/totp/finish",
+                json!({"ticket":seed["ticket"],"otp":otp.generate_current().unwrap()}),
+                200,
+            )
+            .await;
+        (otp, backup["codes"].clone())
+    }
+
+    async fn enable(
+        f: &Instance,
+        person: &mut Browser,
+        id: i64,
+        device: &Device,
+        otp: &totp_rs::TOTP,
+    ) {
+        person
+            .post(
+                "account/passkeys/update",
+                json!({"password":PASSWORD,"id":device.id,
+            "skip_second":true,"otp":fresh_otp(f,id,otp).await}),
+                200,
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_user_verification_expiry_and_unusual_login_without_a_second_factor() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        let f = Instance::start().await;
+        let _admin = f.owner().await;
+        let mut person = f.browser();
+        let user = person
+            .post("auth/register", registration("BrowserKey"), 200)
+            .await;
+        let uid = user["user"]["id"].as_i64().unwrap();
+        let mut device = Device::add(&mut person, "测试", json!({"password":PASSWORD})).await;
+        let mut b = f.browser();
+        let no_uv = device.assertion_with_uv(&mut b, false).await;
+        assert_eq!(
+            b.post("auth/passkey/finish", no_uv, 401).await["reason"],
+            "passkey_failed"
+        );
+        let mut damaged = device.assertion(&mut b).await;
+        damaged["credential"]["response"]["signature"] = json!("AAAAAAAA");
+        b.post("auth/passkey/finish", damaged, 401).await;
+        let timed_out = device.assertion(&mut b).await;
+        let ticket = timed_out["ticket"].as_str().unwrap();
+        let mut redis = redis::Client::open(f.state.cfg.redis.as_str())
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap();
+        let key = format!(
+            "{}:passkey-login:{}",
+            f.database,
+            URL_SAFE_NO_PAD.encode(Sha256::digest(ticket))
+        );
+        let lifetime: i64 = redis::cmd("TTL")
+            .arg(&key)
+            .query_async(&mut redis)
+            .await
+            .unwrap();
+        assert!((1..=180).contains(&lifetime));
+        redis::cmd("EXPIRE")
+            .arg(&key)
+            .arg(0)
+            .query_async::<()>(&mut redis)
+            .await
+            .unwrap();
+        assert_eq!(
+            b.post("auth/passkey/finish", timed_out, 400).await["reason"],
+            "verification_expired"
+        );
+        sqlx::query(
+            "INSERT INTO audit(action,user_id) SELECT 'login.failed',$1 FROM generate_series(1,3)",
+        )
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+        let attempt = device.assertion(&mut b).await;
+        assert_eq!(
+            b.post("auth/passkey/finish", attempt, 403).await["error"],
+            "additional_verification"
+        );
+        assert!(b.get("session", 200).await["user"].is_null());
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_second_step_consumes_only_the_winning_recovery_code() {
+        let f = Instance::start().await;
+        let _owner = f.owner().await;
+        let mut person = f.browser();
+        person
+            .post("auth/register", registration("SnowyMorning"), 200)
+            .await;
+        let mut device = Device::add(&mut person, "电脑", json!({"password":PASSWORD})).await;
+        let (_, codes) = enrol(&mut person).await;
+        let mut a = f.browser();
+        let mut b = f.browser();
+        let challenge = device.login(&mut a).await;
+        assert_eq!(challenge["status"], "second");
+        let ticket = &challenge["ticket"];
+        b.post(
+            "auth/second",
+            json!({"ticket":ticket,"recovery_code":codes[0]}),
+            403,
+        )
         .await;
-    let session = person.post("auth/key/finish", verify(&auth), 200).await;
-    assert_eq!(session["user"]["id"], user["user"]["id"]);
-    let keys = person.get("account/keys", 200).await;
-    assert_eq!(keys["items"][0]["label"], "本地测试密钥");
-    let second = person.post("auth/key/start", json!({}), 200).await;
-    let proof = person.post("auth/key/finish", verify(&second), 200).await;
-    assert!(proof["proof"].is_string());
-    person
-        .post(
-            "account/factors/remove",
-            json!({"password":PASSWORD,"proof":proof["proof"],"id":keys["items"][0]["id"]}),
+        let wrong = a
+            .post(
+                "auth/second",
+                json!({"ticket":ticket,"recovery_code":"wrong"}),
+                401,
+            )
+            .await;
+        assert_eq!(wrong["reason"], "recovery_incorrect");
+        b.cookies = a.cookies.clone();
+        let path = "/api/v1/auth/second";
+        let (first, second) = tokio::join!(
+            a.request(
+                "POST",
+                path,
+                json!({"ticket":ticket,"recovery_code":codes[0]})
+            ),
+            b.request(
+                "POST",
+                path,
+                json!({"ticket":ticket,"recovery_code":codes[1]})
+            )
+        );
+        let mut statuses = [first.0.as_u16(), second.0.as_u16()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 400]);
+        assert_eq!(person.get("account/codes", 200).await["remaining"], 9);
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_second_step_stops_at_the_attempt_limit() {
+        let f = Instance::start().await;
+        let _owner = f.owner().await;
+        let mut person = f.browser();
+        person
+            .post("auth/register", registration("CherryDay"), 200)
+            .await;
+        let mut device = Device::add(&mut person, "电脑", json!({"password":PASSWORD})).await;
+        let (_, codes) = enrol(&mut person).await;
+        let mut locked = f.browser();
+        let step = device.login(&mut locked).await;
+        for _ in 0..7 {
+            locked
+                .post(
+                    "auth/second",
+                    json!({"ticket":step["ticket"],"otp":"wrong"}),
+                    401,
+                )
+                .await;
+        }
+        let limit = locked
+            .post(
+                "auth/second",
+                json!({"ticket":step["ticket"],"otp":"wrong"}),
+                429,
+            )
+            .await;
+        assert_eq!(limit["reason"], "login_limit");
+        locked
+            .post(
+                "auth/second",
+                json!({"ticket":step["ticket"],"recovery_code":codes[0]}),
+                400,
+            )
+            .await;
+        assert_eq!(person.get("account/codes", 200).await["remaining"], 10);
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_capacity_and_permanent_deletion() {
+        let f = Instance::start().await;
+        let _owner = f.owner().await;
+        let mut person = f.browser();
+        let u = person
+            .post("auth/register", registration("ForestTen"), 200)
+            .await;
+        let id = u["user"]["id"].as_i64().unwrap();
+        let mut first = Device::add(&mut person, "原始设备", json!({"password":PASSWORD})).await;
+        let next = person
+            .post("account/passkeys/start", json!({"password":PASSWORD}), 200)
+            .await;
+        assert_eq!(
+            next["options"]["publicKey"]["excludeCredentials"][0]["id"],
+            first.credential
+        );
+        for i in 2..=10 {
+            Device::add(
+                &mut person,
+                &format!("设备 {i}"),
+                json!({"password":PASSWORD}),
+            )
+            .await;
+        }
+        person
+            .post("account/passkeys/start", json!({"password":PASSWORD}), 400)
+            .await;
+        assert_eq!(person.get("session", 200).await["user"]["passkeys"], 10);
+        let deletion = json!({"password":PASSWORD,"confirm":true});
+        person.post("account/delete", deletion.clone(), 200).await;
+        let pending = first.login(&mut person).await;
+        assert_eq!(pending["status"], "restore");
+        person
+            .post("auth/restore", json!({"ticket":pending["ticket"]}), 200)
+            .await;
+        assert_eq!(
+            person.get("account/passkeys", 200).await["items"][0]["current"],
+            true
+        );
+        person.post("account/delete", deletion, 200).await;
+        sqlx::query("UPDATE users SET deleting_at=now()-interval '16 days' WHERE id=$1")
+            .bind(id)
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+        dn7_id::jobs::clean(&f.state).await.unwrap();
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE user_id=$1")
+            .bind(id)
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_owner_and_successor_must_keep_totp_and_transfer_resets_both_keys() {
+        let f = Instance::start().await;
+        let (mut owner, original) = f.enrolled_owner().await;
+        let mut first = Device::add(
+            &mut owner,
+            "站主",
+            json!({"password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
+        )
+        .await;
+        enable(&f, &mut owner, 10001, &first, &original).await;
+        assert_eq!(first.login(&mut f.browser()).await["user"]["owner"], true);
+        owner
+            .post(
+                "account/factors/remove",
+                json!({"id":"totp","password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
+                409,
+            )
+            .await;
+        let mut successor = f.browser();
+        let user = successor
+            .post("auth/register", registration("SeasideSun"), 200)
+            .await;
+        let uid = user["user"]["id"].as_i64().unwrap();
+        let mut second = Device::add(&mut successor, "接任人", json!({"password":PASSWORD})).await;
+        owner
+            .post(
+                "admin/users/change",
+                json!({"action":"transfer","id":uid,"confirm":true,
+            "password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
+                409,
+            )
+            .await;
+        let (incoming, _) = enrol(&mut successor).await;
+        enable(&f, &mut successor, uid, &second, &incoming).await;
+        owner
+            .post(
+                "admin/users/change",
+                json!({"action":"transfer","id":uid,"confirm":true,
+            "password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
+                200,
+            )
+            .await;
+        assert_eq!(first.login(&mut owner).await["status"], "second");
+        assert_eq!(second.login(&mut successor).await["status"], "second");
+        let reset: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE NOT skip_second")
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(reset, 2);
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_survives_password_change_and_totp_removal_without_future_exemption() {
+        let f = Instance::start().await;
+        let _owner = f.owner().await;
+        let mut person = f.browser();
+        let user = person
+            .post("auth/register", registration("SoundTree"), 200)
+            .await;
+        let id = user["user"]["id"].as_i64().unwrap();
+        let mut device = Device::add(&mut person, "手表", json!({"password":PASSWORD})).await;
+        let (generator, _) = enrol(&mut person).await;
+        enable(&f, &mut person, id, &device, &generator).await;
+        let mut quick = f.browser();
+        assert_eq!(device.login(&mut quick).await["status"], "ok");
+        let removed = quick
+            .post(
+                "account/factors/remove",
+                json!({"id":"totp","password":PASSWORD,
+            "otp":fresh_otp(&f,id,&generator).await}),
+                200,
+            )
+            .await;
+        assert_eq!(removed["signed_out"], true);
+        assert_eq!(quick.get("session", 200).await["forced"], true);
+        assert_eq!(
+            person.get("account/passkeys", 200).await["items"][0]["skip_second"],
+            false
+        );
+        assert_eq!(person.get("account/codes", 200).await["remaining"], 0);
+        let (new_otp, _) = enrol(&mut person).await;
+        assert_eq!(device.login(&mut quick).await["status"], "second");
+        enable(&f, &mut person, id, &device, &new_otp).await;
+        let pw = "Another autumn day 461";
+        person
+            .post(
+                "account/password",
+                json!({"password":PASSWORD,"new_password":pw,"confirm":pw,
+            "otp":fresh_otp(&f,id,&new_otp).await}),
+                200,
+            )
+            .await;
+        assert_eq!(device.login(&mut person).await["status"], "second");
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_login_requires_an_unused_browser_challenge_and_matching_handle() {
+        let f = Instance::start().await;
+        let mut owner = f.owner().await;
+        let mut account = f.browser();
+        let u = account
+            .post("auth/register", registration("SkyKeyUser"), 200)
+            .await;
+        let id = &u["user"]["id"];
+        let mut device = Device::add(&mut account, "电脑", json!({"password":PASSWORD})).await;
+        assert_eq!(account.get("session", 200).await["user"]["passkeys"], 1);
+        assert_eq!(account.get("account/codes", 200).await["enabled"], false);
+        assert_eq!(
+            owner.get(&format!("admin/users/{id}"), 200).await["user"]["mfa"],
+            false
+        );
+        account
+            .post(
+                "account/passkeys/update",
+                json!({"id":device.id,"password":PASSWORD,"skip_second":true}),
+                409,
+            )
+            .await;
+        account
+            .post(
+                "account/passkeys/update",
+                json!({"id":device.id,"password":PASSWORD,"label":"家用电脑"}),
+                200,
+            )
+            .await;
+        let mut password = f.browser();
+        let login = password
+            .post(
+                "auth/login",
+                json!({"login":"SkyKeyUser","password":PASSWORD}),
+                200,
+            )
+            .await;
+        assert_eq!(login["status"], "ok");
+        let mut b = f.browser();
+        let mut invalid = device.assertion(&mut b).await;
+        invalid["credential"]["response"]["userHandle"] = json!("AAAAAAAAAAAAAAAAAAAAAA");
+        b.post("auth/passkey/finish", invalid, 401).await;
+        let foreign = device.assertion(&mut b).await;
+        f.browser().post("auth/passkey/finish", foreign, 403).await;
+        let assertion = device.assertion(&mut b).await;
+        let session = b.post("auth/passkey/finish", assertion.clone(), 200).await;
+        assert_eq!(&session["user"]["id"], id);
+        assert_eq!(session["user"]["remembered"], true);
+        let list = b.get("account/passkeys", 200).await;
+        let item = &list["items"][0];
+        assert_eq!(item["label"], "家用电脑");
+        assert_eq!(item["current"], true);
+        assert_eq!(item["current_skipped"], false);
+        assert!(item["last_used_at"].is_string());
+        let mut same_browser = f.browser();
+        same_browser.cookies = b.cookies.clone();
+        same_browser.cookies.remove("dn7_session");
+        same_browser
+            .post("auth/passkey/finish", assertion, 400)
+            .await;
+        let (client, access) = app_login(&f, &mut owner, &mut b, "keydesk").await;
+        let info = protocol(
+            &f.router,
+            "/oauth/userinfo",
+            &format!("Bearer {access}"),
+            &[],
             200,
         )
         .await;
-    assert_eq!(person.get("session", 200).await["user"]["keys"], 0);
-    f.close().await;
+        assert_eq!(info["mfa_enabled"], false);
+        let removed = b
+            .post(
+                "account/passkeys/remove",
+                json!({"password":PASSWORD,"id":device.id}),
+                200,
+            )
+            .await;
+        assert_eq!(removed["signed_out"], true);
+        assert_eq!(b.get("session", 200).await["forced"], true);
+        let revoked = protocol(
+            &f.router,
+            "/oauth/introspect",
+            &client,
+            &[("token", &access)],
+            200,
+        )
+        .await;
+        assert_eq!(revoked, json!({"active":false}));
+        let notices = protocol(&f.router, "/oauth/events", &client, &[], 200).await;
+        assert!(
+            notices["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["type"] == "session.revoked")
+        );
+        assert_eq!(&password.get("session", 200).await["user"]["id"], id);
+        assert_eq!(account.get("session", 200).await["user"]["passkeys"], 0);
+        let revoked = device.assertion(&mut b).await;
+        b.post("auth/passkey/finish", revoked, 401).await;
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_exemption_is_per_credential_and_revokes_only_skipped_sessions() {
+        let f = Instance::start().await;
+        let mut admin = f.owner().await;
+        let mut person = f.browser();
+        let user = person
+            .post("auth/register", registration("TwoPasskeys"), 200)
+            .await;
+        let id = user["user"]["id"].as_i64().unwrap();
+        let mut a = Device::add(&mut person, "平板", json!({"password":PASSWORD})).await;
+        let mut b = Device::add(&mut person, "手机", json!({"password":PASSWORD})).await;
+        let seed = person
+            .post("account/totp/start", json!({"password":PASSWORD}), 200)
+            .await;
+        let generator = totp_rs::TOTP::from_url(seed["uri"].as_str().unwrap()).unwrap();
+        person
+            .post(
+                "account/totp/finish",
+                json!({"ticket":seed["ticket"],"otp":"wrong"}),
+                401,
+            )
+            .await;
+        let backup = person
+            .post(
+                "account/totp/finish",
+                json!({"ticket":seed["ticket"],"otp":generator.generate_current().unwrap()}),
+                200,
+            )
+            .await;
+        let codes = backup["codes"].as_array().unwrap();
+        assert_eq!(codes.len(), 10);
+        sqlx::query("UPDATE users SET email='two@example.invalid' WHERE id=$1")
+            .bind(id)
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+        let mut checked = f.browser();
+        let step = a.login(&mut checked).await;
+        assert_eq!(step["status"], "second");
+        assert!(checked.get("session", 200).await["user"].is_null());
+        checked
+            .post(
+                "auth/second",
+                json!({"ticket":step["ticket"],"otp":"wrong"}),
+                401,
+            )
+            .await;
+        checked
+            .post(
+                "auth/second",
+                json!({"ticket":step["ticket"],"recovery_code":codes[0]}),
+                200,
+            )
+            .await;
+        let mut pending = f.browser();
+        let stale = a.login(&mut pending).await;
+        let mut stale_start = f.browser();
+        let assertion = a.assertion(&mut stale_start).await;
+        person
+            .post(
+                "account/passkeys/update",
+                json!({"id":a.id,"password":PASSWORD,"skip_second":true,"recovery_code":codes[1]}),
+                401,
+            )
+            .await;
+        person
+            .post(
+                "account/passkeys/update",
+                json!({"id":a.id,"password":PASSWORD,"skip_second":true,
+            "otp":fresh_otp(&f,id,&generator).await}),
+                200,
+            )
+            .await;
+        pending
+            .post(
+                "auth/second",
+                json!({"ticket":stale["ticket"],"recovery_code":codes[1]}),
+                400,
+            )
+            .await;
+        stale_start
+            .post("auth/passkey/finish", assertion, 401)
+            .await;
+        let mut bypass = f.browser();
+        assert_eq!(a.login(&mut bypass).await["status"], "ok");
+        assert_eq!(
+            bypass.get("account/passkeys", 200).await["items"][0]["current_skipped"],
+            true
+        );
+        assert_eq!(b.login(&mut pending).await["status"], "second");
+        let mut password = f.browser();
+        let step = password
+            .post(
+                "auth/login",
+                json!({"login":"TwoPasskeys","password":PASSWORD}),
+                200,
+            )
+            .await;
+        assert_eq!(step["status"], "second");
+        password
+            .post(
+                "auth/second",
+                json!({"ticket":step["ticket"],"otp":"wrong"}),
+                401,
+            )
+            .await;
+        password
+            .post(
+                "auth/second",
+                json!({"ticket":step["ticket"],"otp":fresh_otp(&f,id,&generator).await}),
+                200,
+            )
+            .await;
+        sqlx::query(
+            "INSERT INTO audit(action,user_id) SELECT 'login.failed',$1 FROM generate_series(1,3)",
+        )
+        .bind(id)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+        let mut suspicious = f.browser();
+        let risk = a.login(&mut suspicious).await;
+        assert_eq!(risk["status"], "second");
+        suspicious
+            .post(
+                "auth/second",
+                json!({"ticket":risk["ticket"],"recovery_code":codes[1]}),
+                200,
+            )
+            .await;
+        let off = bypass
+            .post(
+                "account/passkeys/update",
+                json!({"id":a.id,"password":PASSWORD,"skip_second":false,
+            "otp":fresh_otp(&f,id,&generator).await}),
+                200,
+            )
+            .await;
+        assert_eq!(off["signed_out"], true);
+        assert_eq!(bypass.get("session", 200).await["forced"], true);
+        assert_eq!(checked.get("session", 200).await["user"]["id"], id);
+        assert_eq!(suspicious.get("session", 200).await["user"]["id"], id);
+        person
+            .post(
+                "account/passkeys/remove",
+                json!({"id":a.id,"password":PASSWORD,
+            "otp":fresh_otp(&f,id,&generator).await}),
+                200,
+            )
+            .await;
+        assert_eq!(checked.get("session", 200).await["forced"], true);
+        assert_eq!(suspicious.get("session", 200).await["forced"], true);
+        assert_eq!(password.get("session", 200).await["user"]["id"], id);
+        let events:i64=sqlx::query_scalar("SELECT count(*) FROM outbox WHERE user_id=$1 AND kind='notice' AND payload LIKE 'security.passkey_%'")
+            .bind(id).fetch_one(&f.state.pool).await.unwrap();
+        assert_eq!(events, 3);
+        person
+            .post(
+                "account/exit",
+                json!({"target":"compromised","confirm":true}),
+                200,
+            )
+            .await;
+        let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE user_id=$1")
+            .bind(id)
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(admin.get("session", 200).await["user"]["id"], 10001);
+        f.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn passkey_migration_refuses_legacy_credentials_or_an_owner_without_totp() {
+        let f = Instance::start().await;
+        let mut tx = f.state.pool.begin().await.unwrap();
+        sqlx::raw_sql("CREATE SCHEMA old_keys; SET LOCAL search_path TO old_keys;")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let migrations = sqlx::migrate!("./migrations");
+        for m in migrations.iter().filter(|m| m.version <= 12) {
+            sqlx::raw_sql(&m.sql).execute(&mut *tx).await.unwrap();
+        }
+        sqlx::raw_sql("INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner)
+                VALUES(10001,'Previous','Previous','fixture','1','1',true);
+                INSERT INTO security_keys(credential,user_id,label,data) VALUES('legacy',10001,'fixture','{}');")
+            .execute(&mut *tx).await.unwrap();
+        let migration = migrations.iter().find(|m| m.version == 13).unwrap();
+        for reason in ["security_keys", "totp"] {
+            sqlx::query("SAVEPOINT upgrade")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let e = sqlx::raw_sql(&migration.sql)
+                .execute(&mut *tx)
+                .await
+                .unwrap_err();
+            assert!(e.to_string().contains(reason), "{e}");
+            sqlx::query("ROLLBACK TO SAVEPOINT upgrade")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            if reason == "security_keys" {
+                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM security_keys")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                assert_eq!(count, 1);
+                sqlx::query("DELETE FROM security_keys")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+        }
+        sqlx::query("UPDATE users SET totp='fixture' WHERE owner")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::raw_sql(&migration.sql)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let kept:bool=sqlx::query_scalar("SELECT to_regclass('security_keys') IS NULL AND to_regclass('passkeys') IS NOT NULL AND EXISTS (SELECT FROM users WHERE owner AND id=10001)")
+            .fetch_one(&mut *tx).await.unwrap();
+        assert!(kept);
+        tx.rollback().await.unwrap();
+        f.close().await;
+    }
 }
 
 #[tokio::test]
@@ -2033,8 +2797,14 @@ mod oidc_contract;
 #[path = "support/modes.rs"]
 mod modes;
 
+#[path = "support/roles.rs"]
+mod roles;
+
 #[path = "support/mock.rs"]
 mod public_mock;
+
+#[path = "support/scroll.rs"]
+mod scrolling;
 
 #[path = "support/history.rs"]
 mod account_history;

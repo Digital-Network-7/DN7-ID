@@ -5,7 +5,7 @@ import {renderToStaticMarkup} from 'react-dom/server'
 import {createServer} from 'vite'
 import {applicationLink, readRoute} from '../src/navigation.ts'
 
-const server=await createServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
+const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
 after(async()=>{await server.close()})
 const {api,Context}=await server.ssrLoadModule('/src/api.ts')
 const {RouteContext}=await server.ssrLoadModule('/src/router.ts')
@@ -29,7 +29,7 @@ test('the same navigation links serve profile, legacy profile, deletion and mana
     const markup=render(url)
     assert.match(markup,/<main[^>]+data-workspace/)
     for(const [,href] of markup.matchAll(/<a [^>]*href="([^"]+)"/g)){
-      if(href==='/docs')continue
+      if(href==='https://beian.miit.gov.cn/')continue
       const anchor={href,target:'',rel:'',hasAttribute:()=>false}
       assert.equal(applicationLink(click,anchor,origin),href,href)
     }
@@ -40,6 +40,22 @@ test('the same navigation links serve profile, legacy profile, deletion and mana
   const task=renderToStaticMarkup(h(Setting,{title:'通知投递',href:'/admin/security?tab=jobs'}))
   assert.match(task,/<a [^>]*href="\/admin\/security\?tab=jobs"/)
   assert.doesNotMatch(task,/<button/)
+})
+
+test('admin docs keep the workspace, with the public address above an inline guide',t=>{
+  Object.assign(globalThis,{location:new URL('/admin/docs',origin)})
+  t.after(()=>{Reflect.deleteProperty(globalThis,'location')})
+  const page=render('/admin/docs')
+  assert.match(page,/<a title="技术文档" href="\/admin\/docs" aria-current="page"/)
+  assert.match(page,/<header class="admin-top">.*<strong>技术文档<\/strong>.*账号菜单.*<\/header><main/s)
+  const content=page.split('<main')[1]
+  assert.match(content,/<button[^>]*aria-label="复制技术文档链接"[^>]*>.*https:\/\/id\.dn7\.cn\/docs.*<\/button>.*<iframe[^>]*src="\/docs"/s)
+  assert.match(content,/<iframe[^>]*title="DN7 ID 技术文档"/)
+  assert.match(page,/class="admin-shell admin-guide"/)
+  assert.match(content,/<section class="guide-view"/)
+  assert.doesNotMatch(render('/admin/apps'),/admin-guide/)
+  assert.doesNotMatch(page,/<dialog|target="_blank"/)
+  assert.doesNotMatch(render('/admin/apps'),/<iframe/)
 })
 
 test('URL snapshots choose the management tab and user detail instead of global location',()=>{

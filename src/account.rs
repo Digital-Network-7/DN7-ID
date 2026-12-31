@@ -6,24 +6,23 @@ use axum::{
 };
 use sqlx::Row;
 
-pub async fn fresh(s: &State, h: &HeaderMap, me: &Viewer, v: &Value) -> Result<()> {
+pub async fn fresh(s: &State, _h: &HeaderMap, me: &Viewer, v: &Value) -> Result<()> {
     s.rate("sensitive", &me.id.to_string(), 20, 300).await?;
     let row=sqlx::query("SELECT password_hash,totp FROM users WHERE id=$1 AND auth_version=$2 AND removed_at IS NULL")
         .bind(me.id).bind(me.auth_version).fetch_optional(&s.pool).await?.ok_or_else(unauth)?;
     let password = row.get::<String, _>("password_hash");
     s.verify_password(field(v, "password"), Some(&password))
-        .await?;
-    if !field(v, "proof").is_empty() {
-        let data = s.take("keyproof", field(v, "proof")).await?;
-        if field(&data, "sid") != me.sid
-            || number(&data, "ver")? != me.auth_version
-            || field(&data, "ip") != ip(h)
-        {
-            return Err(denied());
-        }
-    } else if let Some(secret) = row.get::<Option<String>, _>("totp") {
+        .await
+        .map_err(|e| {
+            if e.1 == "invalid_credentials" {
+                Error(e.0, e.1, "请检查当前密码后重试。")
+            } else {
+                e
+            }
+        })?;
+    if let Some(secret) = row.get::<Option<String>, _>("totp") {
         auth::check_otp(s, me.id, me.auth_version, &secret, field(v, "otp")).await?;
-    } else if me.keys > 0 || me.owner {
+    } else if me.owner {
         return Err(incorrect());
     }
     Ok(())
@@ -72,7 +71,13 @@ async fn profile(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<J
     let me = s.viewer(&h).await?;
     save_profile(&s, &me, &h, &v).await
 }
-pub async fn change_password(s: &State, id: i64, version: i64, ph: &str, addr: &str) -> Result<()> {
+pub async fn change_password(
+    s: &State,
+    id: i64,
+    version: i64,
+    ph: &str,
+    h: &HeaderMap,
+) -> Result<()> {
     let mut tx = s.pool.begin().await?;
     appeals::ensure_clear(&mut tx, id).await?;
     history::retire(s, &mut tx, id, version).await?;
@@ -85,9 +90,10 @@ pub async fn change_password(s: &State, id: i64, version: i64, ph: &str, addr: &
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO audit(user_id,action,ip) VALUES($1,'password.changed',$2)")
+    sqlx::query("INSERT INTO audit(user_id,action,ip,detail) VALUES($1,'password.changed',$2,$3)")
         .bind(id)
-        .bind(addr)
+        .bind(ip(h))
+        .bind(json!({"language":locale::language(h)}))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -101,7 +107,7 @@ async fn password(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
     }
     fresh(&s, &h, &me, &v).await?;
     let p = s.password_hash(next, &me.username).await?;
-    change_password(&s, me.id, me.auth_version, &p, ip(&h)).await?;
+    change_password(&s, me.id, me.auth_version, &p, &h).await?;
     Ok(ok())
 }
 async fn delete(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
@@ -167,32 +173,59 @@ async fn devices(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     let data = device_list(&s, me.id, Some(&me.sid)).await?;
     Ok(Json(json!({"items":data})))
 }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct HistoryFilter {
+    q: String,
+    page: u32,
+    view: String,
+    labels: String,
+    cursor: String,
+}
+
 async fn history(
     S(s): S<State>,
     h: HeaderMap,
-    axum::extract::Query(p): axum::extract::Query<List>,
+    axum::extract::Query(p): axum::extract::Query<HistoryFilter>,
 ) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let query = p.q.trim();
+    let labels: Vec<_> = p
+        .labels
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .take(41)
+        .collect();
+    if labels.len() > 40 || p.labels.len() > 1600 {
+        return Err(bad("请选择有效的安全记录视图"));
+    }
     if query.chars().count() > 64 || query.chars().any(char::is_control) {
         return Err(bad("搜索内容最多 64 个字符，不能包含控制字符"));
     }
-    let size: u8 = match p.view.as_str() {
+    let size = match p.view.as_str() {
         "" => 30,
         "recent" => 3,
         _ => return Err(bad("请选择有效的安全记录视图")),
     };
-    let page = p.page.max(1);
-    let mut items = sqlx::query_scalar::<_, Value>(include_str!("sql/account_history.sql"))
+    let batch = pagination::Scroll::<pagination::NumberKey>::new(
+        &s,
+        p.page,
+        size,
+        &p.cursor,
+        (me.id, "history", &p.view, query, &labels),
+    )?;
+    let (at, id) = batch.after.unzip();
+    let items = sqlx::query_as(include_str!("sql/account_history.sql"))
         .bind(me.id)
         .bind(query)
-        .bind(i64::from(size) + 1)
-        .bind(i64::from(page - 1) * i64::from(size))
+        .bind(batch.limit())
+        .bind(batch.offset())
+        .bind(labels)
+        .bind(at)
+        .bind(id)
         .fetch_all(&s.pool)
         .await?;
-    let more = items.len() > usize::from(size);
-    items.truncate(usize::from(size));
-    Ok(Json(json!({"items":items,"page":page,"more":more})))
+    batch.response(items)
 }
 pub(crate) async fn clear_authorizations(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -246,6 +279,10 @@ async fn exit(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json
         }
     }
     if incident {
+        sqlx::query("DELETE FROM passkeys WHERE user_id=$1")
+            .bind(me.id)
+            .execute(&mut *tx)
+            .await?;
         history::clear_secrets(&mut tx, me.id).await?;
         clear_authorizations(&mut tx, me.id).await?;
     }

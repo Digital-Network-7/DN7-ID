@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
-import {checkingLogin, createLaunchGate, enteringPage, pageFailed, startPage, syncPage, takeHandoff, saveHandoff} from '../src/launch.ts'
+import {switchArea,releasePage,checkingLogin, createLaunchGate, enteringPage, pageFailed, startPage, syncPage, takeHandoff, saveHandoff} from '../src/launch.ts'
 
 test('a fast page stays covered for 1200 ms from the start of the animation', t=>{
   t.mock.timers.enable({apis:['setTimeout']})
@@ -189,6 +189,11 @@ test('internal navigation stays interactive immediately, even across full docume
   t.mock.method(performance,'getEntriesByType',()=>[{type}])
   Object.assign(globalThis,{window:{sessionStorage:storage,history:{length:1}},document:{getElementById:(id:string)=>elements[id]}})
   t.after(()=>{Reflect.deleteProperty(globalThis,'document');Reflect.deleteProperty(globalThis,'window')})
+  Object.assign(window,{top:{},self:{}})
+  startPage('/docs')
+  assert.equal(shown,0,'the embedded guide does not run the full page animation')
+  assert.equal(root.inert,false)
+  Object.assign(window,{top:window.self})
   startPage('/')
   assert.equal(shown,1)
   assert.equal(root.inert,true)
@@ -228,6 +233,40 @@ test('internal navigation stays interactive immediately, even across full docume
   assert.equal(shown,1)
   assert.equal(root.inert,true)
   pageFailed()
+})
+
+test('workspace changes share the launch gate and never reveal on a superseded commit',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:100000})
+  const root=Object.assign(new EventTarget(),{inert:false})
+  const status={textContent:''},screen={hidden:true,style:{setProperty(){}},removeAttribute(){}}
+  const elements:Record<string,unknown>={root,'dn7-launch':screen,'dn7-phase':status}
+  Object.assign(globalThis,{document:{getElementById:(id:string)=>elements[id]}})
+  t.after(()=>Reflect.deleteProperty(globalThis,'document'))
+  switchArea(null,1)
+  assert.equal(screen.hidden,true)
+  switchArea('admin',2)
+  assert.match(status.textContent,/管理后台/)
+  t.mock.timers.tick(400)
+  switchArea('admin',3)
+  releasePage('stale',2)
+  t.mock.timers.tick(1300)
+  assert.equal(root.inert,true)
+  releasePage('ready',3)
+  t.mock.timers.tick(1)
+  assert.equal(root.inert,false)
+  switchArea('account',4)
+  assert.match(status.textContent,/账号中心/)
+  releasePage('ready',4)
+  t.mock.timers.tick(1199)
+  assert.equal(screen.hidden,false)
+  t.mock.timers.tick(2)
+  assert.equal(screen.hidden,true)
+  switchArea('admin',5)
+  releasePage('failed',5,true)
+  assert.equal(root.inert,false)
+  switchArea('admin',6)
+  switchArea(null,7)
+  assert.equal(root.inert,false)
 })
 
 test('disabled or read-only tab storage does not lock later navigations',t=>{

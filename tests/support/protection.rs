@@ -311,7 +311,11 @@ async fn risk_controls_enforce_thresholds_and_release_cooldown() {
     system_admin
         .post("admin/risk/release", json!({"id":id,"reason":"测试"}), 200)
         .await;
-    assert_eq!(start(&mut b, "login").await["method"], "slide");
+    // Releasing the cooldown keeps the existing device counter. The shared
+    // network now escalates instead of blocking a peer at the device threshold.
+    for _ in 5..=7 {
+        assert_eq!(start(&mut b, "login").await["method"], "slide");
+    }
     b.post("auth/verify/start", json!({"action":"login"}), 429)
         .await;
     let events = system_admin

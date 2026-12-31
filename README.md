@@ -31,7 +31,7 @@ DN7 Distribution 只需登记一个内部应用。下载保持公开，管理页
 
 从 [GitHub Releases](https://github.com/Digital-Network-7/DN7-ID/releases) 或 [DN7 分发站](https://dist.dn7.cn/dn7-id/) 下载 Linux `x86_64` 或 `aarch64` 单文件可执行程序。前端和数据库迁移已内嵌，无需解压。按 `uname -m` 选择架构，核对 SHA-256 后执行 `chmod +x <文件名>` 和 `./<文件名> --version`。启动服务仍需 PostgreSQL、Redis 和身份密钥，详见[安装说明](docs/安装发行包.md)。
 
-- `Package DN7 ID` 在推送与 `Cargo.toml`、`web/package.json` 版本一致的 `vX.Y.Z` 标签时发布。两个架构都通过静态链接检查和独立启动测试后，工作流创建 GitHub Release，并将原始附件作为一个批次同步至 `dn7-id`。预发布版进入 `preview` 通道。主分支的发布流程变更和手动运行打包任务只做验证。
+- `Package DN7 ID` 在推送与 `Cargo.toml`、`web/package.json` 版本一致的 `vX.Y.Z` 标签时发布。两个架构都通过静态链接检查和独立启动测试后，工作流创建 GitHub Release，并将原始附件作为一个批次同步至 `dn7-id`。预发布版进入 `preview` 通道。主分支在依赖或构建配置变化时检查元数据并预热依赖缓存。标签构建一次前端，两个架构分别验证摘要、运行测试和编译程序。手动运行只做验证。
 - 同步使用 GitHub Actions 仓库密钥 `DN7_DISTRIBUTION_KEY`，仅需该项目的 `upload`、`publish` 权限。手动发布 GitHub Release 时也要附带两个可执行文件。附件命名为 `dn7-id-<标签>-linux-<架构>`，标签保留 `v`。
 - 同步中断时，在 Actions 中选择 `Sync release to DN7 Distribution`，从 `main` 运行并输入已发布的完整标签。系统校验文件大小、SHA-256 和发布签名。已发布内容不能覆盖，修订时请使用新版本号。
 
@@ -86,6 +86,6 @@ cargo test --locked
 
 ## 部署与配置
 
-正式签发方为 `https://id.dn7.cn` 和 `https://id.dn7.cn/oidc`。本地开发使用 `localhost`。正式部署请按[部署与运维](docs/部署与运维.md)配置 Docker Compose、HTTPS、邮件、密钥和异机备份。
+正式签发方为 `https://id.dn7.cn` 和 `https://id.dn7.cn/oidc`。本地开发使用 `localhost`。正式部署请按[部署与运维](docs/部署与运维.md)配置 Docker Compose、HTTPS、邮件和密钥。自 v0.1.5 起，生产库迁移与运行必须分开授权，并显式配置入口代理或直连模式。
 
 仓库提供 [.env.example](.env.example) 和部署模板。每个环境独立生成凭据。请勿提交实际的 `.env`、`.local/`、`secrets/`、备份、日志、用户资料或测试数据。

@@ -82,10 +82,27 @@ pub(super) async fn proof(
     if !otp.is_empty()
         && let Some(secret) = user.totp.as_deref()
     {
-        s.rate("appeal-otp", &user.id.to_string(), 5, 900).await?;
+        // Independent from sign-in: an appeal cannot consume the owner's login budget.
+        // Initial and supplemental evidence share this one account allowance.
+        let key = user.id.to_string();
+        for (bucket, max, seconds) in [("appeal-otp", 3, 900), ("appeal-otp-day", 5, 86400)] {
+            match s.rate(bucket, &key, max, seconds).await {
+                Ok(_) => {}
+                Err(e) if e.0 == StatusCode::TOO_MANY_REQUESTS => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
         if matched(auth::check_otp(s, user.id, user.auth_version, secret, otp).await)? {
             return Ok(Some("otp"));
         }
+        s.audit(
+            Some(user.id),
+            "security.appeal_failed",
+            None,
+            ip(h),
+            json!({}),
+        )
+        .await?;
     }
     if user.email.as_deref() == Some(contact) && user.totp.is_none() {
         return Ok(Some("email"));
@@ -99,7 +116,13 @@ fn add(v: &mut Value, key: &str, available: bool, max: i64, score: i64) {
 }
 type Record = (String, String);
 
-async fn password_match(s: &State, uid: i64, history: &[Record], inputs: &[&str]) -> Result<bool> {
+async fn password_match(
+    s: &State,
+    h: &HeaderMap,
+    uid: i64,
+    history: &[Record],
+    inputs: &[&str],
+) -> Result<bool> {
     if inputs.is_empty() {
         return Ok(false);
     }
@@ -122,7 +145,7 @@ async fn password_match(s: &State, uid: i64, history: &[Record], inputs: &[&str]
     for n in 0..5 {
         for pw in inputs {
             ok |= matched(
-                s.verify_password(pw, hashes.get(n).map(String::as_str))
+                s.verify_login_password(network(h), pw, hashes.get(n).map(String::as_str))
                     .await,
             )?;
         }
@@ -148,7 +171,7 @@ pub(super) async fn evaluate(
                 .any(|(kind, d)| kind == k && equal(&digest, d))
     };
     let mut out = json!({});
-    let pass = password_match(s, id, &history, &strings(v, "passwords", 128)?).await?;
+    let pass = password_match(s, h, id, &history, &strings(v, "passwords", 128)?).await?;
     add(
         &mut out,
         "password",

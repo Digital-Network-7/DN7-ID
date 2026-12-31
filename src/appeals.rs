@@ -61,14 +61,12 @@ async fn check_evidence(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> R
     let mut draft = checked(&s, &h, "appeal-draft", t).await?;
     let login = field(&draft, "login");
     s.rate("appeal-evidence", ip(&h), 8, 3600).await?;
-    s.rate(
-        "appeal-evidence-login",
-        &login.to_ascii_lowercase(),
-        12,
-        86400,
-    )
-    .await?;
     let user = evidence::target(&s, login).await?;
+    let subject = user
+        .as_ref()
+        .map(|u| u.id.to_string())
+        .unwrap_or_else(|| login.to_ascii_lowercase());
+    s.rate("appeal-evidence-login", &subject, 12, 86400).await?;
     let scores = evidence::evaluate(&s, &h, &v, user.as_ref()).await?;
     s.take("appeal-draft", t).await?;
     let proof = evidence::proof(&s, &h, &v, user.as_ref(), field(&draft, "contact")).await?;
@@ -111,13 +109,11 @@ async fn submit(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
             "该邮箱已有处理中或刚结束的申诉，请检查来信。未通过后请间隔 24 小时再试",
         ));
     }
-    let (state, minutes) = if !valid || !card.passes() {
+    let (state, minutes) = if !valid || !card.passes() || proof.is_none() {
         (
             "scheduled",
             Some(rand::thread_rng().gen_range(30_i64..=120)),
         )
-    } else if proof.is_none() {
-        ("supplement", Some(72 * 60))
     } else {
         ("pending", None)
     };
@@ -128,9 +124,6 @@ async fn submit(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
         .bind(login).bind(contact).bind(explanation).bind(state).bind(uid).bind(ver)
         .bind(card.score).bind(card.possible).bind(card.details).bind(proof).bind(minutes)
         .bind(draft["language"].as_str().unwrap_or("en")).fetch_one(&mut *tx).await?;
-    if state == "supplement" {
-        supplement_mail(&s, &mut tx, id, contact).await?;
-    }
     if state == "pending"
         && let Some(id) = uid
     {

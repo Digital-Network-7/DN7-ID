@@ -219,6 +219,57 @@ async fn stepup_passkey_approval_is_scoped_and_single_use() {
 }
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn password_gate_uses_resolved_id_before_checking_the_primary_factor() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+
+    let f = Instance::start().await;
+    let _owner = f.owner().await;
+    let mut person = f.browser();
+    let registered = person
+        .post("auth/register", registration("DawnCloud"), 200)
+        .await;
+    let id = registered["user"]["id"].as_i64().unwrap();
+    sqlx::query("UPDATE users SET email='dawn@example.invalid' WHERE id=$1")
+        .bind(id)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let mut cache = redis::Client::open(f.state.cfg.redis.as_str())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let subject = URL_SAFE_NO_PAD.encode(Sha256::digest(format!("user:{id}")));
+    redis::cmd("SETEX")
+        .arg(format!("{}:fail:{subject}", f.database))
+        .arg(60)
+        .arg(3)
+        .query_async::<()>(&mut cache)
+        .await
+        .unwrap();
+    for login in [
+        "DawnCloud".to_owned(),
+        "dawn@example.invalid".to_owned(),
+        format!("0{id}"),
+        format!("+{id}"),
+    ] {
+        let mut returning = f.browser();
+        let check = returning
+            .post(
+                "auth/login",
+                json!({"login":login,"password":PASSWORD}),
+                400,
+            )
+            .await;
+        assert_eq!(check["error"], "human_required");
+        assert!(returning.get("session", 200).await["user"].is_null());
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn stepup_risk_cancels_setup_and_reusable_checks() {
     let f = Instance::start().await;
     let _owner = f.owner().await;
@@ -256,15 +307,19 @@ async fn stepup_risk_cancels_setup_and_reusable_checks() {
     .execute(&f.state.pool)
     .await
     .unwrap();
-    let result = f
-        .browser()
+    // This account never enrolled a second factor. A valid sign-in
+    // after recent failures must still require fresh sensitive approvals.
+    let mut returning = f.browser();
+    let result = returning
         .post(
             "auth/login",
             json!({"login":"RainGarden","password":PASSWORD}),
-            403,
+            200,
         )
         .await;
-    assert_eq!(result["error"], "additional_verification");
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["user"]["id"], id);
+    assert!(needs(&mut returning, "totp", "").await);
     assert!(needs(&mut tab, "totp", "").await);
     b.post("account/passkeys/start", key, 400).await;
     b.post(

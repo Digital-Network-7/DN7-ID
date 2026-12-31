@@ -44,13 +44,30 @@ async fn issue(
 async fn due(s: &State, id: Uuid, uid: Option<i64>, ver: Option<i64>) -> Result<()> {
     let mut tx = s.pool.begin().await?;
     let valid = lock_user(&mut tx, uid, ver).await?;
-    let row=sqlx::query("SELECT state,contact,verified_contact FROM appeals WHERE id=$1 AND due<=now() FOR UPDATE SKIP LOCKED")
+    let row=sqlx::query("SELECT state,contact,verified_contact,(possible>0 AND score*100>=possible*60 AND proof IS NULL) AS needs_proof FROM appeals WHERE id=$1 AND due<=now() FOR UPDATE SKIP LOCKED")
         .bind(id).fetch_optional(&mut *tx).await?;
     let Some(row) = row else { return Ok(()) };
     let state: &str = row.get("state");
     let to: &str = row.get("contact");
     let verified = row.get::<bool, _>("verified_contact");
-    if state == "waiting" && verified && valid {
+    // Only decide whether to send a supplement link or decline at the same
+    // randomized processing deadline. The 72-hour window begins at dispatch.
+    if state == "scheduled" && verified && valid && row.get::<bool, _>("needs_proof") {
+        if s.cfg.smtp.is_none() {
+            sqlx::query("UPDATE appeals SET due=now()+interval '15 minutes' WHERE id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query(
+                "UPDATE appeals SET state='supplement',due=now()+interval '72 hours' WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            supplement_mail(s, &mut tx, id, to).await?;
+        }
+    } else if state == "waiting" && verified && valid {
         let uid = uid.ok_or_else(invalid_ticket)?;
         let other: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM users WHERE lower(email)=lower($1) AND id<>$2)

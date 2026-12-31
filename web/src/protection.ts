@@ -22,7 +22,7 @@ export function scoreLabel(score:number,possible:number){
 }
 export type Purpose='login'|'register'|'forgot'|'appeal'
 export type Verification={stage:'passed'|'click'|'challenge';ticket:string;action:string;expires:number;
-  email_required?:boolean;method?:'text'|'rotate'|'pick'|'slide';instruction?:string;image?:string;retry?:boolean}
+  email_required?:boolean;method?:'audio'|'rotate'|'pick'|'slide';instruction?:string;image?:string;audio?:string;retry?:boolean}
 export function proofStatus(pass:Verification|undefined,action:string,now=Date.now()){
   return !!pass&&pass.action===action&&pass.stage==='passed'&&!!pass.ticket&&now<pass.expires
 }

@@ -365,7 +365,7 @@ async fn remove(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
 }
 
 async fn login_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    auth::login_gate(&s, &h, &v, 0).await?;
+    auth::login_gate(&s, &h, &v).await?;
     let (mut options, state) = s
         .webauthn
         .start_discoverable_authentication()

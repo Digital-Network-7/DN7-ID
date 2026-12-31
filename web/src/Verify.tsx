@@ -77,15 +77,18 @@ export function VerificationTask({step,busy,submit}:{step:Verification;busy:bool
   const [code,setCode]=useState('')
   const rotate=step.method==='rotate'
   const pick=step.method==='pick'
-  const text=step.method==='text'
-  const invalid=text?code.length!==4:pick?order.length!==3:n===0
+  const audio=step.method==='audio'
+  const invalid=audio?code.length!==4:pick?order.length!==3:n===0
   return <div className="security-puzzle stack">
     {step.retry&&<Notice>{tr("上次未通过，请完成新的验证。")}</Notice>}
     <strong aria-live="polite">{challengeText(step.instruction)}</strong>
-    {text?<label className="field">{tr("按题目顺序输入四个数字")}
-      <input autoComplete="off" inputMode="numeric" value={code} maxLength={4} onChange={e=>setCode(e.target.value.replace(/\D/g,''))}
-        onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(!busy&&!invalid)submit(code)}}}/>
-    </label>:<>
+    {audio?<>
+      <audio controls preload="none" src={step.audio} aria-label={challengeText(step.instruction)}/>
+      <label className="field">{tr("依次输入四个数字")}
+        <input autoComplete="off" inputMode="numeric" value={code} maxLength={4} onChange={e=>setCode(e.target.value.replace(/[^1-6]/g,''))}
+          onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(!busy&&!invalid)submit(code)}}}/>
+      </label>
+    </>:<>
       <div className={'question-image '+step.method}>
         <img alt="" draggable={false} src={step.image} style={rotate?{transform:'rotate('+n+'deg)'}:undefined}/>
         {pick?<div className="point-grid">{Array.from({length:6},(_,i)=>
@@ -101,9 +104,9 @@ export function VerificationTask({step,busy,submit}:{step:Verification;busy:bool
           max={rotate?350:100} step={rotate?10:1} value={n} onChange={e=>setN(e.target.valueAsNumber)}/>}
     </>}
     <div className="between">
-      {!text&&<button className="text-btn" type="button" disabled={busy} onClick={()=>submit(undefined,true)}>{tr("改用文字题")}</button>}
+      <button className="text-btn" type="button" disabled={busy} onClick={()=>submit(undefined,true)}>{audio?tr('改用图形题'):tr('改用听音题')}</button>
       <button type="button" className="primary" disabled={busy||invalid}
-        onClick={()=>submit(text?code:pick?order:n)}>{busy&&<Spinner/>}{tr("确认验证")}</button>
+        onClick={()=>submit(audio?code:pick?order:n)}>{busy&&<Spinner/>}{tr("确认验证")}</button>
     </div>
   </div>
 }

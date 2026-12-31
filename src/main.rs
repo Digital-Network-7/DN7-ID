@@ -1,3 +1,4 @@
+mod http_server;
 use dn7_id::{Config, State, app, jobs};
 use std::{env, net::SocketAddr, path::PathBuf};
 
@@ -72,7 +73,17 @@ async fn main() -> anyhow::Result<()> {
         ),
         "unknown command"
     );
+    if command == "migrate" {
+        return dn7_id::database::migrate().await;
+    }
     let cfg = Config::read()?;
+    if command == "serve" && !cfg.local {
+        let direct = env::var("DN7_DIRECT").as_deref() == Ok("true");
+        anyhow::ensure!(
+            cfg.trusted_proxy.is_some() != direct,
+            "configure exactly one ingress mode: DN7_TRUSTED_PROXY or DN7_DIRECT=true"
+        );
+    }
     #[cfg(not(feature = "embedded-ui"))]
     if command == "serve" {
         anyhow::ensure!(
@@ -85,7 +96,6 @@ async fn main() -> anyhow::Result<()> {
     let local = cfg.local;
     let state = State::connect(cfg).await?;
     match command.as_str() {
-        "migrate" => return Ok(()),
         "owner-recovery" | "owner-confirm" => {
             return dn7_id::recovery::run(&state, command == "owner-confirm").await;
         }
@@ -100,12 +110,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let job = tokio::spawn(jobs::worker(state.clone()));
     tracing::info!(%addr,"DN7 ID listening");
-    axum::serve(
-        listener,
-        app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown())
-    .await?;
+    http_server::serve(listener, app(state.clone())).await;
     job.abort();
     state.pool.close().await;
     Ok(())

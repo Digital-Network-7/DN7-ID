@@ -311,9 +311,11 @@ test('editing a nickname or avatar is independent from login credentials and res
 test('self-hosted verification and sufficient recovery options are keyboard accessible',async()=>{
  const {VerificationTask}=await server.ssrLoadModule('/src/Verify.tsx')
  const question=(method:string)=>renderToStaticMarkup(createElement(VerificationTask,{step:{method,instruction:'请完成验证'},busy:false,submit:()=>{}}))
- assert.match(question('text'),/inputMode="numeric"|inputmode="numeric"/)
+ assert.match(question('audio'),/<audio[^>]*controls/)
+ assert.match(question('audio'),/改用图形题/)
+ assert.match(question('audio'),/inputMode="numeric"|inputmode="numeric"/)
  assert.match(question('rotate'),/aria-label="旋转图案"/)
- assert.match(question('slide'),/改用文字题/)
+ assert.match(question('slide'),/改用听音题/)
  assert.equal(question('pick').match(/aria-pressed="false"/g)?.length,6)
  const {Evidence,ApplicationQuestion}=await server.ssrLoadModule('/src/Appeal.tsx')
  const evidence=renderToStaticMarkup(createElement(Evidence))
@@ -445,7 +447,7 @@ test('language changes apply only to UI labels and do not translate user or prot
       assert.ok(url.searchParams.get('labels')?.includes('添加通行密钥'))
       assert.doesNotMatch(login.replace('沪ICP备2026021336号',''),/\p{Script=Han}/u)
       assert.doesNotMatch(locale.challengeText('依次点选圆环、菱形、三角形'),/\p{Script=Han}/u)
-      assert.doesNotMatch(locale.challengeText('数字依次为 1、2、3、4。请按顺序填写第 2、1、4、3 位数字。'),/\p{Script=Han}/u)
+      assert.doesNotMatch(locale.challengeText('听四组提示音，依次输入每组的响声次数。每组有 1 到 6 声，可以重复播放。'),/\p{Script=Han}/u)
    }
  }
 })

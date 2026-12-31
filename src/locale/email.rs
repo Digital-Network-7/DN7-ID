@@ -45,6 +45,7 @@ struct Text {
     protect: &'static str,
     login: &'static str,
     failed: &'static str,
+    appeal_failed: &'static str,
     check: &'static str,
     compromised: &'static str,
     password: &'static str,
@@ -84,6 +85,7 @@ impl Text {
         match action {
             "login" => self.login,
             "login.failed" => self.failed,
+            "security.appeal_failed" => self.appeal_failed,
             "security.login_check" => self.check,
             "security.compromised" => self.compromised,
             "password.changed" => self.password,
@@ -196,6 +198,17 @@ fn translations_preserve_values_for_every_language() {
         }
         .render(lang);
         assert!(subjects.insert(title));
+        let copy = text(lang);
+        let event = "security.appeal_failed";
+        let notification = Notice { action: event, url };
+        assert_eq!(copy.event(event), copy.appeal_failed);
+        assert_ne!(copy.event(event), copy.other);
+        assert!(notification.render(lang).1.starts_with(copy.appeal_failed));
+        assert!(
+            notification
+                .html(lang)
+                .contains(&html::escape(copy.appeal_failed))
+        );
         assert_ne!(
             body,
             Notice {
@@ -232,6 +245,7 @@ const EN: Text = Text {
     protect: "If this wasn’t you, review your devices and secure your account here.",
     login: "Someone signed in to your account.",
     failed: "A sign-in attempt failed.",
+    appeal_failed: "Authenticator code verification failed during an account recovery request.",
     check: "An unusual sign-in requires extra verification. If this wasn’t you, change your password immediately.",
     compromised: "Your account was reported compromised. All devices were signed out. Reset your password on a trusted device and check your sign-in methods.",
     password: "Your password was changed.",
@@ -275,6 +289,7 @@ const ZH_CN: Text = Text {
     protect: "若非本人操作，请前往以下页面查看设备并保护账号。",
     login: "账号完成登录。",
     failed: "有一次登录尝试未成功。",
+    appeal_failed: "有一次账号申诉未通过验证器动态码核验。",
     check: "本次异常登录需要额外验证，如非本人操作，请立即修改密码。",
     compromised: "已收到账号被盗报告，所有设备均已退出。请从可信设备重置密码并核对验证方式。",
     password: "密码已更新。",
@@ -318,6 +333,7 @@ const ES: Text = Text {
     protect: "Si no fuiste tú, revisa tus dispositivos y protege tu cuenta aquí.",
     login: "Se inició sesión en tu cuenta.",
     failed: "Falló un intento de inicio de sesión.",
+    appeal_failed: "No se pudo verificar el código de la aplicación de autenticación durante una solicitud de recuperación de la cuenta.",
     check: "Un inicio de sesión inusual requiere verificación adicional. Si no fuiste tú, cambia tu contraseña de inmediato.",
     compromised: "Se notificó un robo de cuenta y se cerraron todas las sesiones. Restablece la contraseña desde un dispositivo de confianza y revisa los métodos de acceso.",
     password: "Se cambió tu contraseña.",
@@ -361,6 +377,7 @@ const ZH_TW: Text = Text {
     protect: "若非本人操作，請前往以下頁面查看裝置並保護帳號。",
     login: "帳號已登入。",
     failed: "有一次登入嘗試未成功。",
+    appeal_failed: "有一次帳號申訴未通過驗證器動態碼驗證。",
     check: "這次異常登入需要額外驗證。若非本人操作，請立即變更密碼。",
     compromised: "已收到帳號遭盜用的通報，所有裝置均已登出。請從可信任的裝置重設密碼並檢查驗證方式。",
     password: "密碼已更新。",
@@ -404,6 +421,7 @@ const JA: Text = Text {
     protect: "心当たりがない場合は、以下から端末を確認し、アカウントを保護してください。",
     login: "アカウントへのログインがありました。",
     failed: "ログインに失敗しました。",
+    appeal_failed: "アカウント復旧申請で認証アプリのコードを確認できませんでした。",
     check: "通常と異なるログインのため、追加確認が必要です。心当たりがない場合は、すぐにパスワードを変更してください。",
     compromised: "アカウント乗っ取りの報告を受け、すべての端末からログアウトしました。信頼できる端末でパスワードを再設定し、認証方法を確認してください。",
     password: "パスワードが変更されました。",
@@ -447,6 +465,7 @@ const KO: Text = Text {
     protect: "본인이 한 작업이 아니라면 아래에서 기기를 확인하고 계정을 보호하세요.",
     login: "계정에 로그인했습니다.",
     failed: "로그인 시도가 실패했습니다.",
+    appeal_failed: "계정 복구 요청 중 인증 앱 코드를 확인하지 못했습니다.",
     check: "평소와 다른 로그인으로 추가 인증이 필요합니다. 본인이 아니라면 즉시 비밀번호를 변경하세요.",
     compromised: "계정 도용 신고가 접수되어 모든 기기에서 로그아웃되었습니다. 신뢰할 수 있는 기기에서 비밀번호를 재설정하고 인증 수단을 확인하세요.",
     password: "비밀번호가 변경되었습니다.",
@@ -490,6 +509,7 @@ const FR: Text = Text {
     protect: "Si vous n’êtes pas à l’origine de cette action, vérifiez vos appareils et protégez votre compte ici.",
     login: "Une connexion à votre compte a eu lieu.",
     failed: "Une tentative de connexion a échoué.",
+    appeal_failed: "Le code de l’application d’authentification n’a pas pu être vérifié lors d’une demande de récupération de compte.",
     check: "Une connexion inhabituelle nécessite une vérification supplémentaire. Si ce n’est pas vous, changez immédiatement votre mot de passe.",
     compromised: "Votre compte a été signalé comme compromis. Tous les appareils ont été déconnectés. Sur un appareil de confiance, réinitialisez votre mot de passe et vérifiez vos méthodes de connexion.",
     password: "Votre mot de passe a été modifié.",
@@ -533,6 +553,7 @@ const DE: Text = Text {
     protect: "Falls Sie dies nicht veranlasst haben, überprüfen Sie hier Ihre Geräte und schützen Sie Ihr Konto.",
     login: "Es gab eine Anmeldung bei Ihrem Konto.",
     failed: "Ein Anmeldeversuch ist fehlgeschlagen.",
+    appeal_failed: "Bei einem Antrag auf Kontowiederherstellung konnte der Code der Authenticator-App nicht bestätigt werden.",
     check: "Eine ungewöhnliche Anmeldung erfordert eine zusätzliche Bestätigung. Falls Sie das nicht waren, ändern Sie sofort Ihr Passwort.",
     compromised: "Ihr Konto wurde als kompromittiert gemeldet. Alle Geräte wurden abgemeldet. Setzen Sie Ihr Passwort auf einem vertrauenswürdigen Gerät zurück und prüfen Sie Ihre Anmeldemethoden.",
     password: "Ihr Passwort wurde geändert.",
@@ -576,6 +597,7 @@ const PT: Text = Text {
     protect: "Se não foi você, verifique seus dispositivos e proteja sua conta aqui.",
     login: "Houve um novo acesso à sua conta.",
     failed: "Uma tentativa de acesso falhou.",
+    appeal_failed: "Não foi possível verificar o código do aplicativo autenticador durante uma solicitação de recuperação da conta.",
     check: "Uma tentativa de acesso incomum exige verificação adicional. Se não foi você, altere sua senha imediatamente.",
     compromised: "Recebemos um aviso de invasão da conta e encerramos todas as sessões. Redefina a senha em um dispositivo confiável e confira seus métodos de acesso.",
     password: "Sua senha foi alterada.",
@@ -619,6 +641,7 @@ const RU: Text = Text {
     protect: "Если это были не вы, проверьте устройства и защитите аккаунт по ссылке ниже.",
     login: "Выполнен вход в аккаунт.",
     failed: "Неудачная попытка входа.",
+    appeal_failed: "При подаче заявки на восстановление аккаунта не удалось подтвердить код из приложения-аутентификатора.",
     check: "Необычный вход требует дополнительной проверки. Если это были не вы, немедленно смените пароль.",
     compromised: "Получено сообщение о взломе аккаунта. Все сеансы завершены. Сбросьте пароль на доверенном устройстве и проверьте способы входа.",
     password: "Пароль изменён.",

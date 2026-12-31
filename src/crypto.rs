@@ -1,4 +1,4 @@
-use crate::{Result, State, bad, busy, incorrect, slow};
+use crate::{Result, State, bad, busy, incorrect};
 use aes_gcm::{
     Aes256Gcm, KeyInit,
     aead::{Aead, Payload},
@@ -7,7 +7,6 @@ use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_ha
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use totp_rs::{Algorithm, TOTP};
 pub fn random<const N: usize>() -> [u8; N] {
@@ -85,11 +84,10 @@ impl State {
     }
     async fn password_work<T: Send + 'static>(
         &self,
+        source: Option<&str>,
         f: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let slot = Arc::clone(&self.passwords)
-            .try_acquire_owned()
-            .map_err(|_| slow())?;
+        let slot = self.passwords.reserve(source).await?;
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             f()
@@ -97,7 +95,12 @@ impl State {
         .await
         .map_err(|_| busy())?
     }
-    pub(crate) async fn password_hash(&self, pw: &str, name: &str) -> Result<String> {
+    pub(crate) async fn password_hash(
+        &self,
+        pw: &str,
+        name: &str,
+        source: Option<&str>,
+    ) -> Result<String> {
         let lower = pw.to_lowercase();
         if !(6..=128).contains(&pw.chars().count())
             || pw.trim().is_empty()
@@ -125,16 +128,32 @@ impl State {
             return Err(bad("密码应为 6 至 128 个字符，请避开常见或泄露的密码"));
         }
         let s = pw.to_owned();
-        self.password_work(move || hash_sync(&s)).await
+        self.password_work(source, move || hash_sync(&s)).await
     }
     pub(crate) async fn verify_password(&self, pw: &str, encoded: Option<&str>) -> Result<()> {
+        self.verify_budget(None, pw, encoded).await
+    }
+    pub(crate) async fn verify_login_password(
+        &self,
+        source: &str,
+        pw: &str,
+        encoded: Option<&str>,
+    ) -> Result<()> {
+        self.verify_budget(Some(source), pw, encoded).await
+    }
+    async fn verify_budget(
+        &self,
+        source: Option<&str>,
+        pw: &str,
+        encoded: Option<&str>,
+    ) -> Result<()> {
         if pw.len() > 512 {
             return Err(incorrect());
         }
         let found = encoded.is_some();
         let stored = encoded.unwrap_or(&self.dummy).to_owned();
         let s = pw.to_string();
-        self.password_work(move || {
+        self.password_work(source, move || {
             let parsed = PasswordHash::new(&stored).map_err(|_| busy())?;
             if Argon2::default()
                 .verify_password(s.as_bytes(), &parsed)

@@ -85,7 +85,7 @@ fn platform(h: &HeaderMap) -> String {
     format!("{device} · {os} · {browser}")
 }
 fn cohort(s: &State, h: &HeaderMap) -> String {
-    tag(s, "cohort", &format!("{}|{}", ip(h), platform(h)))
+    tag(s, "cohort", &format!("{}|{}", network(h), platform(h)))
 }
 pub(crate) fn binding(s: &State, h: &HeaderMap) -> Result<String> {
     let dev = device(s, h).ok_or_else(needed)?;

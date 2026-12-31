@@ -30,6 +30,7 @@ const events:Record<string,string>=uiLabels({
  'admin.reveal':'查看敏感资料','admin.reset':'发起密码重置','admin.user.transfer':'移交管理员','admin.user.ban':'封禁用户',
  'admin.user.unban':'解封用户','admin.user.rename':'修改用户昵称','admin.user.exit':'退出用户会话','admin.avatar':'修改用户头像',
  'admin.risk.policy':'修改风险策略','admin.risk.release':'解除风险限制','admin.appeal.unlock':'验证审核身份',
+ 'security.appeal_failed':'申诉动态码核验未通过',
  'security.code_used':'使用恢复码','security.codes_changed':'重新生成恢复码','security.appeal_objected':'对账号申诉提出异议',
  'admin.appeal.view':'查看申诉','admin.appeal.decide':'处理申诉','admin.maintenance':'清理到期数据','account.pending':'申请注销',
  'account.restored':'取消注销','account.removed':'账号已注销','session.exit':'退出设备','security.totp':'设置验证器',

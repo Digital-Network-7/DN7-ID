@@ -3,27 +3,33 @@ pub(super) struct Quota {
     pub blocked: Option<i64>,
     pub email: bool,
     pub exception: bool,
-    pub known: bool,
+    pub similar: bool,
 }
 
 pub(super) async fn quota<'a>(
     db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    s: &State,
+    h: &HeaderMap,
     dev: &str,
     cfg: &Policy,
 ) -> Result<Quota> {
-    let (count,wait,exception):(i64,Option<i64>,bool)=sqlx::query_as(
+    // The indexed cohort lookup is bounded by the policy limit. A shared
+    // network and platform can require stronger proof, never a hard quota.
+    let (count,wait,exception,similar):(i64,Option<i64>,bool,bool)=sqlx::query_as(
         "SELECT count(*),ceil(extract(epoch from min(at)+$2::bigint*interval '1 day'-now()))::bigint,
-        EXISTS(SELECT FROM risk_exceptions WHERE device=$1 AND expires_at>now())
+        EXISTS(SELECT FROM risk_exceptions WHERE device=$1 AND expires_at>now()),
+        EXISTS(SELECT FROM registration_hits WHERE cohort=$3 AND at>now()-$2::bigint*interval '1 day'
+            OFFSET $4)
         FROM registration_hits WHERE device=$1 AND at>now()-$2::bigint*interval '1 day' AND NOT exception")
-        .bind(dev).bind(cfg.days).fetch_one(db).await?;
+        .bind(dev).bind(cfg.days).bind(cohort(s,h)).bind(cfg.limit - 2).fetch_one(db).await?;
     Ok(Quota {
         blocked: if count >= cfg.limit && !exception {
             wait
         } else {
             None
         },
-        email: count >= cfg.limit - 1,
-        known: count > 0,
+        email: count >= cfg.limit - 1 || (similar && s.cfg.smtp.is_some()),
+        similar,
         exception: count >= cfg.limit && exception,
     })
 }
@@ -40,7 +46,11 @@ pub(super) async fn send(
     }
     let email = mail::valid_mail(field(&v, "email"))?;
     let dev = device(&s, &h).ok_or_else(needed)?;
-    if !quota(&s.pool, &dev, &policy(&s).await?).await?.email {
+    let q = quota(&s.pool, &s, &h, &dev, &policy(&s).await?).await?;
+    if q.blocked.is_some() {
+        return Err(blocked("register"));
+    }
+    if !q.email {
         return Err(needed());
     }
     let ticket = mail::proof_mail(&s, &h, "signup", &email, "").await?;
@@ -49,12 +59,13 @@ pub(super) async fn send(
 
 pub(crate) struct Registration {
     pub email: Option<String>,
+    interactive: bool,
     dev: String,
 }
 pub(crate) async fn inspect(s: &State, h: &HeaderMap, v: &Value) -> Result<Registration> {
     let dev = device(s, h).ok_or_else(needed)?;
     let cfg = policy(s).await?;
-    let q = quota(&s.pool, &dev, &cfg).await?;
+    let q = quota(&s.pool, s, h, &dev, &cfg).await?;
     if let Some(wait) = q.blocked {
         event(s, h, &dev, "register", "quota", "blocked", Some(wait)).await?;
         return Err(blocked("register"));
@@ -74,11 +85,20 @@ pub(crate) async fn inspect(s: &State, h: &HeaderMap, v: &Value) -> Result<Regis
         }
         Ok(Registration {
             email: Some(email),
+            interactive: true,
             dev,
         })
     } else {
-        check(s, h, v, "register").await?;
-        Ok(Registration { email: None, dev })
+        let proof = check(s, h, v, "register").await?;
+        let interactive = flag(&proof, "interactive");
+        if q.similar && !interactive {
+            return Err(needed());
+        }
+        Ok(Registration {
+            email: None,
+            interactive,
+            dev,
+        })
     }
 }
 
@@ -95,11 +115,11 @@ impl Registration {
                 .fetch_one(&mut **tx)
                 .await?,
         )?;
-        let q = quota(&mut **tx, &self.dev, &cfg).await?;
+        let q = quota(&mut **tx, s, h, &self.dev, &cfg).await?;
         if q.blocked.is_some() {
             return Err(blocked("register"));
         }
-        if q.email && self.email.is_none() {
+        if (q.email && self.email.is_none()) || (q.similar && !self.interactive) {
             return Err(needed());
         }
         if q.exception {

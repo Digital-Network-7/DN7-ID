@@ -1,4 +1,4 @@
-// Render challenges entirely on the server. The response contains only pixels
+// Render challenges entirely on the server. The response contains only media
 // and instructions. Randomized answers stay in the expiring encrypted ticket.
 use super::*;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
@@ -35,28 +35,56 @@ const COLORS: [[u8; 3]; 5] = [
     [254, 192, 111],
     [215, 235, 255],
 ];
+// Four groups of short beeps, one count per digit. Fixed-length 8-bit mono
+// PCM keeps the response under 80 KiB regardless of the answer. No text,
+// cue points or per-beep timings are included in the container.
+fn audio(rng: &mut impl Rng) -> (Value, Value) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    const RATE: u32 = 8000;
+    const GROUP: usize = 14400;
+    const SAMPLES: usize = 4 * GROUP;
+
+    let mut wav = Vec::with_capacity(44 + SAMPLES);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + SAMPLES as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(SAMPLES as u32).to_le_bytes());
+    wav.resize(44 + SAMPLES, 128);
+
+    let mut answer = String::with_capacity(4);
+    let phase = std::f32::consts::TAU * rng.gen_range(550.0..750.0) / RATE as f32;
+    for group in wav[44..].as_chunks_mut::<GROUP>().0 {
+        let count = rng.gen_range(1..=6u8);
+        answer.push(char::from(b'0' + count));
+        let mut start = rng.gen_range(1000..=1400);
+        for _ in 0..count {
+            let len = rng.gen_range(760..=920);
+            for (i, sample) in group[start..start + len].iter_mut().enumerate() {
+                let fade = i.min(len - 1 - i).min(80) as f32 / 80.;
+                *sample = (128.0 + 76.0 * fade * (phase * i as f32).sin()) as u8;
+            }
+            start += rng.gen_range(1730..=1940);
+        }
+    }
+    (
+        json!({"method":"audio","instruction":"听四组提示音，依次输入每组的响声次数。每组有 1 到 6 声，可以重复播放。",
+            "audio":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}),
+        json!(answer),
+    )
+}
+
 pub(super) fn new(method: &str) -> Result<(Value, Value)> {
     let mut rng = rand::thread_rng();
-    if method == "text" {
-        let digits: Vec<u8> = (0..7).map(|_| rng.gen_range(0..10)).collect();
-        let positions: Vec<_> = (0..7)
-            .collect::<Vec<usize>>()
-            .choose_multiple(&mut rng, 4)
-            .cloned()
-            .collect();
-        let ask = positions
-            .iter()
-            .map(|v| (v + 1).to_string())
-            .collect::<Vec<_>>()
-            .join("、");
-        let expected = positions
-            .iter()
-            .map(|&p| digits[p].to_string())
-            .collect::<String>();
-        return Ok((
-            json!({"method":"text","instruction":format!("数字依次为 {}。请按顺序填写第 {ask} 位数字。",digits.iter().map(u8::to_string).collect::<Vec<_>>().join("、"))}),
-            json!(expected),
-        ));
+    if method == "audio" {
+        return Ok(audio(&mut rng));
     }
     let seed = rng.gen_range(0..140);
     let (w, h) = if method == "rotate" {
@@ -151,7 +179,7 @@ pub(super) fn new(method: &str) -> Result<(Value, Value)> {
 }
 pub(super) fn matches(method: &str, expected: &Value, input: &Value) -> bool {
     match method {
-        "pick" | "text" => !input.is_null() && expected == input,
+        "pick" | "audio" => !input.is_null() && expected == input,
         "slide" | "rotate" => expected
             .as_i64()
             .zip(input.as_i64())
@@ -165,7 +193,7 @@ mod tests {
     use super::*;
     #[test]
     fn challenge_response_keeps_answers_server_side() {
-        for method in ["pick", "rotate", "slide", "text"] {
+        for method in ["pick", "rotate", "slide", "audio"] {
             for _ in 0..3 {
                 let (data, expected) = new(method).unwrap();
                 assert_eq!(data["method"], method);
@@ -173,7 +201,28 @@ mod tests {
                 assert!(matches(method, &expected, &expected));
                 assert!(!matches(method, &expected, &Value::Null));
                 assert!(!matches(method, &expected, &json!(-100)));
-                if method != "text" {
+                if method == "audio" {
+                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    let src = field(&data, "audio")
+                        .strip_prefix("data:audio/wav;base64,")
+                        .unwrap();
+                    let wave = STANDARD.decode(src).unwrap();
+                    assert_eq!(wave.len(), 57644);
+                    assert_eq!(&wave[..4], b"RIFF");
+                    assert_eq!(&wave[36..40], b"data");
+                    assert_eq!(data.as_object().unwrap().len(), 3);
+                    let code = expected.as_str().unwrap();
+                    assert_eq!(code.len(), 4);
+                    assert!(code.bytes().all(|b| (b'1'..=b'6').contains(&b)));
+                    assert!(!field(&data, "instruction").contains(code));
+                    assert!(
+                        wave[44..]
+                            .as_chunks::<14400>()
+                            .0
+                            .iter()
+                            .all(|chunk| chunk.iter().any(|x| *x != 128))
+                    );
+                } else {
                     assert!(field(&data, "image").starts_with("data:image/png;base64,"));
                 }
             }

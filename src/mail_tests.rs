@@ -414,7 +414,19 @@ async fn verified_signup_request(s: &State, b: &mut Browser, email: &str, name: 
             200,
         )
         .await;
-    assert_eq!(step["method"], "text");
+    assert!(
+        s.lookup("human-step", start["ticket"].as_str().unwrap(), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(step["method"], "audio");
+    assert!(
+        step["audio"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:audio/wav;base64,")
+    );
     assert!(step.get("answer").is_none());
     // This fixture is private to the test service. It uses the same handler, not a test-only pass.
     let fixture = s
@@ -454,6 +466,14 @@ async fn third_and_released_registration_verify_first_with_atomic_limits() {
         b.post("auth/register", registration(name), 200).await;
         b.post("auth/logout", json!({}), 200).await;
     }
+    // A new context in the same cohort still needs a challenge and a verified
+    // address. Shared-network users can prove eligibility without an exception.
+    let mut peer = f.browser();
+    let review = peer
+        .post("auth/verify/start", json!({"action":"register"}), 200)
+        .await;
+    assert_eq!(review["stage"], "challenge");
+    assert_eq!(review["email_required"], true);
     let a = verified_signup_request(&f.state, &mut b, "third@example.invalid", "ThirdUser").await;
     let mut bad = a.clone();
     bad["email_code"] = json!("invalid");
@@ -571,6 +591,15 @@ async fn sparse_evidence_supplement_dispute_and_review_expiry() {
     let user = b.post("auth/register", registration("MoonTest"), 200).await;
     let email = "help@example.invalid";
     let id = appeal(&f.state, &mut b, "MoonTest", email, json!({})).await;
+    let key = id.as_str().unwrap().parse::<Uuid>().unwrap();
+    let queued=sqlx::query_scalar::<_,bool>("SELECT state='scheduled' AND due-created_at BETWEEN interval '30 minutes' AND interval '120 minutes' FROM appeals WHERE id=$1").bind(key).fetch_one(&f.state.pool).await.unwrap();
+    assert!(queued);
+    sqlx::query("UPDATE appeals SET due=now() WHERE id=$1")
+        .bind(key)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    crate::jobs::clean(&f.state).await.unwrap();
     let view = owner
         .post("admin/appeals/view", json!({"id":id}), 200)
         .await;

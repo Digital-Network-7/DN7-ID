@@ -140,6 +140,5 @@ export function chosenInstant(form:Record<string,string>){
 export function challengeText(text=''){
   if(language==='zh-CN')return text
   if(text.startsWith('依次点选'))return tr('依次点选')+' '+text.slice(4).split('、').map(tr).join(' → ')
-  const parts=/^数字依次为 (.+)。请按顺序填写第 (.+) 位数字。$/.exec(text)
-  return parts?tr('数字依次为')+' '+parts[1].replaceAll('、',' · ')+' — '+tr('请按顺序填写以下位置的数字')+' '+parts[2].replaceAll('、',' → '):tr(text)
+  return tr(text)
 }

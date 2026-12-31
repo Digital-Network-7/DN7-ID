@@ -40,12 +40,14 @@ pub fn prepare() -> Result<()> {
         Ok(())
     };
     let app = opaque();
+    let runtime = opaque();
     let copy = opaque();
     let redis = opaque();
     Config::initialize(&dir.join("identity.json"))?;
     backup::create_pair(dir.join("backup.pub"), dir.join("offline.agekey"))?;
     write("pg-root", &opaque(), true)?;
     write("pg-app", &app, true)?;
+    write("pg-runtime", &runtime, true)?;
     write("pg-backup", &copy, true)?;
     write("init.sql", include_str!("../deploy/init.sql"), true)?;
     write(
@@ -62,6 +64,11 @@ pub fn prepare() -> Result<()> {
     )?;
     write(
         "database-url",
+        &format!("postgresql://dn7_runtime:{runtime}@postgres:5432/dn7id"),
+        false,
+    )?;
+    write(
+        "migration-url",
         &format!("postgresql://dn7_app:{app}@postgres:5432/dn7id"),
         false,
     )?;

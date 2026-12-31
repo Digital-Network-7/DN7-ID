@@ -32,6 +32,9 @@ async fn verify_action_and_quota() {
     b.post("auth/register", registration("ProtectedB"), 200)
         .await;
     b.post("auth/logout", json!({}), 200).await;
+    let mut new_browser = f.browser();
+    let linked = start(&mut new_browser, "register").await;
+    assert_eq!(linked["stage"], "challenge");
     let third = start(&mut b, "register").await;
     assert_eq!(third["stage"], "challenge");
     assert_eq!(third["email_required"], true);
@@ -193,7 +196,7 @@ async fn risk_controls_enforce_thresholds_and_release_cooldown() {
     let f = Instance::start().await;
     let (mut owner, otp) = f.enrolled_owner().await;
     let policy =
-        json!({"limit":3,"days":30,"click":2,"puzzle":4,"block":6,"retries":2,"methods":["slide"]});
+        json!({"limit":3,"days":30,"click":2,"puzzle":4,"block":7,"retries":2,"methods":["slide"]});
     let mut invalid = policy.clone();
     invalid["block"] = json!(2);
     owner
@@ -239,6 +242,11 @@ async fn risk_controls_enforce_thresholds_and_release_cooldown() {
     .await;
     b.post("auth/verify/start", json!({"action":"login"}), 429)
         .await;
+    let mut peer = f.browser();
+    let cooldown = peer
+        .post("auth/verify/start", json!({"action":"login"}), 429)
+        .await;
+    assert_eq!(cooldown["error"], "environment");
     let events = owner.get("admin/risk/events?view=blocked", 200).await;
     let id = &events["items"][0]["id"];
     assert_eq!(events["items"][0]["reason"], "cooldown");

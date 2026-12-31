@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "dn7-id"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes-gcm",
  "age",
@@ -823,6 +823,8 @@ dependencies = [
  "chrono",
  "hex",
  "hmac",
+ "hyper",
+ "hyper-util",
  "image",
  "jsonwebtoken",
  "lettre",

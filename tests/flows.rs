@@ -1175,7 +1175,9 @@ fn deployment_material_is_separate_and_non_overwriting() {
     let read = |name| std::fs::read_to_string(dir.join(name)).unwrap();
     let service = read("database-url");
     let copy = read("backup-url");
-    assert!(service.contains("dn7_app:") && copy.contains("dn7_backup:"));
+    assert!(service.contains("dn7_runtime:") && copy.contains("dn7_backup:"));
+    assert!(read("migration-url").contains("dn7_app:"));
+    assert_ne!(read("pg-app"), read("pg-runtime"));
     let db = url::Url::parse(service.trim()).unwrap();
     let backup = url::Url::parse(copy.trim()).unwrap();
     assert!(db.password().is_some() && db.password() != backup.password());
@@ -1193,6 +1195,7 @@ fn deployment_material_is_separate_and_non_overwriting() {
             "",
             "identity.json",
             "database-url",
+            "migration-url",
             "offline.agekey",
             "redis-url",
             "backup-url",
@@ -1222,6 +1225,7 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
     let suffix = Uuid::new_v4().simple().to_string();
     let db = format!("dn7test_{suffix}");
     let service = format!("app_{suffix}");
+    let runtime = format!("runtime_{suffix}");
     let reader = format!("backup_{suffix}");
     let dir = case_dir();
     let private = dir.join("private");
@@ -1242,6 +1246,7 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
     let sql = read("init.sql")
         .replace("dn7id", &db)
         .replace("dn7_app", &service)
+        .replace("dn7_runtime", &runtime)
         .replace("dn7_backup", &reader)
         .replace("/run/secrets", private.to_str().unwrap());
     let mut psql = Command::new(std::env::var("DN7_PSQL").unwrap_or_else(|_| "psql".into()));
@@ -1279,6 +1284,59 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
     .unwrap();
     cfg.namespace = db.clone();
     let state = State::connect(cfg).await.unwrap();
+    sqlx::raw_sql(&include_str!("../deploy/runtime.sql").replace("dn7_runtime", &runtime))
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let reduced = PgPool::connect(&login(&runtime, "pg-runtime"))
+        .await
+        .unwrap();
+    let policy=sqlx::query_scalar::<_,bool>("SELECT has_table_privilege('audit','SELECT')
+        AND has_column_privilege('audit','action','INSERT') AND NOT has_table_privilege('audit','UPDATE,DELETE,TRUNCATE')
+        AND NOT has_schema_privilege('public','CREATE') AND NOT has_table_privilege('_sqlx_migrations','UPDATE')
+        AND NOT pg_has_role((SELECT relowner FROM pg_class WHERE oid='users'::regclass),'MEMBER')").fetch_one(&reduced).await.unwrap();
+    assert!(policy);
+    sqlx::query("INSERT INTO audit(action) VALUES('maintenance.test')")
+        .execute(&reduced)
+        .await
+        .unwrap();
+    sqlx::query("SELECT dn7_expire_audit()")
+        .execute(&reduced)
+        .await
+        .unwrap();
+    let mut runtime_cfg = Config::development(
+        login(&runtime, "pg-runtime"),
+        f.state.cfg.redis.clone(),
+        ORIGIN.into(),
+    )
+    .unwrap();
+    runtime_cfg.local = false;
+    runtime_cfg.namespace = db.clone();
+    let service_runtime = State::connect(runtime_cfg).await.unwrap();
+    // Exercise the complete startup path and the owner's membership triggers
+    // through the constrained role, with isolated credentials and no mail transport.
+    let mut operator = Browser::new(app(service_runtime.clone()));
+    let challenge = operator
+        .post(
+            "auth/setup",
+            json!({"bootstrap":service_runtime.cfg.bootstrap}),
+            200,
+        )
+        .await;
+    let otp = totp_rs::TOTP::from_url(challenge["uri"].as_str().unwrap())
+        .unwrap()
+        .generate_current()
+        .unwrap();
+    let mut data = registration("RuntimeDemo");
+    data["ticket"] = challenge["ticket"].clone();
+    data["otp"] = json!(otp);
+    let registered = operator.post("auth/register", data, 200).await;
+    assert_eq!(registered["user"]["id"], 10001);
+    assert_eq!(operator.get("session", 200).await["user"]["owner"], true);
+    operator.post("auth/logout", json!({}), 200).await;
+    dn7_id::jobs::clean(&service_runtime).await.unwrap();
+    service_runtime.pool.close().await;
+    reduced.close().await;
     let read_url = login(&reader, "pg-backup");
     let check = PgPool::connect(&read_url).await.unwrap();
     let perms=sqlx::query_as::<_,(bool,bool,bool)>("SELECT has_table_privilege('users','SELECT'),has_table_privilege('users','UPDATE'),rolsuper FROM pg_roles WHERE rolname=current_user").fetch_one(&check).await.unwrap();
@@ -1299,7 +1357,7 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
         .execute(&f.root)
         .await
         .unwrap();
-    for role in [&service, &reader] {
+    for role in [&service, &runtime, &reader] {
         sqlx::query(&format!("DROP ROLE {role}"))
             .execute(&f.root)
             .await
@@ -1322,6 +1380,12 @@ async fn parallel_registration_and_independent_browser_sessions() {
     let mut two = f.browser();
     let mut three = f.browser();
     let mut four = f.browser();
+    // Four distinct platforms exercise ID allocation independently of the
+    // shared-environment step-up covered in protection::verify_action_and_quota.
+    desktop.device = "Windows Chrome";
+    two.device = "Mac Safari";
+    three.device = "Linux Firefox";
+    four.device = "Android Chrome Mobile";
     sqlx::query("UPDATE platform SET registrations=9998")
         .execute(&f.state.pool)
         .await
@@ -1927,12 +1991,14 @@ mod passkey_tests {
         .execute(&f.state.pool)
         .await
         .unwrap();
-        let attempt = device.assertion(&mut b).await;
+        let verified = device.login(&mut b).await;
+        assert_eq!(verified["user"]["id"], uid);
+        assert_eq!(b.get("session", 200).await["user"]["id"], uid);
         assert_eq!(
-            b.post("auth/passkey/finish", attempt, 403).await["error"],
-            "additional_verification"
+            b.post("account/verify/start", json!({"action":"totp"}), 200)
+                .await["required"],
+            true
         );
-        assert!(b.get("session", 200).await["user"].is_null());
         f.close().await;
     }
 

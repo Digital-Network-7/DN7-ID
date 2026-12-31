@@ -7,6 +7,7 @@ pub mod backup;
 mod clients;
 mod codes;
 mod config;
+pub mod database;
 pub mod deploy;
 mod history;
 pub mod jobs;
@@ -17,6 +18,10 @@ mod mail_tests;
 mod oidc;
 mod outbound;
 mod pagination;
+mod protection;
+use protection::{PasswordPool, WATCH_LIFE, fresh_watch, network, network_of, source};
+#[cfg(test)]
+mod protection_tests;
 pub mod recovery;
 mod risk;
 pub mod rules;
@@ -59,7 +64,7 @@ pub struct State {
     pub cfg: Arc<Config>,
     redis: ConnectionManager,
     webauthn: Arc<Webauthn>,
-    passwords: Arc<tokio::sync::Semaphore>,
+    passwords: Arc<PasswordPool>,
     appeal_slots: Arc<tokio::sync::Semaphore>,
     media_slots: Arc<tokio::sync::Semaphore>,
     dummy: Arc<str>,
@@ -87,7 +92,7 @@ impl State {
             })
             .connect(&cfg.database)
             .await?;
-        sqlx::migrate!("./migrations").run(&pool).await?;
+        database::prepare(&pool, cfg.local).await?;
         let redis = ConnectionManager::new_with_config(
             redis::Client::open(cfg.redis.as_str())?,
             ConnectionManagerConfig::new()
@@ -103,7 +108,7 @@ impl State {
             cfg: Arc::new(cfg),
             redis,
             webauthn: Arc::new(webauthn),
-            passwords: Arc::new(tokio::sync::Semaphore::new(4)),
+            passwords: Arc::new(PasswordPool::new()),
             appeal_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             media_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             dummy: dummy.into(),
@@ -139,12 +144,17 @@ impl State {
         self.lookup(kind, k, true).await?.ok_or_else(invalid_ticket)
     }
     async fn ticket(&self, kind: &str, data: &Value, seconds: u64) -> Result<String> {
+        // Budget short-lived anonymous state independently of authenticated flows.
+        if matches!(kind, "authorization" | "resume" | "human-step" | "human") {
+            self.rate("guest-alloc", kind, 1200, 60).await?;
+        }
         let t = opaque();
         self.put(kind, &t, data, seconds).await?;
         Ok(t)
     }
     async fn rate(&self, bucket: &str, key: &str, limit: i64, seconds: i64) -> Result<i64> {
-        let name = self.key(bucket, key);
+        let subnet = key.parse::<std::net::IpAddr>().ok().map(network_of);
+        let name = self.key(bucket, subnet.as_deref().unwrap_or(key));
         let mut c = self.redis.clone();
         let (count,): (i64,) = redis::pipe()
             .atomic()
@@ -197,15 +207,20 @@ async fn guard(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|p| p.0.ip());
-    let mut addr = peer
+    let address = if req.uri().path() == "/healthz" {
+        peer
+    } else {
+        match source(peer, st.cfg.trusted_proxy, req.headers()) {
+            Ok(v) => v,
+            Err(e) => return e.into_response(),
+        }
+    };
+    let addr = address
         .map(|a| a.to_string())
         .unwrap_or_else(|| "local".into());
-    if peer.is_some()
-        && peer == st.cfg.trusted_proxy
-        && let Ok(a) = head(req.headers(), "x-real-ip").parse::<std::net::IpAddr>()
-    {
-        addr = a.to_string()
-    }
+    let budget = address.map(network_of).unwrap_or_else(|| "local".into());
+    req.headers_mut()
+        .insert("x-dn7-network", HeaderValue::from_str(&budget).unwrap());
     req.headers_mut()
         .insert("x-dn7-peer", HeaderValue::from_str(&addr).unwrap());
     let region = if peer.is_some() && peer == st.cfg.trusted_proxy {
@@ -271,7 +286,7 @@ async fn guard(
         HeaderValue::from_static("nosniff"),
     );
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    const CSP: &str = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; font-src 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'";
+    const CSP: &str = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https:; media-src 'self' data:; font-src 'self'; form-action 'self'; style-src 'self' 'unsafe-inline'";
     let (framing, policy) = if guide {
         let policy = CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'");
         ("SAMEORIGIN", HeaderValue::from_str(&policy).unwrap())

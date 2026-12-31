@@ -113,7 +113,7 @@ async fn register(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
         Some(risk::registration::inspect(&s, &h, &v).await?)
     };
     let verified = registration.as_ref().and_then(|r| r.email.as_deref());
-    let ph = s.password_hash(pw, name).await?;
+    let ph = s.password_hash(pw, name, Some(network(&h))).await?;
     let mut tx = s.pool.begin().await?;
     let n = sqlx::query_scalar::<_, i64>("SELECT registrations FROM platform FOR UPDATE")
         .fetch_one(&mut *tx)
@@ -225,50 +225,79 @@ async fn otp_on(
     Ok(())
 }
 
-// Both buttons use the same device-bound verification, IP budget and escalation.
-pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value, failures: i64) -> Result<()> {
+// Reject untrusted requests before resolving any account identifier. Only a
+// server-issued, single-use challenge result may satisfy an escalated check.
+pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value) -> Result<bool> {
     guest(s, h).await?;
     let ip_count = s.rate("login-ip", ip(h), 60, 300).await?;
-    if failures >= 10 {
-        return Err(slow());
-    }
-    let challenge_after = sqlx::query_scalar::<_, i64>(
-        "SELECT coalesce((settings->>'challenge_after')::bigint,3) FROM platform",
-    )
-    .fetch_one(&s.pool)
-    .await?;
     let verification = risk::check(s, h, v, "login").await?;
-    if (failures >= challenge_after || ip_count > 14) && !flag(&verification, "interactive") {
+    let interactive = flag(&verification, "interactive");
+    if ip_count > 14 && !interactive {
         return Err(risk::require_challenge(s, h).await?);
     }
-    Ok(())
+    Ok(interactive)
+}
+
+// All identifiers of a real account share one budget. Missing accounts still
+// go through the same challenge, pacing and dummy password verification.
+fn failure_subject(account: Option<i64>, login: &str) -> String {
+    match account {
+        Some(id) => format!("user:{id}"),
+        None => match login.parse::<i64>() {
+            Ok(number) => format!("unknown:{number}"),
+            Err(_) => format!("unknown:{login}"),
+        },
+    }
+}
+
+fn retry_interval(failures: i64) -> Option<i64> {
+    match failures {
+        ..10 => None,
+        10..=11 => Some(5),
+        12..=14 => Some(15),
+        _ => Some(30),
+    }
 }
 
 async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     let login = required(&v, "login", 254)?.to_lowercase();
-    let failures: i64 = s
-        .redis
-        .clone()
-        .get::<_, Option<i64>>(s.key("fail", &login))
-        .await?
-        .unwrap_or(0);
-    login_gate(&s, &h, &v, failures).await?;
+    let interactive = login_gate(&s, &h, &v).await?;
     let row = sqlx::query(
-        "SELECT id,password_hash,auth_version FROM users WHERE removed_at IS NULL
-        AND (lower(username)=$1 OR lower(email)=$1 OR id=$2)",
+        "SELECT u.id,u.auth_version,
+          CASE WHEN u.banned_until IS NULL OR u.banned_until<=now() THEN u.password_hash END AS password_hash,
+          coalesce((p.settings->>'challenge_after')::bigint,3) AS challenge_after
+         FROM platform p LEFT JOIN users u ON u.removed_at IS NULL
+           AND (lower(u.username)=$1 OR lower(u.email)=$1 OR u.id=$2)",
     )
     .bind(&login)
     .bind(login.parse::<i64>().unwrap_or(-1))
-    .fetch_optional(&s.pool)
+    .fetch_one(&s.pool)
     .await?;
-    let encoded = row.as_ref().map(|r| r.get::<String, _>("password_hash"));
+    let uid: Option<i64> = row.get("id");
+    let subject = failure_subject(uid, &login);
+    let failures = s
+        .redis
+        .clone()
+        .get::<_, Option<i64>>(s.key("fail", &subject))
+        .await?
+        .unwrap_or(0);
+    if failures >= row.get::<i64, _>("challenge_after") && !interactive {
+        return Err(risk::require_challenge(&s, &h).await?);
+    }
+    if let Some(seconds) = retry_interval(failures) {
+        // One interactive retry per short fixed window. A rejected request
+        // cannot extend the window or force an account-wide ten minute lock.
+        s.rate("login-retry", &subject, 1, seconds).await?;
+    }
+    let encoded: Option<String> = row.get("password_hash");
     if let Err(e) = s
-        .verify_password(field(&v, "password"), encoded.as_deref())
+        .verify_login_password(network(&h), field(&v, "password"), encoded.as_deref())
         .await
     {
         if e.0 == StatusCode::UNAUTHORIZED {
-            let count = s.rate("fail", &login, 12, 600).await?;
-            let uid = row.as_ref().map(|r| r.get("id"));
+            // Read the limit only before password work, never change the
+            // response for a failed password based on the resulting count.
+            s.rate("fail", &subject, i64::MAX, 600).await?;
             s.audit(
                 uid,
                 "login.failed",
@@ -277,19 +306,16 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
                 json!({"language":locale::language(&h)}),
             )
             .await?;
-            if count >= 3 {
-                tokio::time::sleep(Duration::from_millis(100 * count as u64)).await;
-            }
+            return Err(incorrect());
         }
         return Err(e);
     }
-    let row = row.ok_or_else(incorrect)?;
     let proof = Login {
-        id: row.get("id"),
+        id: uid.ok_or_else(incorrect)?,
         ver: row.get("auth_version"),
         remember: flag(&v, "remember"),
         bind: risk::binding(&s, &h)?,
-        login: Some(login),
+        login: Some(subject),
         passkey: None,
         skipped: false,
         recent: false,
@@ -323,10 +349,15 @@ impl Login {
         Ok(())
     }
     async fn complete(self, s: &State, h: &HeaderMap) -> Result<Response> {
-        if let Some(login) = &self.login {
-            s.redis.clone().del::<_, ()>(s.key("fail", login)).await?;
+        // A password alone must never clear the failure window when a
+        // second factor is still pending. Ignore any legacy ticket alias.
+        let subject = failure_subject(Some(self.id), "");
+        let response = issue(s, h, self).await?;
+        let counters = [s.key("fail", &subject), s.key("login-retry", &subject)];
+        if s.redis.clone().del::<_, ()>(&counters[..]).await.is_err() {
+            tracing::warn!("login counters will expire on their own");
         }
-        issue(s, h, self).await
+        Ok(response)
     }
 }
 
@@ -337,12 +368,13 @@ pub(super) async fn after_primary(s: &State, h: &HeaderMap, mut proof: Login) ->
     let row=sqlx::query("SELECT u.totp IS NOT NULL AS otp,u.email,
         (SELECT count(*) FROM audit WHERE user_id=$1 AND action='login.failed' AND at>greatest(
           now()-interval '10 minutes',coalesce((SELECT max(at) FROM audit WHERE user_id=$1 AND action='login'),'-infinity')))
-            >= coalesce((p.settings->>'challenge_after')::bigint,3)
-        OR ($3<>'' AND EXISTS (SELECT FROM sessions WHERE user_id=$1 AND last_seen>now()-interval '15 minutes' AND region<>'' AND region<>$3))
-            AS suspicious FROM users u CROSS JOIN platform p WHERE u.id=$1 AND u.auth_version=$2
+            >= coalesce((p.settings->>'challenge_after')::bigint,3) AS repeated_failures,
+        ($3<>'' AND EXISTS (SELECT FROM sessions WHERE user_id=$1 AND last_seen>now()-interval '15 minutes' AND region<>'' AND region<>$3))
+            AS region_changed FROM users u CROSS JOIN platform p WHERE u.id=$1 AND u.auth_version=$2
             AND u.removed_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())")
         .bind(id).bind(proof.ver).bind(head(h,"x-dn7-region")).fetch_optional(&s.pool).await?.ok_or_else(denied)?;
-    let suspicious: bool = row.get("suspicious");
+    let region_changed: bool = row.get("region_changed");
+    let suspicious = region_changed || row.get::<bool, _>("repeated_failures");
     let otp: bool = row.get("otp");
     proof.skipped &= proof.passkey.is_some() && otp && !suspicious;
     proof.suspicious = suspicious;
@@ -364,6 +396,12 @@ pub(super) async fn after_primary(s: &State, h: &HeaderMap, mut proof: Login) ->
     }
     if suspicious {
         let email: Option<String> = row.get("email");
+        // Failed attempts by themselves cannot require a credential the
+        // account never enrolled. The validated primary factor, risk gate and
+        // restricted step-up window still apply. A region change fails closed.
+        if email.is_none() && !region_changed {
+            return proof.complete(s, h).await;
+        }
         if let Some(to) = email
             && s.cfg.smtp.is_some()
         {
@@ -378,6 +416,9 @@ pub(super) async fn after_primary(s: &State, h: &HeaderMap, mut proof: Login) ->
                 .await?;
             mail::login_code(s, h, id, &to, &code).await?;
             return Ok(Json(json!({"status":"mail_check","ticket":ticket})).into_response());
+        }
+        if proof.login.is_some() {
+            return Err(incorrect());
         }
         return Err(Error(
             StatusCode::FORBIDDEN,
@@ -497,4 +538,33 @@ pub fn routes() -> Router<State> {
         .route("/auth/login", post(login))
         .route("/auth/mail_check", post(mail_check))
         .route("/auth/second", post(second))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_resolved_login_identifiers_use_the_same_account_window() {
+        let uid = Some(10102);
+        let subject = failure_subject(uid, "10102");
+        for alias in ["ExampleName", "user@example.invalid", "010102", "+10102"] {
+            assert_eq!(failure_subject(uid, alias), subject);
+        }
+        assert_ne!(failure_subject(Some(10103), "ExampleName"), subject);
+        assert_ne!(failure_subject(None, "10102"), subject);
+        assert_eq!(
+            failure_subject(None, "010102"),
+            failure_subject(None, "10102")
+        );
+    }
+
+    #[test]
+    fn retries_slow_gradually_and_never_create_a_long_account_lockout() {
+        assert_eq!(retry_interval(9), None);
+        assert_eq!(retry_interval(10), Some(5));
+        assert_eq!(retry_interval(12), Some(15));
+        assert_eq!(retry_interval(15), Some(30));
+        assert_eq!(retry_interval(i64::MAX), Some(30));
+    }
 }

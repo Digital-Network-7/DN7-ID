@@ -1,6 +1,6 @@
 [package]
 name = "dn7-id"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.90"
 publish = false
@@ -10,6 +10,8 @@ embedded-ui = []
 standalone = ["embedded-ui", "openssl/vendored"]
 
 [dependencies]
+hyper = { version = "1", features = ["http1","server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 axum = { version = "0.8", features = ["macros", "multipart", "form"] }
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "macros", "migrate"] }

@@ -141,7 +141,7 @@ async fn password(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
             Err(e) => return Err(e),
         }
     }
-    let p = s.password_hash(next, &me.username).await?;
+    let p = s.password_hash(next, &me.username, None).await?;
     change_password(&s, me.id, me.auth_version, &p, &h, Some(&me)).await?;
     Ok(ok())
 }

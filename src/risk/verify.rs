@@ -10,10 +10,12 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
     let cookie = existing.map(str::to_owned).unwrap_or_else(|| token(&s));
     let dev = tag(&s, "device", &cookie);
     let cfg = policy(&s).await?;
-    let network = s.key("verify-network", ip(&h));
+    let network = s.key("verify-network", network(&h));
+    let peer = cohort(&s, &h);
     let client = s.key("verify-device", &dev);
     // Keep verification on the request path to a single Redis round trip for scoring.
-    let (volume, recent, locked, forced): (i64, i64, bool, bool) = redis::pipe()
+    let mut counters = redis::pipe();
+    counters
         .atomic()
         .cmd("INCR")
         .arg(&network)
@@ -21,20 +23,32 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         .arg(&network)
         .arg(600_i64)
         .arg("NX")
-        .ignore()
-        .cmd("INCR")
-        .arg(&client)
-        .cmd("EXPIRE")
-        .arg(&client)
-        .arg(600_i64)
-        .arg("NX")
-        .ignore()
-        .cmd("EXISTS")
-        .arg(s.key("verify-lock", &dev))
-        .cmd("EXISTS")
-        .arg(s.key("verify-force", &dev))
-        .query_async(&mut s.redis.clone())
-        .await?;
+        .ignore();
+    let (volume, recent, locked, forced): (i64, i64, bool, bool) = if existing.is_some() {
+        counters
+            .cmd("INCR")
+            .arg(&client)
+            .cmd("EXPIRE")
+            .arg(&client)
+            .arg(600_i64)
+            .arg("NX")
+            .ignore()
+            .cmd("EXISTS")
+            .arg(s.key("verify-lock", &dev))
+            .cmd("EXISTS")
+            .arg(s.key("verify-force", &dev))
+            .query_async(&mut s.redis.clone())
+            .await?
+    } else {
+        // Allocate a per-device counter only when the signed cookie comes back.
+        // The cohort delay is short and never locks an established browser.
+        let (volume, cooling): (i64, bool) = counters
+            .cmd("EXISTS")
+            .arg(s.key("verify-new-cooldown", &peer))
+            .query_async(&mut s.redis.clone())
+            .await?;
+        (volume, 1, cooling, false)
+    };
     if volume > cfg.block || recent > cfg.block {
         // Log once per window. A busy network must not flood the audit database.
         if volume == cfg.block + 1 || recent == cfg.block + 1 {
@@ -59,7 +73,7 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
     }
     let mut email = false;
     if action == "register" {
-        let q = registration::quota(&s.pool, &dev, &cfg).await?;
+        let q = registration::quota(&s.pool, &s, &h, &dev, &cfg).await?;
         if let Some(wait) = q.blocked {
             event(&s, &h, &dev, action, "quota", "blocked", Some(wait)).await?;
             return Err(blocked(action));
@@ -68,13 +82,9 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         if email {
             reason = "registration";
             level = 2
-        } else if !q.known {
-            let peers:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM registration_hits WHERE cohort=$1 AND at>now()-interval '24 hours' OFFSET 1)")
-                .bind(cohort(&s,&h)).fetch_one(&s.pool).await?;
-            if peers {
-                level = 2;
-                reason = "similar"
-            }
+        } else if q.similar {
+            level = 2;
+            reason = "similar";
         }
     }
     let mut proof = json!({"bind":bind(&s,&h,&dev),"action":action,"email":email,"reason":reason});
@@ -134,7 +144,7 @@ async fn challenge(
     accessible: bool,
 ) -> Result<Value> {
     let method = if accessible {
-        "text".into()
+        "audio".into()
     } else {
         cfg.methods
             .choose(&mut rand::thread_rng())
@@ -190,7 +200,7 @@ pub(super) async fn solve(
         let requests: i64 = s
             .redis
             .clone()
-            .get::<_, Option<i64>>(s.key("verify-network", ip(&h)))
+            .get::<_, Option<i64>>(s.key("verify-network", network(&h)))
             .await?
             .unwrap_or(0);
         if hits >= cfg.retries
@@ -205,8 +215,13 @@ pub(super) async fn solve(
         }
         return Ok(Json(pass(&s, &h, &dev, proof, false).await?));
     }
-    if flag(&v, "alternative") && method != "text" {
-        return Ok(Json(challenge(&s, &h, &dev, &cfg, proof, true).await?));
+    if !matches!(method, "audio" | "pick" | "rotate" | "slide") {
+        return Err(needed());
+    }
+    if flag(&v, "alternative") {
+        s.rate("verify-switch", network(&h), cfg.block, 600).await?;
+        let audio = method != "audio";
+        return Ok(Json(challenge(&s, &h, &dev, &cfg, proof, audio).await?));
     }
     if challenge::matches(method, &proof["answer"], &v["answer"]) {
         s.redis
@@ -216,6 +231,20 @@ pub(super) async fn solve(
         return Ok(Json(pass(&s, &h, &dev, proof, true).await?));
     }
     let fails = s.rate("verify-errors", &dev, 40, 3600).await?;
+    // Count errors even when a new first-party cookie was issued between
+    // attempts. The shared cooldown cannot be extended by rejected requests.
+    let peer = cohort(&s, &h);
+    let peer_errors = s.rate("verify-cohort-errors", &peer, i64::MAX, 600).await?;
+    if peer_errors % cfg.retries == 0 || fails % cfg.retries == 0 {
+        redis::cmd("SET")
+            .arg(s.key("verify-new-cooldown", &peer))
+            .arg(1)
+            .arg("EX")
+            .arg(60)
+            .arg("NX")
+            .query_async::<Option<String>>(&mut s.redis.clone())
+            .await?;
+    }
     if fails % cfg.retries == 0 {
         let seconds = (60_i64 * 3_i64.pow((fails / cfg.retries - 1).min(4) as u32)).min(3600);
         s.redis
@@ -226,7 +255,7 @@ pub(super) async fn solve(
         return Err(blocked(action));
     }
     event(&s, &h, &dev, action, "answer", "failed", None).await?;
-    let accessible = method == "text";
+    let accessible = method == "audio";
     let mut next = challenge(&s, &h, &dev, &cfg, proof, accessible).await?;
     next["retry"] = json!(true);
     Ok(Json(next))

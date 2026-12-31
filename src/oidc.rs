@@ -168,7 +168,7 @@ struct FormData {
     refresh_token: String,
 }
 async fn credentials(s: &State, h: &HeaderMap, f: &FormData) -> Result<(String, String)> {
-    let failures = s.key("app-failures", ip(h));
+    let failures = s.key("app-failures", network(h));
     if s.redis
         .clone()
         .get::<_, Option<u32>>(&failures)
@@ -666,17 +666,31 @@ async fn account_return(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> R
 // No third-party cookie, cross-domain bearer token or background identity grant.
 async fn watch(S(s): S<State>, h: HeaderMap, Form(f): Form<FormData>) -> Result<Json<Value>> {
     let c = authenticate(&s, &h, &f).await?;
-    let ticket = s
-        .lookup("watch", &f.watch, false)
-        .await?
-        .ok_or_else(invalid_ticket)?;
-    if field(&ticket, "app") != c.id {
-        return Err(invalid_ticket());
-    }
-    let changed = s
-        .lookup("browser-login", field(&ticket, "browser"), false)
-        .await?
-        .is_some();
+    let browser = if f.watch.len() == 43 {
+        // Drain legacy server-side tickets for their remaining TTL only.
+        let ticket = s
+            .lookup("watch", &f.watch, false)
+            .await?
+            .ok_or_else(invalid_ticket)?;
+        if field(&ticket, "app") != c.id {
+            return Err(invalid_ticket());
+        }
+        field(&ticket, "browser").to_string()
+    } else {
+        if f.watch.len() > 180 {
+            return Err(invalid_ticket());
+        }
+        let raw = s
+            .open(&format!("watch:v1:{}", c.id), &f.watch)
+            .map_err(|_| invalid_ticket())?;
+        let (browser, created): (String, i64) =
+            serde_json::from_slice(&raw).map_err(|_| invalid_ticket())?;
+        if !fresh_watch(created, Utc::now().timestamp()) {
+            return Err(invalid_ticket());
+        }
+        browser
+    };
+    let changed = s.lookup("browser-login", &browser, false).await?.is_some();
     Ok(Json(json!({"changed":changed})))
 }
 pub fn routes() -> Router<State> {

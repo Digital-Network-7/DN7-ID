@@ -37,6 +37,7 @@ services:
     secrets:
       - pg-root
       - pg-app
+      - pg-runtime
       - pg-backup
       - source: pg-init
         target: /docker-entrypoint-initdb.d/10-init.sql
@@ -65,6 +66,17 @@ services:
       timeout: 3s
       retries: 10
 
+  migrate:
+    <<: *app-image
+    command: ["migrate"]
+    networks: [data]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/migration-url
+      DN7_RUNTIME_ROLE: dn7_runtime
+    secrets: [migration-url]
+    depends_on:
+      postgres: { condition: service_healthy }
+
   id:
     <<: *app-image
     restart: unless-stopped
@@ -89,6 +101,7 @@ services:
       DN7_OWNER_FILE: /maintenance/owner-recovery.json
     secrets: [identity, database-url, redis-url, smtp-password, blocklist]
     depends_on:
+      migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
     healthcheck:
@@ -149,6 +162,8 @@ secrets:
   smtp-password: { file: ./secrets/smtp-password }
   pg-root: { file: ./secrets/pg-root }
   pg-app: { file: ./secrets/pg-app }
+  pg-runtime: { file: ./secrets/pg-runtime }
+  migration-url: { file: ./secrets/migration-url }
   pg-backup: { file: ./secrets/pg-backup }
   pg-init: { file: ./secrets/init.sql }
   redis-config: { file: ./secrets/redis.conf }

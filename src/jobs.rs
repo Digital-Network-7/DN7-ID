@@ -71,7 +71,7 @@ pub async fn clean(s: &State) -> Result<usize> {
         "DELETE FROM names WHERE expires_at<=now()",
         "UPDATE users SET banned_until=NULL,ban_reason=NULL WHERE id IN (SELECT id FROM users WHERE banned_until<=now() ORDER BY banned_until LIMIT 2000 FOR UPDATE SKIP LOCKED) AND banned_until<=now()",
         "DELETE FROM memberships WHERE expires_at<=now()",
-        "DELETE FROM audit WHERE id IN(SELECT id FROM audit WHERE at<now()-interval '6 months'-interval '1 day' LIMIT 1000)",
+        "SELECT dn7_expire_audit()",
         "DELETE FROM appeals WHERE id IN (SELECT id FROM appeals WHERE handled_at<now()-interval '90 days' LIMIT 2000 FOR UPDATE SKIP LOCKED)",
         "DELETE FROM registration_hits WHERE id IN (SELECT id FROM registration_hits WHERE at<now()-interval '90 days' LIMIT 2000 FOR UPDATE SKIP LOCKED)",
         "DELETE FROM risk_events WHERE id IN (SELECT id FROM risk_events WHERE at<now()-interval '90 days' LIMIT 2000 FOR UPDATE SKIP LOCKED)",

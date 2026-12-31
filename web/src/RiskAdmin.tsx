@@ -28,7 +28,7 @@ export function PolicyFields({policy}:{policy:Row}){
     <div className="actions">{Object.entries(methods).map(([k,label])=><label key={k} className="check">
       <input type="checkbox" name="method" value={k} defaultChecked={policy.methods.includes(k)}/>{label}
     </label>)}</div>
-    <small>{tr("至少保留一种交互方式，始终提供可使用键盘完成的文字题。")}</small>
+    <small>{tr("至少保留一种交互方式，始终提供可使用键盘完成的听音题。")}</small>
   </>
 }
 function Edit({policy,admin,close,save}:{policy:Row;admin:User;close:()=>void;save:()=>void}){
@@ -76,7 +76,7 @@ export function RiskAdmin({admin}:{admin:User}){
     <div className="card">
       <Setting title={tr("每个注册环境")} action={interpolate('注册上限为 {days} 天内 {limit} 次',{days:p.days,limit:p.limit})} description={tr('第 ')+p.limit+tr(' 次需通过交互和邮箱验证，之后提示环境异常')}/>
       <Setting title={tr("每 10 分钟请求次数")} action={tr('上限 ')+p.block} description={interpolate('第 {click} 次起点击验证，第 {puzzle} 次起交互验证',{click:p.click,puzzle:p.puzzle})}/>
-      <Setting title={tr("交互验证")} action={tr('失败 ')+p.retries+tr(' 次后暂时限制')} description={p.methods.map((k:string)=>methods[k]).join(separator())+tr('，支持文字题')}/>
+      <Setting title={tr("交互验证")} action={tr('失败 ')+p.retries+tr(' 次后暂时限制')} description={p.methods.map((k:string)=>methods[k]).join(separator())+tr('，支持听音题')}/>
     </div>
     {!settings.data.mail&&<Notice>{tr("邮件服务尚未配置，需要验证邮箱的注册暂时无法完成。")}</Notice>}
     <div className="between">

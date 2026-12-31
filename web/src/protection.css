@@ -51,6 +51,7 @@ input.desk-range[type=range]:focus-visible{outline:2px solid var(--brand)}
 .point-grid button b{position:absolute;right:5px;top:5px;background:#fff;color:#194bbc;width:20px;
   font-weight:650;border-radius:50%;font-size:12px;line-height:20px}
 .security-puzzle.stack{gap:14px}
+.security-puzzle audio{width:100%;min-width:0}
 .security-puzzle .primary{margin-left:auto}
 .auth-panel .security-puzzle input.desk-range[type=range]{background:transparent;padding:0;min-height:32px}
 .mail-check.stack,.proof-choice.stack{gap:9px}

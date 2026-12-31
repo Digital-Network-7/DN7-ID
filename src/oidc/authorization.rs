@@ -148,6 +148,7 @@ pub(super) async fn begin(
     h: HeaderMap,
     RawForm(bytes): RawForm,
 ) -> Result<Response> {
+    s.rate("authz-total", "all", 6000, 60).await?;
     s.rate("authz", ip(&h), 180, 60).await?;
     let params = Parameters::parse(&bytes)?;
     let c = s.client(params.get("client_id")).await.map_err(|e| {
@@ -251,16 +252,20 @@ async fn silent(s: &State, h: &HeaderMap, q: &AuthRequest, c: &Client) -> Result
         let browser = session::cookie(s, h, "watch")
             .map(str::to_string)
             .unwrap_or_else(opaque);
-        let watch = s
-            .ticket(
-                "watch",
-                &json!({"browser":hash(&browser),"app":c.id}),
-                43200,
-            )
-            .await?;
+        // This opaque handle does not allocate any server-side state for a guest.
+        let watch = s.seal(
+            &format!("watch:v1:{}", c.id),
+            &serde_json::to_vec(&(hash(&browser), Utc::now().timestamp()))?,
+        )?;
         uri.query_pairs_mut().append_pair("dn7_watch", &watch);
         let mut response = Redirect::to(uri.as_str()).into_response();
-        session::set_cookie(s, response.headers_mut(), "watch", &browser, 43200);
+        session::set_cookie(
+            s,
+            response.headers_mut(),
+            "watch",
+            &browser,
+            WATCH_LIFE as i64,
+        );
         return Ok(response);
     }
     Ok(Redirect::to(uri.as_str()).into_response())

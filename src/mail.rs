@@ -344,7 +344,9 @@ async fn reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Jso
     let ver = number(&data, "version")?;
     let username=sqlx::query_scalar::<_,String>("SELECT username FROM users WHERE id=$1 AND auth_version=$2 AND removed_at IS NULL AND deleting_at IS NULL")
         .bind(id).bind(ver).fetch_optional(&s.pool).await?.ok_or_else(expired)?;
-    let ph = s.password_hash(auth::password(&v)?, &username).await?;
+    let ph = s
+        .password_hash(auth::password(&v)?, &username, Some(network(&h)))
+        .await?;
     s.lookup("recover", t, true).await?.ok_or_else(expired)?;
     if data["contact"].is_string() {
         appeals::recover(&s, &h, &data, t, &ph).await?;

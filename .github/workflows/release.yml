@@ -4,8 +4,17 @@ on:
   push:
     tags: ['v*.*.*']
     branches: [main]
-    # Path filters apply only to branches. Exercise packaging changes without publishing.
-    paths: ['.github/workflows/**', '.github/scripts/**', 'docs/安装发行包.md', 'build.rs', 'src/embedded.rs']
+    # Path filters apply to branches only. Main checks metadata and warms
+    # dependency caches. A tag or a manual dry run performs the full build.
+    paths:
+      - '.github/workflows/**'
+      - '.github/scripts/**'
+      - 'docs/安装发行包.md'
+      - 'build.rs'
+      - 'src/embedded.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'web/package*.json'
   workflow_dispatch:
 
 permissions:
@@ -16,7 +25,75 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      cargo: ${{ steps.meta.outputs.cargo }}
+      warm: ${{ steps.meta.outputs.warm }}
+      ui: ${{ steps.web.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check release metadata and packaging scripts
+        id: meta
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --no-deps --format-version 1 | node -p "JSON.parse(require('fs').readFileSync(0)).packages.find(p=>p.name==='dn7-id').version")
+          node --input-type=module -e "import { checkTag } from './.github/scripts/verify-release.mjs'; checkTag(process.argv[1])" "v$version"
+          test "$version" = "$(node -p "require('./web/package.json').version")"
+          test "$version" = "$(node -p "require('./web/package-lock.json').version")"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          node --test .github/scripts/*.test.mjs
+          {
+            echo "version=$version"
+            echo "warm=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+            echo "node=$(node -v)-$(npm -v)"
+            node .github/scripts/dependency-cache.mjs keys
+          } >> "$GITHUB_OUTPUT"
+      - name: Restore npm package downloads
+        id: npm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.node }}-${{ steps.meta.outputs.npm }}
+          path: ~/.npm/_cacache
+          lookup-only: ${{ steps.meta.outputs.warm == 'true' }}
+      - name: Prepare npm cache on main
+        if: steps.meta.outputs.warm == 'true' && steps.npm.outputs.cache-hit != 'true'
+        run: npm --prefix web ci --ignore-scripts --no-audit --no-fund
+      - name: Cache only npm downloads
+        if: steps.meta.outputs.warm == 'true' && steps.npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.npm.outputs.cache-primary-key }}
+          path: ~/.npm/_cacache
+      - name: Test and build the shared UI once
+        if: steps.meta.outputs.warm != 'true'
+        id: web
+        run: |
+          set -euo pipefail
+          npm --prefix web ci --no-audit --no-fund
+          npm --prefix web test
+          npm --prefix web run build
+          digest=$(find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
+          echo "sha=$digest" >> "$GITHUB_OUTPUT"
+      - name: Share the tested UI with both architectures
+        if: steps.meta.outputs.warm != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-ui
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: 1
+
   package:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -29,47 +106,88 @@ jobs:
     timeout-minutes: 45
     env:
       ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PACKAGE: dn7-id-v${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}
       CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      MUSL_RUSTFLAGS: '-C target-feature=+crt-static -C link-self-contained=yes'
+      CACHE_PATHS: |
+        ~/.cargo/registry/cache
+        ~/.cargo/registry/index
+        ~/.cargo/registry/src
+        target/debug
+        target/release
+        target/${{ matrix.arch }}-unknown-linux-musl/release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Check architecture and release version
+      - name: Check architecture and identify the native toolchain
+        id: toolchain
         run: |
           set -euo pipefail
           test "$(uname -m)" = "$ARCH"
-          version=$(cargo metadata --locked --no-deps --format-version 1 | node -p "JSON.parse(require('fs').readFileSync(0)).packages.find(p=>p.name==='dn7-id').version")
-          node --input-type=module -e "import { checkTag } from './.github/scripts/verify-release.mjs'; checkTag(process.argv[1])" "v$version"
-          test "$version" = "$(node -p "require('./web/package.json').version")"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "PACKAGE=dn7-id-v$version-linux-$ARCH" >> "$GITHUB_ENV"
-      - name: Test and build the service and web UI
-        run: |
-          set -euo pipefail
-          node --test .github/scripts/verify-release.test.mjs
-          npm --prefix web ci --no-audit --no-fund
-          npm --prefix web test
-          npm --prefix web run build
-          cargo test --locked --features embedded-ui
-      - name: Build a statically linked Linux executable
+          fingerprint=$({ rustc -vV; cargo -V; cc --version; pkg-config --modversion openssl; echo "$MUSL_RUSTFLAGS"; } | sha256sum | cut -c1-64)
+          echo "sha=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore dependencies for this compiler and architecture
+        id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: cargo-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.toolchain.outputs.sha }}-${{ needs.prepare.outputs.cargo }}
+          path: ${{ env.CACHE_PATHS }}
+          lookup-only: ${{ needs.prepare.outputs.warm == 'true' }}
+      - name: Install the native musl toolchain
+        if: needs.prepare.outputs.warm != 'true' || steps.cargo.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           target="$ARCH-unknown-linux-musl"
           sudo apt-get update -qq
           sudo apt-get install -y musl-tools binutils
           rustup target add "$target"
-          key=${target//-/_}
-          # musl-gcc builds the C dependencies. Leave final linking to Rust's musl target.
-          export "CC_${key}=musl-gcc"
-          export RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes"
-          cargo build --locked --release --target "$target" --features standalone --bin dn7-id
+          echo "TARGET=$target" >> "$GITHUB_ENV"
+          echo "CC_${target//-/_}=musl-gcc" >> "$GITHUB_ENV"
+      # Only main populates shared caches. A tag's own cache is invisible to other tags.
+      - name: Compile only third-party dependencies on a main cache miss
+        if: needs.prepare.outputs.warm == 'true' && steps.cargo.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          node .github/scripts/dependency-cache.mjs prime
+          export CARGO_TARGET_DIR="$PWD/target"
+          cd .local/ci-primer
+          cargo test --locked --features embedded-ui --no-run --lib
+          RUSTFLAGS="$MUSL_RUSTFLAGS" cargo build --locked --release --target "$TARGET" --features standalone --lib
+          cargo clean -p dn7-id-cache
+          cargo clean -p dn7-id-cache --release --target "$TARGET"
+          test -z "$(find "$CARGO_TARGET_DIR" -iname '*dn7[-_]id*' -print -quit)"
+      - name: Cache only registry files and dependency outputs
+        if: needs.prepare.outputs.warm == 'true' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+          path: ${{ env.CACHE_PATHS }}
+      - name: Retrieve the tested UI from this workflow run
+        if: needs.prepare.outputs.warm != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-ui
+          path: web/dist/
+      - name: Verify the shared UI and test the service
+        if: needs.prepare.outputs.warm != 'true'
+        env:
+          UI_DIGEST: ${{ needs.prepare.outputs.ui }}
+        run: |
+          set -euo pipefail
+          digest=$(find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
+          test "$digest" = "$UI_DIGEST"
+          cargo test --locked --features embedded-ui
+      - name: Build a statically linked Linux executable
+        if: needs.prepare.outputs.warm != 'true'
+        run: |
+          set -euo pipefail
+          # musl-gcc builds C dependencies. Rust's musl target handles linking.
+          RUSTFLAGS="$MUSL_RUSTFLAGS" cargo build --locked --release --target "$TARGET" --features standalone --bin dn7-id
           mkdir artifacts
-          install -m 755 "target/$target/release/dn7-id" "artifacts/$PACKAGE"
+          install -m 755 "target/$TARGET/release/dn7-id" "artifacts/$PACKAGE"
           readelf -lW "artifacts/$PACKAGE" > "$RUNNER_TEMP/headers"
           readelf -dW "artifacts/$PACKAGE" >> "$RUNNER_TEMP/headers"
           if grep -E 'INTERP|NEEDED' "$RUNNER_TEMP/headers"; then
@@ -77,6 +195,7 @@ jobs:
             exit 1
           fi
       - name: Start the executable alone with isolated PostgreSQL and Redis
+        if: needs.prepare.outputs.warm != 'true'
         run: |
           set -euo pipefail
           umask 077
@@ -157,6 +276,12 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.5 ]]; then
+              echo '**升级前请核对安装说明中的反向代理和数据库配置。** 生产环境请分离日常运行与数据库迁移角色。'
+              echo
+              echo '本版改进了登录与账号申诉保护、验证码和注册风控，增加了资源隔离与连接超时设置。发布流程复用依赖缓存和同一份前端构建，并保留双架构独立测试。'
+              echo
+            fi
             if [[ "$tag" == v0.1.4 ]]; then
               echo '**升级前请确认每个内部应用已在后端检查业务权限。** 迁移 0021 会清除内部应用的准入组限制，尚未完成检查的应用应先停用。授权应用保留原有准入规则。'
               echo

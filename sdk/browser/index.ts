@@ -2,6 +2,7 @@ import {frames,type FrameOptions} from './frame.ts'
 import {custom} from './custom.ts'
 import {logout,type Confirm,type Logout} from './logout.ts'
 import {session} from './state.ts'
+import {reconcile} from './reconcile.ts'
 import {version,wire} from './protocol.ts'
 import {resultError} from './transport.ts'
 
@@ -15,6 +16,7 @@ export function install(host:Window){
   const create=frames(host)
   function init(options:Options){
     const bus=session(host)
+    const sync=reconcile(host,options.sessionStatus)
     let frame:ReturnType<typeof create>|undefined
     let destroyed=false
     const widget=()=>{
@@ -29,9 +31,9 @@ export function install(host:Window){
       officialLogout:()=>widget().logout(),
       logout:signout,
       retryLogout:()=>destroyed?Promise.resolve({status:'cancelled'}):logout(options,true),
-      subscribe:bus.subscribe,getSnapshot:bus.getSnapshot,
+      syncSession:sync.read,subscribe:bus.subscribe,getSnapshot:bus.getSnapshot,
       close:()=>frame?.close(),
-      destroy:()=>{destroyed=true;frame?.destroy()}
+      destroy:()=>{destroyed=true;sync.destroy();frame?.destroy()}
     })
   }
   // React is injected by the host, so the classic script never ships a

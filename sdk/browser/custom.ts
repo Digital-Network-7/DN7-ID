@@ -4,6 +4,7 @@ import {call,connectLocal,Failure,formal,issuer,opaque,resultError,site,type Dat
 
 import {logout,signingOut,type Logout,type Confirm} from './logout.ts'
 import {session} from './state.ts'
+import {reconcile} from './reconcile.ts'
 type Action='login'|'register'
 type Options=Logout&{
   verify:HTMLElement;start:Endpoint;complete:Endpoint
@@ -28,6 +29,7 @@ export function custom(options:Options){
   const debug=site()==='debug'
   if(!options.verify||!options.start||!options.complete)throw new Failure('configuration')
   const view=mountVerify(options.verify)
+  const sync=reconcile(window,options.sessionStatus)
   const tr=translate()
   let status:Status='idle',action:Action='login',destroyed=false,busy=false,finishing=false
   let controller=new AbortController(),suggestion:AbortController|undefined
@@ -257,10 +259,10 @@ export function custom(options:Options){
     }catch(error){return report('failed',resultError(error))}
   }
   function official(){return run(goOfficial)}
-  function destroy(){destroyed=true;unbind();stop();view.destroy()}
+  function destroy(){destroyed=true;sync.destroy();unbind();stop();view.destroy()}
   return Object.freeze({init,
     logout:(args:Confirm={})=>destroyed?Promise.resolve({status:'cancelled'}):logout({...options,...args}),
     retryLogout:()=>destroyed?Promise.resolve({status:'cancelled'}):logout(options,true),
-    subscribe:bus.subscribe,getSnapshot:bus.getSnapshot,confirmLocal,login,register,sendEmail,passkey,code,official,destroy,
+    syncSession:sync.read,subscribe:bus.subscribe,getSnapshot:bus.getSnapshot,confirmLocal,login,register,sendEmail,passkey,code,official,destroy,
     links:Object.freeze({terms:issuer+'/terms',privacy:issuer+'/privacy',forgot:issuer+'/forgot',appeal:issuer+'/appeal',security:issuer+'/account/security'})})
 }

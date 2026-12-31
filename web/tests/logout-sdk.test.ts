@@ -31,6 +31,10 @@ async function setup(t:TestContext,here=origin){
   const onLocalLogout=t.mock.fn(()=>events.push('local'))
   const options={start,complete,onLocalLogout,logoutTag:'03167e59-4865-4132-b5c8-e63892dded62'}
   t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    if(url===origin+'/auth/status'){
+      calls.push(init)
+      return Response.json({status:'signed_in'})
+    }
     assert.equal(url,'https://id.dn7.cn/api/v1/auth/direct/logout')
     events.push('id')
     calls.push(init)
@@ -206,4 +210,79 @@ test('debug cleanup failure is never reported as local success',async t=>{
   assert.equal(r.status,'pending')
   assert.equal(h.calls.length,0)
   assert.equal((await h.sdk.retryLogout(h.options)).status,'local_only')
+})
+
+test('a status endpoint uses a read-only same-origin POST and never calls ID',async t=>{
+  const h=await setup(t)
+  const app=h.sdk.init({...h.options,sessionStatus:'/auth/status'})
+  assert.equal((await app.syncSession()).status,'complete')
+  assert.equal(app.getSnapshot().status,'signed_in')
+  assert.equal(h.calls.length,1)
+  const [r]=h.calls
+  assert.equal(r.method,'POST')
+  assert.equal(r.credentials,'same-origin')
+  assert.equal(r.redirect,'error')
+  assert.equal(r.cache,'no-store')
+  assert.equal(r.body,'{}')
+  assert.equal(h.start.mock.callCount()+h.complete.mock.callCount(),0)
+})
+test('hosted return syncs only backend status across tabs and clears the pending retry marker',async t=>{
+  const h=await setup(t)
+  const sent:string[]=[]
+  const storage=h.host.localStorage
+  const set=storage.setItem
+  storage.setItem=(key,value)=>{sent.push(value);return set(key,value)}
+  const next=await setup(t)
+  let data:Record<string,unknown>={status:'pending',logout_tag:h.options.logoutTag}
+  const app=h.sdk.init({...h.options,sessionStatus:async(body:object)=>{assert.deepEqual(body,{});return data}})
+  const other=next.sdk.init(next.options)
+  assert.equal((await app.syncSession()).status,'complete')
+  assert.equal(app.getSnapshot().paused,true)
+  assert.deepEqual([...h.store.values()],['pending:'+h.options.logoutTag])
+  for(const status of ['signed_out','signed_in']){
+    data={status,private_data:'must-not-be-stored'}
+    assert.equal((await app.syncSession()).status,'complete')
+    assert.deepEqual(app.getSnapshot(),{status,paused:false})
+    assert.equal(h.store.size,0)
+    next.host.dispatchEvent(Object.assign(new Event('storage'),{key:'dn7-id:logout:v1:change',newValue:sent.at(-1)}))
+    assert.deepEqual(other.getSnapshot(),app.getSnapshot())
+  }
+  assert.deepEqual(sent,['pending:'+h.options.logoutTag,'signed_out','signed_in'])
+  assert.equal(h.calls.length+h.start.mock.callCount()+h.complete.mock.callCount(),0)
+})
+test('failed, missing and stale status checks never release an outstanding logout',async t=>{
+  const h=await setup(t)
+  assert.equal((await h.sdk.init(h.options).syncSession()).status,'configuration_required')
+  let finish!:(status:object)=>void
+  const app=h.sdk.init({...h.options,sessionStatus:()=>new Promise(resolve=>{finish=resolve})})
+  const read=app.syncSession()
+  h.offline(true)
+  await app.logout({confirmed:true})
+  finish({status:'signed_in'})
+  assert.equal((await read).status,'cancelled')
+  for(const sessionStatus of [()=>({status:'complete'}),()=>({status:'pending',logout_tag:request}),()=>{throw Error('offline')},'https://other.example/status']){
+    const check=h.sdk.init({...h.options,sessionStatus})
+    assert.equal((await check.syncSession()).status,'failed')
+    assert.equal(check.getSnapshot().paused,true)
+  }
+  const late=app.syncSession()
+  app.destroy()
+  finish({status:'signed_out'})
+  assert.equal((await late).status,'cancelled')
+  assert.equal(app.getSnapshot().paused,true)
+})
+test('latest backend read wins and sync cannot interrupt a sign-out in progress',async t=>{
+  const h=await setup(t)
+  const resolve:((v:unknown)=>void)[]=[]
+  const app=h.sdk.init({...h.options,sessionStatus:()=>new Promise(r=>resolve.push(r))})
+  const first=app.syncSession(),second=app.syncSession()
+  resolve[1]({status:'signed_in'})
+  assert.equal((await second).status,'complete')
+  resolve[0]({status:'signed_out'})
+  assert.equal((await first).status,'cancelled')
+  assert.equal(app.getSnapshot().status,'signed_in')
+  const logout=app.logout({confirmed:true})
+  assert.equal((await app.syncSession()).status,'busy')
+  assert.equal((await logout).status,'complete')
+  assert.equal(app.getSnapshot().status,'signed_out')
 })

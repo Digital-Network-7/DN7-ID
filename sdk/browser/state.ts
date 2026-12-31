@@ -4,6 +4,7 @@ type Status='unknown'|'pending'|'signed_out'|'signed_in'|'session_changed'
 export type Snapshot=Readonly<{status:Status;paused:boolean}>
 type Change=()=>void
 const key='dn7-id:logout:v1'
+const change=key+':change'
 export const isTag=(v:unknown):v is string=>typeof v==='string'&&/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(v)
 const sessions=new WeakMap<Window,ReturnType<typeof create>>()
 function create(host:Window){
@@ -24,7 +25,14 @@ function create(host:Window){
       const value=tag?'pending:'+tag:status
       try{
         if(snapshot.paused)host.localStorage.setItem(key,value)
-        else host.localStorage.removeItem(key)
+        else {
+          host.localStorage.removeItem(key)
+          // Storage-only peers also need a signal when no pending key existed.
+          if(!channel&&(status==='signed_in'||status==='signed_out')){
+            host.localStorage.setItem(change,status)
+            host.localStorage.removeItem(change)
+          }
+        }
       }catch{/* Private browsing can disable storage. */}
       try{channel?.postMessage(value)}catch{/* Same-tab coordination remains available. */}
     }
@@ -43,7 +51,12 @@ function create(host:Window){
     }catch{/* Use in-memory state. */}
   }
   refresh()
-  host.addEventListener('storage',e=>{if(e.key===key||e.key===null)refresh()})
+  host.addEventListener('storage',e=>{
+    if(e.key===key||e.key===null)refresh()
+    if(e.key===change&&(e.newValue==='signed_in'||e.newValue==='signed_out')){
+      try{if(!host.localStorage.getItem(key))receive(e.newValue)}catch{/* Never clear pending on a storage error. */}
+    }
+  })
   host.addEventListener('pageshow',refresh)
   try{
     if('BroadcastChannel' in host){

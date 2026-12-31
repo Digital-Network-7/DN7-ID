@@ -22,6 +22,8 @@ declare namespace DN7Browser {
   interface LogoutOptions extends Confirm {
     start:Endpoint
     complete:Endpoint
+    /** Read-only application status after an ID-hosted return. No ID credentials. */
+    sessionStatus?:Endpoint
     onLocalLogout?:()=>unknown
     onLogoutChange?:(result:Result)=>void
   }
@@ -49,6 +51,8 @@ declare namespace DN7Browser {
   interface Observable {
     subscribe(notify:()=>void):()=>void
     getSnapshot():Snapshot
+    /** Pull from sessionStatus. A successful read updates the advisory snapshot. */
+    syncSession():Operation
     logout(confirmation?:Confirm):Operation
     retryLogout():Operation
     destroy():void

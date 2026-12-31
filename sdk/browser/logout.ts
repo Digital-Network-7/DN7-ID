@@ -4,7 +4,7 @@ import {call,Failure,issuer,opaque,resultError,send,site,type Data,type Endpoint
 
 export type Confirm={logoutTag?:string;confirmed?:true;confirm?:()=>boolean|Promise<boolean>}
 export type Logout=Confirm&{
-  start:Endpoint;complete:Endpoint
+  start:Endpoint;complete:Endpoint;sessionStatus?:Endpoint
   onLocalLogout?:()=>unknown
   onLogoutChange?:(result:Readonly<Data>)=>void
 }

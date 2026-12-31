@@ -158,6 +158,12 @@ fn logout_redirect_is_single_state_bound() {
         .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(target.path(), "/logout");
     assert!(!query.contains_key("id_token_hint"));
+    assert_eq!(navigation.pending.state(), query["state"]);
+    assert!(navigation.pending.expires_at() > 0);
+    let mut value = serde_json::to_value(&navigation.pending).unwrap();
+    value["expires"] = serde_json::json!(0);
+    let expired: dn7_id_sdk::LogoutState = serde_json::from_value(value).unwrap();
+    assert_eq!(expired.verify(&query["state"]), Err(Error::InvalidProof));
     assert_eq!(navigation.pending.verify(&query["state"]), Ok(()));
     assert_eq!(
         c.end_session("https://drive.dn7.cn/end")

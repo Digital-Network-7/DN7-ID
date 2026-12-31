@@ -101,6 +101,29 @@ pub struct Signout {
     pub pending: PendingLogout,
 }
 
+/// Only the URL is sent to the browser. Keep pending state in the app backend.
+pub struct HostedSignout {
+    pub url: String,
+    pub pending: PendingFallback,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PendingFallback {
+    callback: LogoutState,
+    revision: Uuid,
+    logout_tag: Uuid,
+    sid: Uuid,
+    expires: u64,
+}
+impl PendingFallback {
+    pub fn state(&self) -> &str {
+        self.callback.state()
+    }
+    pub fn expires_at(&self) -> u64 {
+        self.expires.min(self.callback.expires_at())
+    }
+}
+
 impl Error {
     fn definitely_not_rotated(self) -> bool {
         matches!(
@@ -296,6 +319,72 @@ impl Client {
         }
         Err(Error::Conflict)
     }
+    /// Explicitly switch a paused sign-out to ID's official confirmation page.
+    /// Initiate via CSRF-protected POST with the original view's logout tag.
+    /// Never restore access or re-use a possibly consumed refresh token.
+    pub async fn fallback_logout(
+        &self,
+        store: &impl Store,
+        key: &str,
+        logout_tag: Uuid,
+        registered_callback: &str,
+    ) -> Result<HostedSignout> {
+        let row = self.live_record(store, key).await?;
+        if logout_tag.is_nil() || row.logout_tag() != logout_tag {
+            return Err(Error::SessionChanged);
+        }
+        if !row.pending_logout()
+            || (row.phase == Phase::SigningOutRefreshing && now().saturating_sub(row.changed) < 15)
+        {
+            return Err(Error::Conflict);
+        }
+        let hosted = self
+            .end_session_ticket(&row.session, registered_callback)
+            .await?;
+        let next = row.change(Phase::SigningOut);
+        let pending = PendingFallback {
+            callback: hosted.pending,
+            revision: next.revision,
+            logout_tag,
+            sid: row.sid(),
+            expires: row.expires_at(),
+        };
+        if pending.expires_at() <= now() || !store.replace(key, row.revision, Some(next)).await? {
+            return Err(Error::Conflict);
+        }
+        Ok(HostedSignout {
+            url: hosted.url,
+            pending,
+        })
+    }
+
+    /// Consume the browser-bound callback once before calling this method.
+    /// Only the suspended revision may be removed. Never clear another login.
+    pub async fn complete_fallback_logout(
+        &self,
+        store: &impl Store,
+        key: &str,
+        pending: PendingFallback,
+        raw_query: &str,
+    ) -> Result<()> {
+        if pending.expires_at() <= now() {
+            return Err(Error::InvalidProof);
+        }
+        pending.callback.verify_query(raw_query)?;
+        // Avoid even lazy expiration of a different login on a delayed callback.
+        let row = store.load(key).await?.ok_or(Error::Conflict)?;
+        self.bound(&row.session)?;
+        if row.phase != Phase::SigningOut
+            || row.revision != pending.revision
+            || row.logout_tag() != pending.logout_tag
+            || row.sid() != pending.sid
+            || !store.replace(key, pending.revision, None).await?
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
     pub async fn complete_logout(
         &self,
         store: &impl Store,

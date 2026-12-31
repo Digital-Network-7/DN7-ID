@@ -105,6 +105,14 @@ pub enum Outcome {
     Cancelled,
 }
 impl PendingReturn {
+    /// Lookup key within the initiating browser session, never an authorization credential.
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+    /// Absolute Unix time in seconds. Consume the stored state once, before this deadline.
+    pub fn expires_at(&self) -> u64 {
+        self.expires
+    }
     /// Consume a browser-bound state exactly once. This is a navigation
     /// result, never a fresh grant or proof of a profile change.
     pub fn finish(self, state: &str, result: &str) -> Result<Outcome> {

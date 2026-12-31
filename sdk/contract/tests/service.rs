@@ -291,12 +291,21 @@ async fn internal_login_rotation_admission_and_signout() {
     assert_eq!(both.unwrap().id, 10001);
     assert_eq!(reads.load(Ordering::SeqCst) - calls, 1);
     assert_eq!(auth.nickname("New", true).await, Err(Error::AccessDenied));
-    let url = auth
+    let link = auth
         .account_link(sdk::Section::Security, CALLBACK)
         .await
-        .unwrap()
-        .url;
-    assert!(url.starts_with(&format!("{issuer}/account/security?from=")));
+        .unwrap();
+    let navigation_state = link.pending.state().to_owned();
+    assert_eq!(navigation_state.len(), 43);
+    assert!(link.pending.expires_at() > fallback_logout.pending.expires_at());
+    assert_eq!(
+        link.pending.finish(&navigation_state, "cancelled"),
+        Ok(sdk::Outcome::Cancelled)
+    );
+    assert!(
+        link.url
+            .starts_with(&format!("{issuer}/account/security?from="))
+    );
     assert!(
         client
             .logout_confirmation(&session)
@@ -334,6 +343,10 @@ async fn internal_login_rotation_admission_and_signout() {
         Err(Error::SessionChanged)
     ));
     assert!(!store.load("a").await.unwrap().unwrap().pending_logout());
+    assert!(matches!(
+        client.fallback_logout(&store, "a", first_tag, END).await,
+        Err(Error::Conflict)
+    ));
     let (one, two) = tokio::join!(client.managed(&store, "a"), client.managed(&store, "a"));
     let refreshed = one.unwrap();
     assert_eq!(refreshed.sid(), two.unwrap().sid());
@@ -381,6 +394,54 @@ async fn internal_login_rotation_admission_and_signout() {
     }
     assert_eq!(tokens.load(Ordering::SeqCst) - before, 1);
     assert_eq!(b.get("session", 200).await["user"]["id"], 10001);
+    // The paused row has no usable refresh token. Fallback must use its
+    // existing ID token as a hint without resuming it or spending another token.
+    assert!(matches!(
+        client
+            .fallback_logout(&lost, "b", Uuid::new_v4(), END)
+            .await,
+        Err(Error::SessionChanged)
+    ));
+    assert!(matches!(
+        client
+            .fallback_logout(&lost, "b", tag, "https://drive.dn7.cn/other")
+            .await,
+        Err(Error::InvalidInput)
+    ));
+    let older = client.fallback_logout(&lost, "b", tag, END).await.unwrap();
+    let hosted = client.fallback_logout(&lost, "b", tag, END).await.unwrap();
+    assert_ne!(older.pending.state(), hosted.pending.state());
+    let stale_query = format!("state={}", older.pending.state());
+    assert_eq!(
+        client
+            .complete_fallback_logout(&lost, "b", older.pending, &stale_query)
+            .await,
+        Err(Error::Conflict)
+    );
+    let hosted_ticket = ticket(&hosted.url, &issuer, "/logout/confirm");
+    let prompt = b
+        .post("logout/confirm", json!({"request":hosted_ticket}), 200)
+        .await;
+    assert_eq!(prompt["current"], json!(refreshed.sid()));
+    assert_eq!(prompt["status"], "confirm");
+    assert!(matches!(
+        client.managed(&lost, "b").await,
+        Err(Error::Inactive)
+    ));
+    let raw = serde_json::to_value(&hosted.pending).unwrap();
+    assert_eq!(
+        client
+            .complete_fallback_logout(
+                &lost,
+                "b",
+                serde_json::from_value(raw.clone()).unwrap(),
+                "state=invalid"
+            )
+            .await,
+        Err(Error::InvalidProof)
+    );
+    assert!(hosted.pending.expires_at() > chrono::Utc::now().timestamp() as u64);
+    assert_eq!(tokens.load(Ordering::SeqCst) - before, 1);
     // Simulate a user who leaves a page open past the access token lifetime.
     sqlx::query("UPDATE access_tokens SET expires_at=now()-interval '1 second' WHERE client_id=$1")
         .bind(client.client_id())
@@ -438,6 +499,30 @@ async fn internal_login_rotation_admission_and_signout() {
             .iter()
             .all(|e| e.id != event.id)
     );
+    let returned = b
+        .post("logout/confirm", json!({"request":hosted_ticket}), 200)
+        .await;
+    assert_eq!(returned["ended"], false);
+    let q = returned["redirect"]
+        .as_str()
+        .unwrap()
+        .strip_prefix(&format!("{END}?"))
+        .unwrap();
+    assert_eq!(
+        client
+            .complete_fallback_logout(&lost, "b", hosted.pending, q)
+            .await,
+        Ok(())
+    );
+    assert!(lost.load("b").await.unwrap().is_none());
+    *lost.0.lock().await = Some(Stored::new(refreshed.clone()));
+    assert_eq!(
+        client
+            .complete_fallback_logout(&lost, "b", serde_json::from_value(raw).unwrap(), q)
+            .await,
+        Err(Error::Conflict)
+    );
+    assert!(!lost.load("b").await.unwrap().unwrap().pending_logout());
     let completed = b
         .post("logout/confirm", json!({"request":signout_id}), 200)
         .await;

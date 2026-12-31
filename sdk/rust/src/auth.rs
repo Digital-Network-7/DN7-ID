@@ -509,6 +509,14 @@ pub struct LogoutState {
     expires: u64,
 }
 impl LogoutState {
+    /// Lookup key within the initiating browser session, never an authorization credential.
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+    /// Absolute Unix time in seconds. Consume the stored state once, before this deadline.
+    pub fn expires_at(&self) -> u64 {
+        self.expires
+    }
     fn new(registered_callback: &str) -> Result<Self> {
         let callback = Url::parse(registered_callback).map_err(|_| Error::Configuration)?;
         if callback.scheme() != "https"

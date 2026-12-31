@@ -2,6 +2,8 @@
 //! CSRF validation, durable transactions and encryption at rest.
 use super::*;
 
+const MAX_SESSION: u64 = 30 * 86_400;
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Phase {
     Active,
@@ -15,18 +17,34 @@ pub struct Stored {
     revision: Uuid,
     logout_tag: Uuid,
     changed: u64,
+    #[serde(default)]
+    expires: Option<u64>,
     phase: Phase,
     session: Session,
 }
 impl Stored {
+    /// Use `expiring` if your application has a shorter absolute deadline.
+    /// The default record cannot outlive ID's maximum 30-day session length.
     pub fn new(session: Session) -> Self {
+        Self::expiring(session, now().saturating_add(MAX_SESSION))
+    }
+    /// Absolute app expiry (Unix seconds). The storage TTL should match it.
+    pub fn expiring(session: Session, deadline: u64) -> Self {
+        let changed = now();
         Self {
             revision: Uuid::new_v4(),
             logout_tag: Uuid::new_v4(),
-            changed: now(),
+            changed,
+            expires: Some(deadline.min(changed.saturating_add(MAX_SESSION))),
             phase: Phase::Active,
             session,
         }
+    }
+    pub fn expires_at(&self) -> u64 {
+        // Legacy rows have no explicit deadline. Freeze this fallback on
+        // first mutation so credential rotation never extends the record.
+        self.expires
+            .unwrap_or_else(|| self.changed.saturating_add(MAX_SESSION))
     }
     pub fn revision(&self) -> Uuid {
         self.revision
@@ -54,6 +72,7 @@ impl Stored {
             phase,
             logout_tag: self.logout_tag,
             changed: now(),
+            expires: Some(self.expires_at()),
             revision: Uuid::new_v4(),
             session,
         }
@@ -92,12 +111,35 @@ impl Error {
 }
 
 impl Client {
+    /// Lazy cleanup or a host-scheduled sweep. CAS protects a fresh login.
+    /// Use native storage TTLs for abandoned rows that may never be read again.
+    pub async fn cleanup_expired(&self, store: &impl Store, key: &str) -> Result<bool> {
+        let Some(row) = store.load(key).await? else {
+            return Ok(false);
+        };
+        self.bound(&row.session)?;
+        if row.expires_at() > now() {
+            return Ok(false);
+        }
+        store.replace(key, row.revision, None).await
+    }
+    async fn live_record(&self, store: &impl Store, key: &str) -> Result<Stored> {
+        let row = store.load(key).await?.ok_or(Error::Inactive)?;
+        self.bound(&row.session)?;
+        if row.expires_at() <= now() {
+            return Err(if store.replace(key, row.revision, None).await? {
+                Error::Inactive
+            } else {
+                Error::Conflict
+            });
+        }
+        Ok(row)
+    }
     /// Obtain the current credential for a request, refreshing near expiry.
     /// Follow with `request(...).identity()` before granting any access.
     pub async fn managed(&self, store: &impl Store, key: &str) -> Result<Session> {
         for _ in 0..12 {
-            let old = store.load(key).await?.ok_or(Error::Inactive)?;
-            self.bound(&old.session)?;
+            let old = self.live_record(store, key).await?;
             match old.phase {
                 Phase::SigningOut | Phase::SigningOutRefreshing => return Err(Error::Inactive),
                 Phase::Refreshing if now().saturating_sub(old.changed) < 15 => {
@@ -115,6 +157,9 @@ impl Client {
                 }
                 Phase::Active => (),
             }
+            if !old.session.renewable() && old.session.exp <= now() {
+                return Err(Error::Inactive);
+            }
             if old.session.exp > now() + 45 || !old.session.renewable() {
                 return Ok(old.session);
             }
@@ -129,6 +174,15 @@ impl Client {
                 Ok(updated) => {
                     let mut next = old.change(Phase::Active);
                     next.session = updated.clone();
+                    if next.expires_at() <= now() {
+                        let removed = store.replace(key, revision, None).await?;
+                        let _ = self.revoke(&updated).await;
+                        return Err(if removed {
+                            Error::Inactive
+                        } else {
+                            Error::Conflict
+                        });
+                    }
                     if store.replace(key, revision, Some(next)).await? {
                         return Ok(updated);
                     }
@@ -207,8 +261,7 @@ impl Client {
         retry: bool,
     ) -> Result<(Stored, Option<Session>)> {
         for _ in 0..20 {
-            let old = store.load(key).await?.ok_or(Error::Inactive)?;
-            self.bound(&old.session)?;
+            let old = self.live_record(store, key).await?;
             if tag.is_nil() || tag != old.logout_tag() {
                 return Err(Error::SessionChanged);
             }

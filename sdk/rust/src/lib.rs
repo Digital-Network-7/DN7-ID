@@ -51,9 +51,10 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 impl Error {
-    /// Only an explicit rejection of the login invalidates the local session.
+    /// A new login is needed after rejection or when an ambiguous refresh
+    /// can no longer fall back to a still-live access token.
     pub fn requires_login(self) -> bool {
-        self == Self::Inactive
+        matches!(self, Self::Inactive | Self::Uncertain)
     }
     pub fn temporary(self) -> bool {
         matches!(

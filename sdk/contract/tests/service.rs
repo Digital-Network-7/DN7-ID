@@ -24,6 +24,37 @@ impl Store for Memory {
     }
 }
 
+#[derive(Default)]
+struct Attempts(Mutex<std::collections::HashMap<String, sdk::Pending>>);
+
+impl sdk::LoginStore for Attempts {
+    async fn insert(&self, key: &str, pending: sdk::Pending) -> sdk::Result<bool> {
+        use std::collections::hash_map::Entry;
+        let mut rows = self.0.lock().await;
+        if let Entry::Vacant(row) = rows.entry(key.to_owned()) {
+            row.insert(pending);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    async fn take(&self, key: &str) -> sdk::Result<Option<sdk::Pending>> {
+        Ok(self.0.lock().await.remove(key))
+    }
+}
+const END: &str = "https://drive.dn7.cn/logout-done";
+fn ticket(url: &str, issuer: &str, path: &str) -> String {
+    let token = url
+        .strip_prefix(&format!("{issuer}{path}?request="))
+        .unwrap();
+    assert_eq!(token.len(), 43);
+    assert!(
+        token
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+    );
+    token.to_owned()
+}
+
 const APP: &str = "https://drive.dn7.cn";
 const CALLBACK: &str = "https://drive.dn7.cn/return";
 async fn browser(b: &Browser, descriptor: &Value, logout: bool) -> String {
@@ -71,7 +102,7 @@ async fn internal_login_rotation_admission_and_signout() {
         .post(
             "admin/apps",
             json!({"app_type":"internal","product":"DN7","name":"Drive",
-       "home":APP,"callbacks":[CALLBACK],"enabled":true}),
+       "home":APP,"callbacks":[CALLBACK],"logout_callbacks":[END],"enabled":true}),
             200,
         )
         .await;
@@ -115,18 +146,141 @@ async fn internal_login_rotation_admission_and_signout() {
     ));
     let service = tokio::spawn(async move { axum::serve(net, router).await.unwrap() });
     assert!(!client.groups().await.unwrap().is_empty());
+
+    client.discover().await.unwrap();
+    let attempts = Attempts::default();
+    let origin_key = &[37; 32];
+    let other_key = &[18; 32];
+    let full = client
+        .authorization_ticket(&[], Screen::Login)
+        .await
+        .unwrap();
+    let login_id = ticket(&full.url, &issuer, "/authorize");
+    client
+        .bind_login(&attempts, origin_key, full.pending)
+        .await
+        .unwrap();
+    let answer = b.post("authorize", json!({"request":login_id}), 200).await;
+    assert_eq!(answer["status"], "redirect");
+    let callback = url::Url::parse(answer["redirect"].as_str().unwrap()).unwrap();
+    let query = callback.query().unwrap();
+    assert!(matches!(
+        client
+            .finish_bound_redirect(&attempts, other_key, query)
+            .await,
+        Err(Error::InvalidProof)
+    ));
+    assert!(matches!(
+        client
+            .finish_bound_redirect(&attempts, origin_key, &format!("{query}&state=x"))
+            .await,
+        Err(Error::InvalidProof)
+    ));
+    let (left, right) = tokio::join!(
+        client.finish_bound_redirect(&attempts, origin_key, query),
+        client.finish_bound_redirect(&attempts, origin_key, query)
+    );
+    let signed_in = match (left, right) {
+        (Ok(s), Err(Error::InvalidProof)) | (Err(Error::InvalidProof), Ok(s)) => s,
+        (a, b) => panic!("unexpected redemption results {:?} {:?}", a.err(), b.err()),
+    };
+    assert_eq!(signed_in.user_id().unwrap(), 10001);
+    assert_eq!(tokens.load(Ordering::SeqCst), 1);
+    assert!(attempts.0.lock().await.is_empty());
+    let mut expired =
+        serde_json::to_value(client.authorization(&[], Screen::Login).unwrap().pending).unwrap();
+    expired["expires"] = json!(0);
+    assert_eq!(
+        client
+            .bind_login(
+                &attempts,
+                origin_key,
+                serde_json::from_value(expired).unwrap()
+            )
+            .await,
+        Err(Error::InvalidProof)
+    );
+    let fallback_logout = client.end_session_ticket(&signed_in, END).await.unwrap();
+    let signout_id = ticket(&fallback_logout.url, &issuer, "/logout/confirm");
+    let preview = b
+        .post("logout/confirm", json!({"request":signout_id}), 200)
+        .await;
+    assert_eq!(preview["status"], "confirm");
+    assert_eq!(preview["current"], json!(signed_in.sid()));
+    assert!(matches!(
+        client
+            .end_session_ticket(&signed_in, "https://drive.dn7.cn/other")
+            .await,
+        Err(Error::InvalidInput)
+    ));
     let start = client
         .start_login(Ui::Frame, &[], Screen::Login, true)
         .await
         .unwrap();
     let request = start.descriptor["request"].as_str().unwrap();
     let receipt = browser(&b, &start.descriptor, false).await;
+    client
+        .bind_login(&attempts, origin_key, start.pending)
+        .await
+        .unwrap();
+    assert!(matches!(
+        client
+            .finish_bound_login(&attempts, other_key, request, &receipt)
+            .await,
+        Err(Error::InvalidProof)
+    ));
     let session = client
-        .finish_login(start.pending, request, &receipt)
+        .finish_bound_login(&attempts, origin_key, request, &receipt)
         .await
         .unwrap();
     assert_eq!(session.user_id().unwrap(), 10001);
     assert!(session.renewable());
+    assert!(matches!(
+        client
+            .finish_bound_login(&attempts, origin_key, request, &receipt)
+            .await,
+        Err(Error::InvalidProof)
+    ));
+
+    let now = chrono::Utc::now().timestamp() as u64;
+    let expiring = Stored::expiring(session.clone(), now + 600);
+    assert_eq!(expiring.expires_at(), now + 600);
+    let mut uncertain = serde_json::to_value(expiring).unwrap();
+    uncertain["phase"] = json!("Uncertain");
+    uncertain["session"]["refresh_token"] = Value::Null;
+    let stale = Memory(Mutex::new(Some(
+        serde_json::from_value(uncertain.clone()).unwrap(),
+    )));
+    let issued = tokens.load(Ordering::SeqCst);
+    let remaining = client.managed(&stale, "expired").await.unwrap();
+    assert!(!remaining.renewable());
+    assert!(
+        client
+            .introspect(&remaining, Activity::Passive)
+            .await
+            .is_ok()
+    );
+    uncertain["session"]["exp"] = json!(now - 1);
+    *stale.0.lock().await = Some(serde_json::from_value(uncertain).unwrap());
+    assert!(matches!(
+        client.managed(&stale, "expired").await,
+        Err(Error::Uncertain)
+    ));
+    assert!(Error::Uncertain.requires_login());
+    assert!(!client.cleanup_expired(&stale, "expired").await.unwrap());
+    let previous = stale.load("expired").await.unwrap().unwrap().revision();
+    *stale.0.lock().await = Some(Stored::expiring(session.clone(), now - 1));
+    assert!(!stale.replace("expired", previous, None).await.unwrap());
+    assert!(client.cleanup_expired(&stale, "expired").await.unwrap());
+    assert!(!client.cleanup_expired(&stale, "expired").await.unwrap());
+    *stale.0.lock().await = Some(Stored::expiring(session.clone(), now - 1));
+    assert!(matches!(
+        client.managed(&stale, "expired").await,
+        Err(Error::Inactive)
+    ));
+    assert!(stale.0.lock().await.is_none());
+    assert_eq!(tokens.load(Ordering::SeqCst), issued);
+
     assert!(client.access(10001).await.unwrap());
     assert!(!session.has(Scope::ProfileWrite));
     let calls = reads.load(Ordering::SeqCst);
@@ -284,6 +438,13 @@ async fn internal_login_rotation_admission_and_signout() {
             .iter()
             .all(|e| e.id != event.id)
     );
+    let completed = b
+        .post("logout/confirm", json!({"request":signout_id}), 200)
+        .await;
+    assert_eq!(completed["ended"], false);
+    let redirect = completed["redirect"].as_str().unwrap();
+    let state = redirect.strip_prefix(&format!("{END}?")).unwrap();
+    assert_eq!(fallback_logout.pending.verify_query(state), Ok(()));
     service.abort();
     let _ = service.await;
     f.close().await;

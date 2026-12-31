@@ -133,6 +133,21 @@ async fn missing_a_service_response_never_counts_as_valid_or_clears_local_auth()
     serve.await.unwrap()
 }
 #[test]
+fn ambiguous_refresh_requires_a_new_login_and_access_denial_does_not() {
+    assert!(Error::Uncertain.requires_login());
+    assert!(!Error::AccessDenied.requires_login());
+    #[cfg(feature = "axum")]
+    for (error, code) in [
+        (Error::AccessDenied, 403),
+        (Error::Uncertain, 401),
+        (Error::Inactive, 401),
+        (Error::Unavailable, 503),
+    ] {
+        assert_eq!(dn7_id_sdk::axum::status(error).as_u16(), code);
+    }
+}
+
+#[test]
 fn logout_redirect_is_single_state_bound() {
     let c = Client::new("one", "test", "https://drive.dn7.cn/cb").unwrap();
     let navigation = c.end_session("https://drive.dn7.cn/end").unwrap();

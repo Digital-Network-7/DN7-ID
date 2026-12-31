@@ -5,6 +5,23 @@ use reqwest::Method;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use url::Url;
+mod binding;
+mod ticket;
+pub use binding::LoginStore;
+
+type Query<'a> = std::collections::HashMap<std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>>;
+fn parse_query(raw: &str) -> Result<Query<'_>> {
+    if raw.len() > 8192 {
+        return Err(Error::InvalidInput);
+    }
+    let mut values = Query::new();
+    for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        if values.insert(key, value).is_some() {
+            return Err(Error::InvalidProof);
+        }
+    }
+    Ok(values)
+}
 
 pub(crate) fn random() -> String {
     let mut data = [0; 32];
@@ -215,21 +232,21 @@ impl Client {
     /// Supply the unmodified query string. The host must atomically consume
     /// the browser-bound Pending before exchanging the code.
     pub async fn finish_redirect(&self, p: Pending, query: &str) -> Result<Session> {
+        self.complete_redirect(p, &parse_query(query)?).await
+    }
+    async fn complete_redirect(&self, p: Pending, values: &Query<'_>) -> Result<Session> {
         p.check(self, false)?;
-        if p.request.is_some() || query.len() > 8192 {
+        if p.request.is_some() {
             return Err(Error::InvalidInput);
-        }
-        let mut values = std::collections::HashMap::new();
-        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-            if values.insert(key, value).is_some() {
-                return Err(Error::InvalidProof);
-            }
         }
         let get = |key: &str| values.get(key).map(|v| v.as_ref()).unwrap_or("");
         if !same(get("state"), &p.state) || get("iss") != self.issuer() {
             return Err(Error::InvalidProof);
         }
         if values.contains_key("error") {
+            if values.contains_key("code") {
+                return Err(Error::InvalidProof);
+            }
             return Err(if get("error") == "access_denied" {
                 Error::AccessDenied
             } else {
@@ -256,8 +273,7 @@ impl Client {
         }
         self.start(p, ui, pairs).await
     }
-    /// Require explicit confirmation and mark the local session pending first.
-    pub async fn start_logout(&self, session: &Session, ui: Ui) -> Result<BrowserStart> {
+    fn check_logout(&self, session: &Session) -> Result<()> {
         self.bound(session)?;
         if !session
             .scope
@@ -266,6 +282,11 @@ impl Client {
         {
             return Err(Error::AccessDenied);
         }
+        Ok(())
+    }
+    /// Require explicit confirmation and mark the local session pending first.
+    pub async fn start_logout(&self, session: &Session, ui: Ui) -> Result<BrowserStart> {
+        self.check_logout(session)?;
         let p = self.pending(true);
         let mut pairs = vec![
             ("action", "logout".into()),
@@ -477,7 +498,7 @@ pub(crate) fn field<'a>(data: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 // In the standard, user-confirmed RP flow only the client ID and state go
-// into the browser URL. Prefer `logout_confirmation` for sid-bound logout.
+// into the browser URL. Prefer `end_session_ticket` for sid-bound logout.
 pub struct LogoutRedirect {
     pub url: String,
     pub pending: LogoutState,
@@ -488,6 +509,31 @@ pub struct LogoutState {
     expires: u64,
 }
 impl LogoutState {
+    fn new(registered_callback: &str) -> Result<Self> {
+        let callback = Url::parse(registered_callback).map_err(|_| Error::Configuration)?;
+        if callback.scheme() != "https"
+            || callback.host().is_none()
+            || registered_callback.len() > 2048
+            || callback.query_pairs().any(|(k, _)| k == "state")
+            || callback.fragment().is_some()
+            || !callback.username().is_empty()
+            || callback.password().is_some()
+        {
+            return Err(Error::Configuration);
+        }
+        Ok(Self {
+            state: random(),
+            expires: now() + 300,
+        })
+    }
+    /// Call after taking the pending state once from the initiating browser record.
+    pub fn verify_query(self, raw: &str) -> Result<()> {
+        let values = parse_query(raw)?;
+        if values.contains_key("error") {
+            return Err(Error::InvalidProof);
+        }
+        self.verify(values.get("state").ok_or(Error::InvalidProof)?)
+    }
     pub fn verify(self, state: &str) -> Result<()> {
         if self.expires <= now() || !same(&self.state, state) {
             return Err(Error::InvalidProof);
@@ -498,28 +544,16 @@ impl LogoutState {
 impl Client {
     /// Build an ID-confirmed return URL using a callback from trusted application configuration.
     pub fn end_session(&self, registered_callback: &str) -> Result<LogoutRedirect> {
-        let callback = Url::parse(registered_callback).map_err(|_| Error::Configuration)?;
-        if callback.scheme() != "https"
-            || callback.host().is_none()
-            || callback.fragment().is_some()
-            || !callback.username().is_empty()
-            || callback.password().is_some()
-        {
-            return Err(Error::Configuration);
-        }
+        let pending = LogoutState::new(registered_callback)?;
         let mut url =
             Url::parse(&format!("{}/logout", self.issuer())).map_err(|_| Error::Configuration)?;
-        let state = random();
         url.query_pairs_mut()
             .append_pair("client_id", self.client_id())
             .append_pair("post_logout_redirect_uri", registered_callback)
-            .append_pair("state", &state);
+            .append_pair("state", &pending.state);
         Ok(LogoutRedirect {
             url: url.into(),
-            pending: LogoutState {
-                state,
-                expires: now() + 300,
-            },
+            pending,
         })
     }
 }

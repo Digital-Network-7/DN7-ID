@@ -3,6 +3,21 @@
 use super::*;
 use std::collections::BTreeSet;
 
+// Choose a fixed server-side purpose for budget evidence. Do not let a
+// client-supplied action relabel a login or registration endpoint.
+fn direct_operation(v: &Value) -> &'static str {
+    match field(v, "step") {
+        "register" | "register_email" => "direct-register",
+        "login" | "second" | "mail_check" | "passkey_start" | "passkey_finish" => "direct-login",
+        "verify" | "solve" => match field(v, "action") {
+            "login" => "direct-login",
+            "register" => "direct-register",
+            _ => "direct",
+        },
+        _ => "direct",
+    }
+}
+
 struct Flow {
     q: AuthRequest,
     c: Client,
@@ -16,7 +31,7 @@ impl Flow {
         if !verifier(key) {
             return Err(invalid_ticket());
         }
-        s.authz_step(h, "direct").await?;
+        s.authz_step(h, direct_operation(v)).await?;
         let q: AuthRequest = serde_json::from_value(
             s.lookup(DIRECT, key, false)
                 .await?
@@ -301,5 +316,28 @@ async fn current_session(s: &State, h: &HeaderMap) -> Result<Option<Uuid>> {
         Ok(me) => Ok(Some(me.current)),
         Err(e) if e.0 == StatusCode::UNAUTHORIZED => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn admission_uses_the_dispatch_operation() {
+        for (step, action, expected) in [
+            ("register", "login", "direct-register"),
+            ("register_email", "login", "direct-register"),
+            ("login", "register", "direct-login"),
+            ("verify", "register", "direct-register"),
+            ("solve", "login", "direct-login"),
+            ("solve", "unknown", "direct"),
+            ("continue", "register", "direct"),
+            ("review", "login", "direct"),
+        ] {
+            assert_eq!(
+                direct_operation(&json!({"step":step,"action":action})),
+                expected
+            );
+        }
     }
 }

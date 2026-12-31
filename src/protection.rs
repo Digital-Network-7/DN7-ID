@@ -36,7 +36,9 @@ pub(crate) fn ipv6_parent(key: &str) -> Option<String> {
     ))
 }
 
+mod admission;
 mod quota;
+pub(crate) use admission::Admissions;
 
 impl State {
     // Read-only preflight checks use the same thresholds as rate().

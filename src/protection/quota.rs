@@ -127,7 +127,6 @@ impl Quota<'_> {
                 reason: "network",
             });
         }
-        let network_count = limits.len();
         if !session {
             // Independent operation budget within the existing shared ceiling.
             if let Some(op) = self.operation {
@@ -159,83 +158,65 @@ impl Quota<'_> {
             && let Some(ctx) = context(s, h)
         {
             let purpose = match (self.key, self.operation) {
-                ("human" | "human-step", Some(op)) => op,
-                ("end-session" | "browser-logout" | "browser-signout", _) | (_, Some("logout")) => {
-                    "logout"
-                }
-                _ => "login",
+                ("human" | "human-step", Some(op)) => Some(op),
+                ("all", Some("authorize" | "login" | "silent" | "direct-login"))
+                | ("authorization" | "browser-login" | "resume", _) => Some("login"),
+                ("all", Some("direct-register")) => Some("register"),
+                _ => None,
             };
             known_key = s.key("quota-known", &ctx);
-            proof_key = s.key(&format!("quota-proof-{purpose}"), &ctx);
-            keys.extend([known_key.as_str(), proof_key.as_str()]);
+            keys.push(known_key.as_str());
+            if let Some(purpose) = purpose {
+                proof_key = s.key(&format!("quota-proof-{purpose}"), &ctx);
+                keys.push(proof_key.as_str());
+            }
         }
-        let mut db = s.redis.clone();
-        let values: Vec<Option<i64>> = redis::cmd("MGET").arg(&keys).query_async(&mut db).await?;
-        let read = |idx: usize| values.get(idx).copied().flatten().unwrap_or_default();
-        let used = read(0);
-        let priority = if session {
-            Priority::Session
-        } else if solved || read(hints + 1) == 1 {
-            Priority::Verified
-        } else if read(hints) == 1 {
-            Priority::Known
-        } else {
-            Priority::Ordinary
+        let decide = |values: &[Option<i64>]| {
+            let read = |idx: usize| values.get(idx).copied().flatten().unwrap_or_default();
+            let used = read(0);
+            let priority = if session {
+                Priority::Session
+            } else if solved || read(hints + 1) == 1 {
+                Priority::Verified
+            } else if read(hints) == 1 {
+                Priority::Known
+            } else {
+                Priority::Ordinary
+            };
+            if used >= priority.ceiling(cap) {
+                return Err(if used >= cap { "exhausted" } else { "headroom" });
+            }
+            let pressure = used.saturating_mul(100) / cap;
+            let net_cap = priority.network_cap(share(self.per_network), pressure);
+            let mut selected = Vec::with_capacity(limits.len());
+            for (index, limit) in limits.iter().enumerate() {
+                let limit_cap = match limit.reason {
+                    "network" => {
+                        if index == 0 {
+                            net_cap
+                        } else {
+                            2 * net_cap
+                        }
+                    }
+                    "unverified" if matches!(priority, Priority::Known | Priority::Ordinary) => {
+                        limit.cap
+                    }
+                    _ if priority == Priority::Ordinary => limit.cap,
+                    _ => continue,
+                };
+                if read(index + 1) >= limit_cap {
+                    return Err(limit.reason);
+                }
+                selected.push(index + 1);
+            }
+            Ok(selected)
         };
-        let ceiling = priority.ceiling(cap);
-        if used >= ceiling {
-            return self
-                .limited(
-                    s,
-                    &bucket,
-                    if used >= cap { "exhausted" } else { "headroom" },
-                    used,
-                    cap,
-                )
-                .await;
-        }
-        let pressure = used.saturating_mul(100) / cap;
-        let net_cap = priority.network_cap(share(self.per_network), pressure);
-        limits[0].cap = net_cap;
-        if network_count > 1 {
-            limits[1].cap = 2 * net_cap;
-        }
-        // Check the snapshot before allocating anything on a rejected request.
-        // INCR inside MULTI rechecks every active limit under concurrency.
-        let mut batch = redis::pipe();
-        batch.atomic();
-        let mut selected = Vec::new();
-        for (index, limit) in limits.iter().enumerate() {
-            if (priority == Priority::Verified && index >= network_count)
-                || (priority == Priority::Known
-                    && !matches!(limit.reason, "network" | "unverified"))
-            {
-                continue;
+        let count = match s.admissions.apply(self.key, session, &keys, decide).await? {
+            super::admission::Outcome::Limited(reason, used) => {
+                return self.limited(s, &bucket, reason, used, cap).await;
             }
-            if read(index + 1) >= limit.cap {
-                return self.limited(s, &bucket, limit.reason, used, cap).await;
-            }
-            batch
-                .cmd("INCR")
-                .arg(&limit.key)
-                .cmd("EXPIRE")
-                .arg(&limit.key)
-                .arg(60)
-                .arg("NX")
-                .ignore();
-            selected.push(limit);
-        }
-        let counts: Vec<i64> = batch.query_async(&mut db).await?;
-        for (value, limit) in counts.into_iter().zip(selected) {
-            if value > limit.cap {
-                return self.limited(s, &bucket, limit.reason, used, cap).await;
-            }
-        }
-        // Final atomic ceiling, independent of both observations and priority.
-        let count = s.rate_exact(&bucket, self.key, i64::MAX, 60).await?;
-        if count > cap {
-            return self.limited(s, &bucket, "exhausted", count, cap).await;
-        }
+            super::admission::Outcome::Charged(count) => count,
+        };
         if count == cap * 7 / 10 || count == cap * 9 / 10 || count == cap {
             tracing::warn!(target:"dn7_id::capacity",event="quota_pressure",bucket,kind=self.key,
                 used=count,cap,percent=count*100/cap,"request capacity pressure");

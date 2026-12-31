@@ -84,6 +84,106 @@ async fn forgot_uses_one_budget_per_account_without_disclosing_the_limit() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn quota_transactions_charge_only_accepted_requests_including_priority_boundaries() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let s = &f.state;
+    let mut db = s.redis.clone();
+    let mut plain = HeaderMap::new();
+    plain.insert("x-dn7-network", HeaderValue::from_static("192.0.2.9"));
+    let total = s.key("authz-total", "all");
+    let local = s.key("authz", "192.0.2.9");
+    let parent = s.key("authz", "192.0.2.0/24");
+    let purpose = s.key("authz-purpose", "authorize");
+    db.set_ex::<_, _, ()>(&local, 143, 60).await.unwrap();
+    let (a, b, c) = tokio::join!(
+        s.authz_budget(&plain),
+        s.authz_budget(&plain),
+        s.authz_budget(&plain)
+    );
+    assert_eq!([a, b, c].into_iter().filter(|r| r.is_ok()).count(), 1);
+    for key in [&total, &purpose, &parent] {
+        assert_eq!(
+            db.get::<_, i64>(key).await.unwrap(),
+            1,
+            "only one request was admitted"
+        );
+    }
+    assert_eq!(db.get::<_, i64>(&local).await.unwrap(), 144);
+
+    let mut known = plain.clone();
+    known.insert("x-dn7-network", HeaderValue::from_static("203.0.113.2"));
+    known.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_device={}", crate::risk::token(s))).unwrap(),
+    );
+    s.remember_login_priority(&known).await;
+    plain.insert("x-dn7-network", HeaderValue::from_static("198.51.100.5"));
+    db.set_ex::<_, _, ()>(&total, 4079, 60).await.unwrap();
+    let (recent, ordinary) = tokio::join!(biased; s.authz_budget(&known),s.authz_budget(&plain));
+    recent.unwrap();
+    assert_eq!(ordinary.unwrap_err().0, 429);
+    assert_eq!(db.get::<_, i64>(&total).await.unwrap(), 4080);
+    assert_eq!(db.get::<_, i64>(&purpose).await.unwrap(), 1);
+    // Independent workers sharing Redis must not double-count the last slot.
+    let mut sibling = s.clone();
+    sibling.admissions = std::sync::Arc::new(crate::protection::Admissions::new(
+        redis::Client::open(s.cfg.redis.as_str()).unwrap(),
+    ));
+    sibling.authz_budget(&known).await.unwrap();
+    for _ in 0..3 {
+        db.set_ex::<_, _, ()>(&total, 4463, 60).await.unwrap();
+        let before: i64 = db.get(s.key("authz", "203.0.113.2")).await.unwrap();
+        let (left, right) = tokio::join!(s.authz_budget(&known), sibling.authz_budget(&known));
+        assert_ne!(left.is_ok(), right.is_ok());
+        assert_eq!(db.get::<_, i64>(&total).await.unwrap(), 4464);
+        assert_eq!(
+            db.get::<_, i64>(s.key("authz", "203.0.113.2"))
+                .await
+                .unwrap(),
+            before + 1
+        );
+    }
+    drop(sibling);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn quota_direct_registration_uses_its_own_evidence() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let s = &f.state;
+    let mut db = s.redis.clone();
+    let mut known = HeaderMap::new();
+    let total = s.key("authz-total", "all");
+    known.insert("x-dn7-network", HeaderValue::from_static("203.0.113.2"));
+    known.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_device={}", crate::risk::token(s))).unwrap(),
+    );
+    // A valid interactive login has no effect on registration or unclassified steps.
+    db.set_ex::<_, _, ()>(&total, 4600, 60).await.unwrap();
+    s.human_budget(&known, "human", "login", true)
+        .await
+        .unwrap();
+    assert_eq!(
+        s.authz_step(&known, "direct-register").await.unwrap_err().0,
+        429
+    );
+    assert_eq!(s.authz_step(&known, "direct").await.unwrap_err().0, 429);
+    s.authz_step(&known, "direct-login").await.unwrap();
+    s.human_budget(&known, "human", "register", true)
+        .await
+        .unwrap();
+    s.authz_step(&known, "direct-register").await.unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn quota_pressure_keeps_capacity_for_light_networks_and_real_proofs() {
     use axum::http::{HeaderMap, HeaderValue};
     use redis::AsyncCommands;

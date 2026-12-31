@@ -63,6 +63,7 @@ pub struct State {
     pub pool: PgPool,
     pub cfg: Arc<Config>,
     redis: ConnectionManager,
+    admissions: Arc<protection::Admissions>,
     webauthn: Arc<Webauthn>,
     passwords: Arc<PasswordPool>,
     appeal_slots: Arc<tokio::sync::Semaphore>,
@@ -93,8 +94,9 @@ impl State {
             .connect(&cfg.database)
             .await?;
         database::prepare(&pool, cfg.local).await?;
+        let redis_client = redis::Client::open(cfg.redis.as_str())?;
         let redis = ConnectionManager::new_with_config(
-            redis::Client::open(cfg.redis.as_str())?,
+            redis_client.clone(),
             ConnectionManagerConfig::new()
                 .set_connection_timeout(Duration::from_secs(3))
                 .set_response_timeout(Duration::from_secs(2)),
@@ -107,6 +109,7 @@ impl State {
             pool,
             cfg: Arc::new(cfg),
             redis,
+            admissions: Arc::new(protection::Admissions::new(redis_client)),
             webauthn: Arc::new(webauthn),
             passwords: Arc::new(PasswordPool::new()),
             appeal_slots: Arc::new(tokio::sync::Semaphore::new(2)),

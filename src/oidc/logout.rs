@@ -94,7 +94,7 @@ pub(super) async fn start(
     h: HeaderMap,
     RawForm(encoded): RawForm,
 ) -> Result<Response> {
-    s.public_ticket_budget(&h, "end-session", None).await?;
+    s.authz_input(&h).await?;
     let p = Parameters::parse(&encoded)?;
     if p.duplicate || p.get("state").len() > 1024 {
         return Err(bad("退出参数无效"));
@@ -128,6 +128,7 @@ pub(super) async fn start(
     } else if !target.is_empty() {
         return Err(bad("退出回调缺少应用标识"));
     }
+    s.public_ticket_budget(&h, "end-session", None).await?;
     let ticket = s
         .ticket(
             "end-session",

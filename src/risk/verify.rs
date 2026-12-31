@@ -111,7 +111,7 @@ pub(crate) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         0 => pass(&s, &h, &dev, proof, false).await?,
         1 => {
             proof["step"] = json!("click");
-            s.human_budget(&h, "human-step", action, false).await?;
+            s.human_budget(&h, "human-step", action).await?;
             event(&s, &h, &dev, action, reason, "click", None).await?;
             json!({"stage":"click","ticket":s.ticket("human-step",&proof,300).await?,"email_required":email})
         }
@@ -146,7 +146,7 @@ async fn pass(
     proof.as_object_mut().unwrap().remove("answer");
     let action = field(&proof, "action");
     let reason = field(&proof, "reason");
-    s.human_budget(h, "human", action, interactive).await?;
+    s.human_budget(h, "human", action).await?;
     if reason != "ordinary" || action == "register" {
         event(s, h, dev, action, reason, "passed", None).await?
     }
@@ -180,7 +180,7 @@ async fn challenge(
             .cloned()
             .ok_or_else(busy)?
     };
-    s.human_budget(h, "human-step", field(&proof, "action"), false)
+    s.human_budget(h, "human-step", field(&proof, "action"))
         .await?;
     let slot = s
         .media_slots

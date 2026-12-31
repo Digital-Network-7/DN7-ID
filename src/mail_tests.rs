@@ -125,7 +125,7 @@ async fn quota_transactions_charge_only_accepted_requests_including_priority_bou
     recent.unwrap();
     assert_eq!(ordinary.unwrap_err().0, 429);
     assert_eq!(db.get::<_, i64>(&total).await.unwrap(), 4080);
-    assert_eq!(db.get::<_, i64>(&purpose).await.unwrap(), 1);
+    assert_eq!(db.get::<_, i64>(&purpose).await.unwrap(), 2);
     // Independent workers sharing Redis must not double-count the last slot.
     let mut sibling = s.clone();
     sibling.admissions = std::sync::Arc::new(crate::protection::Admissions::new(
@@ -133,11 +133,11 @@ async fn quota_transactions_charge_only_accepted_requests_including_priority_bou
     ));
     sibling.authz_budget(&known).await.unwrap();
     for _ in 0..3 {
-        db.set_ex::<_, _, ()>(&total, 4463, 60).await.unwrap();
+        db.set_ex::<_, _, ()>(&total, 4799, 60).await.unwrap();
         let before: i64 = db.get(s.key("authz", "203.0.113.2")).await.unwrap();
         let (left, right) = tokio::join!(s.authz_budget(&known), sibling.authz_budget(&known));
         assert_ne!(left.is_ok(), right.is_ok());
-        assert_eq!(db.get::<_, i64>(&total).await.unwrap(), 4464);
+        assert_eq!(db.get::<_, i64>(&total).await.unwrap(), 4800);
         assert_eq!(
             db.get::<_, i64>(s.key("authz", "203.0.113.2"))
                 .await
@@ -151,7 +151,7 @@ async fn quota_transactions_charge_only_accepted_requests_including_priority_bou
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn quota_direct_registration_uses_its_own_evidence() {
+async fn quota_captcha_proves_interaction_without_priority() {
     use axum::http::{HeaderMap, HeaderValue};
     use redis::AsyncCommands;
     let f = mailbox().await;
@@ -164,21 +164,23 @@ async fn quota_direct_registration_uses_its_own_evidence() {
         "cookie",
         HeaderValue::from_str(&format!("dn7_device={}", crate::risk::token(s))).unwrap(),
     );
-    // A valid interactive login has no effect on registration or unclassified steps.
+    // No interactive challenge conveys admission priority.
     db.set_ex::<_, _, ()>(&total, 4600, 60).await.unwrap();
-    s.human_budget(&known, "human", "login", true)
-        .await
-        .unwrap();
+    s.human_budget(&known, "human", "login").await.unwrap();
     assert_eq!(
         s.authz_step(&known, "direct-register").await.unwrap_err().0,
         429
     );
     assert_eq!(s.authz_step(&known, "direct").await.unwrap_err().0, 429);
-    s.authz_step(&known, "direct-login").await.unwrap();
-    s.human_budget(&known, "human", "register", true)
-        .await
-        .unwrap();
-    s.authz_step(&known, "direct-register").await.unwrap();
+    assert_eq!(
+        s.authz_step(&known, "direct-login").await.unwrap_err().0,
+        429
+    );
+    s.human_budget(&known, "human", "register").await.unwrap();
+    assert_eq!(
+        s.authz_step(&known, "direct-register").await.unwrap_err().0,
+        429
+    );
     f.close().await;
 }
 
@@ -222,14 +224,14 @@ async fn quota_pressure_keeps_capacity_for_light_networks_and_real_proofs() {
     h.insert("x-dn7-network", HeaderValue::from_static("203.0.113.7"));
     capped(s.authz_budget(&h).await);
     h.insert("x-dn7-network", HeaderValue::from_static("198.51.100.6"));
-    db.set_ex::<_, _, ()>(&total, 4500, 60).await.unwrap();
+    db.set_ex::<_, _, ()>(&total, 4800, 60).await.unwrap();
     capped(s.authz_budget(&h).await);
-    // Automatic checks do not establish the stronger proof, nor do other actions.
-    s.human_budget(&h, "human", "login", false).await.unwrap();
-    s.human_budget(&h, "human", "forgot", true).await.unwrap();
+    // No verification path unlocks a session reserve.
+    s.human_budget(&h, "human", "login").await.unwrap();
+    s.human_budget(&h, "human", "forgot").await.unwrap();
     capped(s.authz_budget(&h).await);
-    s.human_budget(&h, "human", "login", true).await.unwrap();
-    s.authz_budget(&h).await.unwrap();
+    s.human_budget(&h, "human", "login").await.unwrap();
+    capped(s.authz_budget(&h).await);
     db.set_ex::<_, _, ()>(&total, 4800, 60).await.unwrap();
     capped(s.authz_budget(&h).await);
     assert!(
@@ -242,10 +244,8 @@ async fn quota_pressure_keeps_capacity_for_light_networks_and_real_proofs() {
     db.set_ex::<_, _, ()>(s.key("guest-alloc-human-step-purpose", "register"), 720, 60)
         .await
         .unwrap();
-    capped(s.human_budget(&h, "human-step", "register", false).await);
-    s.human_budget(&h, "human-step", "login", false)
-        .await
-        .unwrap();
+    capped(s.human_budget(&h, "human-step", "register").await);
+    s.human_budget(&h, "human-step", "login").await.unwrap();
     assert_eq!(
         db.get::<_, i64>(s.key("guest-alloc", "human-step"))
             .await
@@ -1499,5 +1499,91 @@ async fn admission_busy_source_preserves_other_callers_and_session_reserve() {
         1
     );
     s.authz_budget(&h).await.unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn quota_only_valid_operations_use_shared_capacity_and_reserve_is_per_account() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let mut db = f.state.redis.clone();
+    f.browser()
+        .call(
+            "GET",
+            "/oauth/authorize?client_id=unregistered",
+            Value::Null,
+            400,
+        )
+        .await;
+    assert!(
+        !db.exists::<_, bool>(f.state.key("authz-total", "all"))
+            .await
+            .unwrap()
+    );
+    let (b, _) = f.enrolled_system_admin().await;
+    let s = &f.state;
+    let mut h = HeaderMap::new();
+    h.insert("x-dn7-network", HeaderValue::from_static("192.0.2.42"));
+    h.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_session={}", b.cookies["dn7_session"])).unwrap(),
+    );
+    db.set_ex::<_, _, ()>(s.key("authz-total", "all"), 4800, 60)
+        .await
+        .unwrap();
+    db.set_ex::<_, _, ()>(s.key("authz-reserved-user", "10001"), 24, 60)
+        .await
+        .unwrap();
+    assert_eq!(s.authz_budget(&h).await.unwrap_err().0, 429);
+    assert!(
+        !db.exists::<_, bool>(s.key("authz-total-reserved", "all"))
+            .await
+            .unwrap()
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn quota_issuance_is_charged_by_authenticated_application_and_purpose() {
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let s = &f.state;
+    let mut db = s.redis.clone();
+    db.set_ex::<_, _, ()>(s.key("app-login", "drive"), 179, 60)
+        .await
+        .unwrap();
+    db.set_ex::<_, _, ()>(s.key("guest-alloc", "browser-login"), 960, 60)
+        .await
+        .unwrap();
+    let (first, second, other, quit) = tokio::join!(
+        s.issuance_budget("drive", false),
+        s.issuance_budget("drive", false),
+        s.issuance_budget("dist", false),
+        s.issuance_budget("drive", true)
+    );
+    assert_ne!(first.is_ok(), second.is_ok());
+    other.unwrap();
+    quit.unwrap();
+    assert_eq!(
+        db.get::<_, i64>(s.key("app-issuance", "app-login"))
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.get::<_, i64>(s.key("app-issuance", "app-logout"))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.get::<_, i64>(s.key("quota-denied", "app:app-login:client"))
+            .await
+            .unwrap(),
+        1
+    );
     f.close().await;
 }

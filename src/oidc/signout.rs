@@ -134,6 +134,7 @@ async fn resolve(s: &State, h: &HeaderMap, o: &str, key: &str) -> Result<Value> 
         if prior["origin"] != o || s.lookup(RECEIPT, receipt, false).await?.is_none() {
             return Err(invalid_ticket());
         }
+        s.authz_step(h, "logout").await?;
         return Ok(json!({"status":"complete","receipt":receipt}));
     };
     let q: AuthRequest = serde_json::from_value(data)?;
@@ -149,6 +150,7 @@ async fn resolve(s: &State, h: &HeaderMap, o: &str, key: &str) -> Result<Value> 
     if c.debug_parent.is_some() {
         return Err(denied());
     }
+    s.authz_step(h, "logout").await?;
     let viewer = current(s, h).await?;
     if viewer.is_none() && live(s, expected).await? {
         return Err(denied());
@@ -192,7 +194,7 @@ pub(super) async fn confirm(
     if key.len() != 43 || !verifier(key) {
         return Err(invalid_ticket());
     }
-    s.authz_step(&h, "logout").await?;
+    s.authz_input(&h).await?;
     let reply = resolve(&s, &h, &o, key).await?;
     let mut response = Json(reply).into_response();
     cors(&mut response, &o)?;

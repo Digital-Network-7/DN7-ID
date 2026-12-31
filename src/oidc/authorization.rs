@@ -184,7 +184,7 @@ pub(super) async fn begin(
     h: HeaderMap,
     RawForm(bytes): RawForm,
 ) -> Result<Response> {
-    s.authz_budget(&h).await?;
+    s.authz_input(&h).await?;
     let params = Parameters::parse(&bytes)?;
     let c = s.client(params.get("client_id")).await.map_err(|e| {
         if e.0 == StatusCode::FORBIDDEN {
@@ -211,6 +211,7 @@ pub(super) async fn begin(
     if !c.enabled {
         return Ok(Redirect::to(&q.callback("error", "access_denied", &issuer)?).into_response());
     }
+    s.authz_budget(&h).await?;
     if q.prompt("none") {
         // A top-level POST may omit SameSite=Lax cookies. Resume through a
         // one-use first-party GET, without ever rendering a consent page.

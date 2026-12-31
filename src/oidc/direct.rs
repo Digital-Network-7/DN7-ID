@@ -31,7 +31,7 @@ impl Flow {
         if !verifier(key) {
             return Err(invalid_ticket());
         }
-        s.authz_step(h, direct_operation(v)).await?;
+        s.authz_input(h).await?;
         let q: AuthRequest = serde_json::from_value(
             s.lookup(DIRECT, key, false)
                 .await?
@@ -186,6 +186,7 @@ pub(super) async fn formal(
     if caller != flow.origin {
         return Err(denied());
     }
+    s.authz_step(&h, direct_operation(&v)).await?;
     flow.bind(&mut h)?;
     for (name, key) in [
         ("x-dn7-language", "language"),
@@ -261,6 +262,7 @@ pub(super) async fn local(
     Json(v): Json<Value>,
 ) -> Result<Response> {
     let flow = Flow::load(&s, &h, &v, true).await?;
+    s.authz_step(&h, direct_operation(&v)).await?;
     flow.bind(&mut h)?;
     let step = field(&v, "step");
     if step == "review" {

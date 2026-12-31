@@ -170,8 +170,6 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
     if p.has("origin") && p.get("origin") != o {
         return Err(denied());
     }
-    s.authz_step(&h, "issuance").await?;
-    s.rate("browser-start", &c.id, 180, 60).await?;
     let action = p.get("action");
     let mut q = AuthRequest::new(&p, &c);
     q.embedded = true;
@@ -192,7 +190,8 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
         _ => return Err(bad("不支持的操作")),
     };
     let ttl = if kind == SIGNOUT { 60 } else { 300 };
-    let request = s.public_ticket(&h, kind, &json!(q), ttl).await?;
+    s.issuance_budget(&c.id, action == "logout").await?;
+    let request = s.ticket(kind, &json!(q), ttl).await?;
     if custom {
         return Ok(Json(
             json!({"action":action,"ui":"custom","request":request,"origin":o,"debug":debug,"expires_in":ttl}),
@@ -300,8 +299,8 @@ async fn silent_login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
     if o != bound {
         return Err(denied());
     }
-    s.authz_step(&h, "silent").await?;
     let c = checked(&s, &q).await?;
+    s.authz_step(&h, "silent").await?;
     q.prompts.push("none".into());
     let reply = process(&s, &h, &q, &c, Some(key), &Value::Null).await?;
     let mut response = if reply["watchable"] == true {
@@ -330,8 +329,8 @@ async fn silent_login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
 async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let key = required(&v, "request", 43)?;
     let (q, o) = load(&s, LOGIN, key).await?;
-    s.authz_step(&h, "login").await?;
     let c = checked(&s, &q).await?;
+    s.authz_step(&h, "login").await?;
     let reply = process(&s, &h, &q, &c, Some(key), &v).await?;
     let mut out = complete(&s, &q, key, reply).await?;
     out["origin"] = json!(o);

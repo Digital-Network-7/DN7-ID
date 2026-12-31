@@ -319,7 +319,7 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn live_groups_restricted_apps_admit_only_on_required_roles() {
+async fn internal_apps_keep_access_when_legacy_groups_change() {
     let (f, mut admin, mut user, _, _) = sites().await;
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
@@ -364,12 +364,13 @@ async fn live_groups_restricted_apps_admit_only_on_required_roles() {
         )
         .await;
     for (app, token) in apps {
-        assert_eq!(
-            app.inspect(&f, &token).await,
-            json!({"active":false,"error":"access_denied"})
-        );
-        let denied = protocol(&f.router, "/oauth/userinfo", &bearer(&token), &[], 403).await;
-        assert!(denied.get("groups").is_none());
+        assert_internal_groups(
+            &f,
+            &app,
+            &token,
+            json!([{"id":dev["id"],"code":"developer","name":"开发人员"}]),
+        )
+        .await;
     }
     f.close().await;
 }
@@ -1059,7 +1060,7 @@ async fn association_deletion_produces_private_tasks_even_for_revoked_grants() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn migration_target_must_start_paused_and_is_independent() {
+async fn removed_migration_parameter_does_not_create_a_client() {
     let (f, mut admin, mut b, own, _) = sites().await;
     let code = own.approve(&mut b, "openid", None).await;
     let active = own.exchange(&f, &code, 200).await;
@@ -1070,22 +1071,14 @@ async fn migration_target_must_start_paused_and_is_independent() {
     target["app_type"] = json!("internal");
     admin.post("admin/apps", target.clone(), 400).await;
     target["app_type"] = json!("authorized");
-    let target = admin.post("admin/apps", target, 200).await;
-    assert_ne!(target["id"], own.id);
+    admin.post("admin/apps", target, 400).await;
     let apps = admin.get("admin/apps", 200).await;
-    assert_eq!(apps["issuer"], ORIGIN);
-    assert_eq!(apps["items"][0]["enabled"], false);
-    assert_eq!(apps["items"][0]["users"], 0);
-    assert!(apps["items"][0].get("secret").is_none());
+    assert_eq!(apps["items"].as_array().unwrap().len(), 2);
+    for app in apps["items"].as_array().unwrap() {
+        assert!(app.get("environment").is_none());
+        assert!(app.get("secret").is_none());
+    }
     assert_eq!(own.inspect(&f, &active).await["active"], true);
-    let origin: String = sqlx::query_scalar(
-        "SELECT detail->>'migration_from' FROM audit WHERE action='admin.client' AND target=$1",
-    )
-    .bind(target["id"].as_str().unwrap())
-    .fetch_one(&f.state.pool)
-    .await
-    .unwrap();
-    assert_eq!(origin, own.id);
     f.close().await;
 }
 
@@ -1378,7 +1371,7 @@ async fn take_topics(f: &Instance, app: &Site) -> Vec<String> {
 }
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn group_events_compare_any_all_and_open_and_handle_expiration() {
+async fn group_events_ignore_legacy_rules_and_handle_expiration() {
     let (f, mut admin, mut user, open, external) = sites().await;
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
@@ -1401,13 +1394,12 @@ async fn group_events_compare_any_all_and_open_and_handle_expiration() {
         .await
         .unwrap();
     let group = vec!["groups.changed"];
-    let both = vec!["access.changed", "groups.changed"];
-    for (id, remove, any_changed, all_changed) in [
-        (&one, false, true, false),
-        (&two, false, false, true),
-        (&one, true, false, true),
-        (&two, true, true, false),
-        (&one, false, true, false),
+    for (id, remove) in [
+        (&one, false),
+        (&two, false),
+        (&one, true),
+        (&two, true),
+        (&one, false),
     ] {
         admin
             .post(
@@ -1417,14 +1409,8 @@ async fn group_events_compare_any_all_and_open_and_handle_expiration() {
             )
             .await;
         assert_eq!(take_topics(&f, &open).await, group);
-        assert_eq!(
-            take_topics(&f, &any).await,
-            if any_changed { &both } else { &group }.clone()
-        );
-        assert_eq!(
-            take_topics(&f, &all).await,
-            if all_changed { &both } else { &group }.clone()
-        );
+        assert_eq!(take_topics(&f, &any).await, group);
+        assert_eq!(take_topics(&f, &all).await, group);
     }
     let until = chrono::Utc::now() + chrono::Duration::hours(2);
     admin
@@ -1447,7 +1433,7 @@ async fn group_events_compare_any_all_and_open_and_handle_expiration() {
     for app in [&open, &any, &all] {
         assert_eq!(take_topics(&f, app).await, group);
     }
-    // Both roles expire together. Admission must already be gone before cleanup.
+    // Both roles expire together, leaving internal authentication available.
     sqlx::query("INSERT INTO memberships(role_id,user_id) VALUES($1,$2)")
         .bind(Uuid::parse_str(two.as_str().unwrap()).unwrap())
         .bind(uid)
@@ -1461,7 +1447,7 @@ async fn group_events_compare_any_all_and_open_and_handle_expiration() {
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     for app in [&any, &all] {
         assert!(
-            !f.state
+            f.state
                 .admits(&f.state.client(&app.id).await.unwrap(), uid)
                 .await
                 .unwrap()
@@ -1470,7 +1456,7 @@ async fn group_events_compare_any_all_and_open_and_handle_expiration() {
     dn7_id::jobs::clean(&f.state).await.unwrap();
     assert_eq!(take_topics(&f, &open).await, group);
     for app in [&any, &all] {
-        assert_eq!(take_topics(&f, app).await, both);
+        assert_eq!(take_topics(&f, app).await, group);
     }
     dn7_id::jobs::clean(&f.state).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM outbox WHERE client_id=$1 OR (user_id=$2 AND kind IN ('access.changed','groups.changed') AND state<>'sent')").bind(&external.id).bind(uid).fetch_one(&f.state.pool).await.unwrap(),0);
@@ -1555,3 +1541,6 @@ async fn group_events_ban_expiry_and_deletion_have_independent_topics() {
     }
     f.close().await;
 }
+
+#[path = "app_debug.rs"]
+mod app_debug;

@@ -1,4 +1,7 @@
 use crate::*;
+#[cfg(test)]
+mod controls_tests;
+mod debug;
 mod sector;
 use axum::{
     extract::{Path, State as S},
@@ -28,6 +31,7 @@ impl AppType {
 #[derive(sqlx::FromRow)]
 pub struct Client {
     pub id: String,
+    pub debug_parent: Option<String>,
     pub(crate) app_type: AppType,
     pub sector: Option<String>,
     pub required_scopes: Vec<String>,
@@ -64,8 +68,18 @@ impl ClientCredentials {
 }
 impl State {
     pub async fn client(&self, id: &str) -> Result<Client> {
-        sqlx::query_as::<_,Client>("SELECT id,app_type,sector,required_scopes,name,home,product,description,icon,accent,enabled,policy,logout_callbacks,callbacks,version,secret_hash,previous_hash,previous_until FROM clients WHERE id=$1")
-          .bind(id).fetch_optional(&self.pool).await?.ok_or_else(denied)
+        sqlx::query_as::<_, Client>(
+            "SELECT c.id,c.debug_parent,c.app_type,c.sector,c.required_scopes,c.name,c.home,
+                    c.product,c.description,c.icon,c.accent,c.policy,c.logout_callbacks,
+                    c.callbacks,c.version,c.secret_hash,c.previous_hash,c.previous_until,
+                    CASE WHEN c.debug_parent IS NULL THEN c.enabled ELSE
+                        EXISTS(SELECT FROM live_clients live WHERE live.id=c.id) END AS enabled
+               FROM clients c WHERE c.id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(denied)
     }
     pub async fn admits(&self, c: &Client, uid: i64) -> Result<bool> {
         if !c.enabled || c.policy == "closed" {
@@ -230,14 +244,12 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
 struct ClientForm {
     id: String,
     app_type: String,
-    migration_from: String,
     required_scopes: Vec<String>,
     sector_identifier_uri: String,
     #[serde(skip_deserializing)]
     sector: Option<String>,
     product: String,
     name: String,
-    environment: String,
     home: String,
     callbacks: Vec<String>,
     icon: String,
@@ -256,13 +268,11 @@ impl Default for ClientForm {
         Self {
             id: String::new(),
             app_type: "authorized".into(),
-            migration_from: String::new(),
             required_scopes: vec![],
             sector_identifier_uri: String::new(),
             sector: None,
             product: String::new(),
             name: String::new(),
-            environment: "production".into(),
             home: String::new(),
             callbacks: vec![],
             icon: String::new(),
@@ -279,21 +289,29 @@ impl Default for ClientForm {
     }
 }
 impl ClientForm {
-    fn normalize(&mut self, s: &State) -> Result<()> {
-        let local = s.cfg.local && self.environment == "development";
-        if !matches!(
-            self.environment.as_str(),
-            "production" | "development" | "test"
-        ) || self.name.trim().is_empty()
+    fn parse(input: Value) -> Result<Self> {
+        if input.get("migration_from").is_some() {
+            return Err(bad("请重新创建应用"));
+        }
+        Ok(serde_json::from_value(input)?)
+    }
+
+    fn normalize(&mut self, local: bool) -> Result<()> {
+        if self.name.trim().is_empty()
             || self.product.trim().is_empty()
             || self.name.chars().count() > 64
             || self.product.chars().count() > 64
             || self.description.chars().count() > 400
         {
-            return Err(bad("请检查应用名称、产品及环境"));
+            return Err(bad("请检查应用名称、产品及说明"));
         }
         if !matches!(self.accent.as_str(), "blue" | "violet" | "teal") {
             return Err(bad("请选择可用的认证页配色"));
+        }
+        // Never carry legacy access restrictions into an internal application.
+        if self.app_type == "internal" {
+            self.policy = "open".into();
+            self.groups.clear();
         }
         if !matches!(self.policy.as_str(), "closed" | "open" | "any" | "all") {
             return Err(bad("准入模式无效"));
@@ -311,13 +329,16 @@ impl ClientForm {
         }
         if self.callbacks.is_empty()
             || self.callbacks.len() > 32
-            || self
-                .callbacks
-                .iter()
-                .any(|v| !rules::valid_callback(v, local))
+            || self.callbacks.iter().any(|v| {
+                if self.app_type == "internal" {
+                    !debug::ordinary_callback(v, local)
+                } else {
+                    !rules::valid_callback(v, local)
+                }
+            })
             || !rules::valid_callback(&self.home, local)
             || !self.icon.is_empty() && !rules::valid_callback(&self.icon, local)
-            || !self.webhook.is_empty() && !rules::valid_callback(&self.webhook, false)
+            || !self.webhook.is_empty() && !debug::ordinary_callback(&self.webhook, false)
         {
             return Err(bad("请登记完整、精确的 HTTPS 地址"));
         }
@@ -325,12 +346,12 @@ impl ClientForm {
             || self
                 .logout_callbacks
                 .iter()
-                .any(|uri| !rules::valid_callback(uri, local))
+                .any(|uri| !debug::ordinary_callback(uri, local))
         {
             return Err(bad("请登记准确的退出回调地址"));
         }
         if !self.backchannel_logout_uri.is_empty()
-            && (!rules::valid_callback(&self.backchannel_logout_uri, false)
+            && (!debug::ordinary_callback(&self.backchannel_logout_uri, false)
                 || !url::Url::parse(&self.backchannel_logout_uri)
                     .is_ok_and(|u| u.port_or_known_default() == Some(443)))
         {
@@ -373,28 +394,11 @@ impl ClientForm {
     }
     fn ensure_identity(&self, previous: &str, sector: Option<&str>) -> Result<()> {
         if self.app_type != previous || self.sector.as_deref() != sector {
-            return Err(conflict("不能直接更改应用类型或用户标识域，请单独迁移"));
+            return Err(conflict("不能更改应用类型或用户标识域，请另建应用"));
         }
         Ok(())
     }
-    async fn check_registration(&self, s: &State) -> Result<()> {
-        if !self.migration_from.is_empty() {
-            if !self.id.is_empty() || self.enabled {
-                return Err(bad("请创建独立接入，并在核对用户映射之前保持暂停"));
-            }
-            let valid: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM clients
-                  WHERE id=$1 AND app_type<>$2 AND environment=$3)",
-            )
-            .bind(&self.migration_from)
-            .bind(&self.app_type)
-            .bind(&self.environment)
-            .fetch_one(&s.pool)
-            .await?;
-            if !valid {
-                return Err(bad("请选择同环境、不同类型的源应用"));
-            }
-        }
+    async fn check_registration(&self) -> Result<()> {
         if !self.sector_identifier_uri.is_empty() {
             sector::verify(&self.sector_identifier_uri, &self.callbacks).await?;
         }
@@ -408,30 +412,56 @@ impl ClientForm {
 }
 async fn apps(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     s.admin(&h).await?;
-    let items=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(public_client) FROM (
-       SELECT c.id,c.app_type,c.required_scopes,c.sector,coalesce(c.sector_identifier_uri,'') AS sector_identifier_uri,c.name,c.product,c.environment,c.accent,c.policy,c.logout_callbacks,coalesce(c.backchannel_logout_uri,'') AS backchannel_logout_uri,c.home,c.description,c.callbacks,coalesce(c.icon,'') AS icon,coalesce(c.webhook,'') AS webhook,
-       c.enabled,c.version,c.created_at,c.previous_until,(SELECT count(*) FROM grants WHERE client_id=c.id AND revoked_at IS NULL) AS users,
-       ARRAY(SELECT role_id FROM client_roles WHERE client_id=c.id) AS groups FROM clients c ORDER BY c.created_at DESC
-       ) public_client").fetch_all(&s.pool).await?;
+    let items = sqlx::query_scalar::<_, Value>(
+        "SELECT to_jsonb(public_client) FROM (
+          SELECT c.id,c.app_type,c.required_scopes,c.sector,
+                 coalesce(c.sector_identifier_uri,'') AS sector_identifier_uri,
+                 c.name,c.product,c.accent,c.policy,c.logout_callbacks,
+                 coalesce(c.backchannel_logout_uri,'') AS backchannel_logout_uri,
+                 c.home,c.description,c.callbacks,coalesce(c.icon,'') AS icon,
+                 coalesce(c.webhook,'') AS webhook,c.enabled,c.version,c.created_at,c.previous_until,
+                 (SELECT count(DISTINCT user_id) FROM grants
+                  WHERE client_id IN (c.id,d.id) AND revoked_at IS NULL) AS users,
+                 ARRAY(SELECT role_id FROM client_roles WHERE client_id=c.id) AS groups,
+                 CASE WHEN d.id IS NOT NULL THEN jsonb_build_object(
+                     'id',d.id,'enabled',d.enabled,'callbacks',d.callbacks,'expires_at',d.debug_until)
+                 END AS debug
+          FROM clients c LEFT JOIN clients d ON d.debug_parent=c.id
+          WHERE c.debug_parent IS NULL ORDER BY c.created_at DESC,c.id
+        ) public_client",
+    )
+    .fetch_all(&s.pool)
+    .await?;
     Ok(Json(json!({"items":items,"issuer":s.cfg.issuer})))
 }
-async fn preview(
-    S(s): S<State>,
-    h: HeaderMap,
-    Json(mut f): Json<ClientForm>,
-) -> Result<Json<Value>> {
+async fn preview(S(s): S<State>, h: HeaderMap, Json(input): Json<Value>) -> Result<Json<Value>> {
     let admin = s.admin(&h).await?;
-    f.normalize(&s)?;
+    let mut f = ClientForm::parse(input)?;
+    f.normalize(s.cfg.local)?;
     let (version, old_policy, enabled, old_groups) = if f.id.is_empty() {
         (0, "closed".to_string(), false, vec![])
     } else {
-        let (version,policy,enabled,groups,app_type,sector)=sqlx::query_as::<_,(i64,String,bool,Vec<Uuid>,String,Option<String>)>("SELECT version,policy,enabled,ARRAY(SELECT role_id FROM client_roles WHERE client_id=$1),app_type,sector FROM clients WHERE id=$1")
+        let (version,policy,enabled,groups,app_type,sector)=sqlx::query_as::<_,(i64,String,bool,Vec<Uuid>,String,Option<String>)>("SELECT version,policy,enabled,ARRAY(SELECT role_id FROM client_roles WHERE client_id=$1),app_type,sector FROM clients WHERE id=$1 AND debug_parent IS NULL")
           .bind(&f.id).fetch_one(&s.pool).await?;
         f.ensure_identity(&app_type, sector.as_deref())?;
         (version, policy, enabled, groups)
     };
-    f.check_registration(&s).await?;
-    let r=sqlx::query("WITH totals AS (
+    f.check_registration().await?;
+    let r = if f.app_type == "internal" {
+        sqlx::query(
+            "WITH population AS (
+                SELECT count(*) AS n FROM users WHERE removed_at IS NULL AND deleting_at IS NULL
+                AND (banned_until IS NULL OR banned_until<=now())
+            ) SELECT CASE WHEN $1 AND NOT $2 THEN n ELSE 0 END AS lost,
+                     CASE WHEN NOT $1 AND $2 THEN n ELSE 0 END AS gained,
+                     CASE WHEN $2 THEN n ELSE 0 END AS eligible FROM population",
+        )
+        .bind(enabled)
+        .bind(f.enabled)
+        .fetch_one(&s.pool)
+        .await?
+    } else {
+        sqlx::query("WITH totals AS (
       SELECT u.id, count(m.role_id) FILTER(WHERE m.role_id=ANY($1)) AS before_count,
         count(m.role_id) FILTER(WHERE m.role_id=ANY($2)) AS after_count
       FROM users u LEFT JOIN memberships m ON u.id=m.user_id AND (m.expires_at IS NULL OR m.expires_at>now())
@@ -441,7 +471,8 @@ async fn preview(
       $6::bool AND ($4='open' OR ($4='any' AND after_count>0) OR ($4='all' AND after_count>0 AND after_count=cardinality($2))) AS new_access FROM totals)
     SELECT count(*) FILTER (WHERE old_access AND NOT new_access) AS lost,count(*) FILTER (WHERE NOT old_access AND new_access) AS gained,
       count(*) FILTER (WHERE new_access) AS eligible FROM access")
-       .bind(&old_groups).bind(&f.groups).bind(&old_policy).bind(&f.policy).bind(enabled).bind(f.enabled).fetch_one(&s.pool).await?;
+       .bind(&old_groups).bind(&f.groups).bind(&old_policy).bind(&f.policy).bind(enabled).bind(f.enabled).fetch_one(&s.pool).await?
+    };
     let preview = s
         .ticket(
             "preview",
@@ -466,22 +497,23 @@ async fn notify_access_changed(db: &mut sqlx::PgConnection, id: &str) -> Result<
     .await?;
     Ok(())
 }
-async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Result<Json<Value>> {
+async fn save(S(s): S<State>, h: HeaderMap, Json(input): Json<Value>) -> Result<Json<Value>> {
     let admin = s.admin(&h).await?;
-    f.normalize(&s)?;
+    let mut f = ClientForm::parse(input)?;
+    f.normalize(s.cfg.local)?;
     let new = f.id.is_empty();
     let id = if new {
         format!("dn7_{}", Uuid::new_v4().simple())
     } else {
         f.id.clone()
     };
-    f.check_registration(&s).await?;
+    f.check_registration().await?;
     let mut output = json!({"id":id,"app_type":f.app_type});
     let mut tx = s.pool.begin().await?;
     let (groups_changed, access_changed, invalidate) = if new {
         let secret = opaque();
-        sqlx::query("INSERT INTO clients(id,product,name,environment,secret_hash,home,callbacks,app_type,sector) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
-          .bind(&id).bind(&f.product).bind(&f.name).bind(&f.environment).bind(hash(&secret)).bind(&f.home).bind(&f.callbacks).bind(&f.app_type).bind(&f.sector).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO clients(id,product,name,secret_hash,home,callbacks,app_type,sector,policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+          .bind(&id).bind(&f.product).bind(&f.name).bind(hash(&secret)).bind(&f.home).bind(&f.callbacks).bind(&f.app_type).bind(&f.sector).bind(&f.policy).execute(&mut *tx).await?;
         output["secret"] = json!(secret);
         (!f.groups.is_empty(), false, false)
     } else {
@@ -492,11 +524,10 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Re
         let previous = sqlx::query(
             "SELECT version,app_type,sector,policy,enabled,
                     ARRAY(SELECT role_id FROM client_roles WHERE client_id=$1 ORDER BY role_id) AS groups,
-                    environment<>$2 OR callbacks<>$3 OR required_scopes<>$4 AS invalidate
-             FROM clients WHERE id=$1 FOR UPDATE",
+                    callbacks<>$2 OR required_scopes<>$3 AS invalidate
+             FROM clients WHERE id=$1 AND debug_parent IS NULL FOR UPDATE",
         )
         .bind(&id)
-        .bind(&f.environment)
         .bind(&f.callbacks)
         .bind(&f.required_scopes)
         .fetch_one(&mut *tx)
@@ -529,9 +560,14 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Re
             output["webhook_secret"] = json!(key);
         }
     }
-    sqlx::query("UPDATE clients SET product=$2,name=$3,environment=$4,home=$5,callbacks=$6,icon=NULLIF($7,''),description=$8,webhook=NULLIF($9,''),policy=$10,enabled=$11,logout_callbacks=$12,accent=$13,backchannel_logout_uri=NULLIF($14,''),required_scopes=$15,sector_identifier_uri=NULLIF($16,''),version=version+1 WHERE id=$1")
-        .bind(&id).bind(&f.product).bind(&f.name).bind(&f.environment).bind(&f.home).bind(&f.callbacks)
-        .bind(&f.icon).bind(&f.description).bind(&f.webhook).bind(&f.policy).bind(f.enabled).bind(&f.logout_callbacks).bind(&f.accent).bind(&f.backchannel_logout_uri).bind(&f.required_scopes).bind(&f.sector_identifier_uri).execute(&mut *tx).await?;
+    sqlx::query("UPDATE clients SET product=$2,name=$3,home=$4,callbacks=$5,icon=NULLIF($6,''),description=$7,
+            webhook=NULLIF($8,''),policy=$9,enabled=$10,logout_callbacks=$11,accent=$12,
+            backchannel_logout_uri=NULLIF($13,''),required_scopes=$14,sector_identifier_uri=NULLIF($15,''),
+            version=version+1 WHERE id=$1 AND debug_parent IS NULL")
+        .bind(&id).bind(&f.product).bind(&f.name).bind(&f.home).bind(&f.callbacks)
+        .bind(&f.icon).bind(&f.description).bind(&f.webhook).bind(&f.policy).bind(f.enabled).bind(&f.logout_callbacks)
+        .bind(&f.accent).bind(&f.backchannel_logout_uri).bind(&f.required_scopes).bind(&f.sector_identifier_uri)
+        .execute(&mut *tx).await?;
     if groups_changed {
         if !new {
             sqlx::query("DELETE FROM client_roles WHERE client_id=$1")
@@ -564,10 +600,7 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Re
     .bind(admin.id)
     .bind(&id)
     .bind(ip(&h))
-    .bind(
-        json!({"app_type":f.app_type,"required_scopes":f.required_scopes,
-            "migration_from":(!f.migration_from.is_empty()).then_some(&f.migration_from)}),
-    )
+    .bind(json!({"app_type":f.app_type,"required_scopes":f.required_scopes}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -578,7 +611,7 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     let id = required(&v, "id", 80)?;
     let action = field(&v, "action");
     let mut tx = s.pool.begin().await?;
-    let row=sqlx::query("SELECT name,enabled,policy,EXISTS(SELECT 1 FROM client_roles WHERE client_id=$1) AS configured FROM clients WHERE id=$1 FOR UPDATE")
+    let row=sqlx::query("SELECT name,enabled,policy,EXISTS(SELECT 1 FROM client_roles WHERE client_id=$1) AS configured FROM clients WHERE id=$1 AND debug_parent IS NULL FOR UPDATE")
         .bind(id).fetch_one(&mut *tx).await?;
     let mut out = json!({"ok":true});
     match action {
@@ -645,4 +678,5 @@ pub fn routes() -> Router<State> {
         .route("/admin/apps", get(apps).post(save))
         .route("/admin/apps/preview", post(preview))
         .route("/admin/apps/change", post(change))
+        .route("/admin/apps/debug", post(debug::manage))
 }

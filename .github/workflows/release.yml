@@ -157,6 +157,12 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.4 ]]; then
+              echo '**升级前请确认每个内部应用已在后端检查业务权限。** 迁移 0021 会清除内部应用的准入组限制，尚未完成检查的应用应先停用。授权应用保留原有准入规则。'
+              echo
+              echo '内部应用新增 `admin` 与 `super_admin` 身份字段，可单独启用 30 天本地调试凭据。管理后台、技术文档和在线接口测试已同步更新。'
+              echo
+            fi
             echo '### SHA-256'
             echo '```text'
             sha256sum "${files[@]}"

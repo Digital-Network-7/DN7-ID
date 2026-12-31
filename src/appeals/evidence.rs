@@ -224,10 +224,19 @@ pub(super) struct App {
     used: bool,
 }
 pub(super) async fn choices(s: &State, id: Option<i64>, verified: bool) -> Result<Vec<App>> {
-    let mut apps=sqlx::query_as::<_,App>("SELECT id,name,EXISTS(SELECT FROM grants WHERE user_id=$1 AND client_id=c.id)
-        OR EXISTS(SELECT FROM audit WHERE user_id=$1 AND action='authorization' AND target=c.id) AS used
-        FROM clients c WHERE enabled AND policy='open' AND environment='production'")
-        .bind(id.unwrap_or(-1)).fetch_all(&s.pool).await?;
+    // One question per registered application. Registration mode, historic
+    // policy and the number of credentials never change the score.
+    let mut apps = sqlx::query_as::<_, App>(
+        "SELECT c.id,c.name,
+           EXISTS(SELECT FROM grants WHERE user_id=$1 AND client_id IN (c.id,d.id))
+           OR EXISTS(SELECT FROM audit WHERE user_id=$1 AND action='authorization'
+                     AND target IN (c.id,d.id)) AS used
+         FROM clients c LEFT JOIN clients d ON d.debug_parent=c.id
+         WHERE c.debug_parent IS NULL",
+    )
+    .bind(id.unwrap_or(-1))
+    .fetch_all(&s.pool)
+    .await?;
     select(&mut apps, verified);
     Ok(apps)
 }

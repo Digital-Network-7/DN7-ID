@@ -35,7 +35,7 @@ export const endpoints={
 } as const
 export type Endpoint=keyof typeof endpoints
 export const outcomes={
-  success:'成功',empty:'空目录',denied:'无权限或已拒绝',expired:'已过期',invalid_client:'应用凭据无效',
+  success:'成功',admin:'管理员',super_admin:'超级管理员',debug:'本地调试',empty:'空目录',denied:'无权限或已拒绝',expired:'已过期',invalid_client:'应用凭据无效',
   login_required:'需要登录',consent_required:'需要授权',interaction_required:'需要用户操作'
 } as const
 export type Scenario=keyof typeof outcomes
@@ -43,8 +43,16 @@ export function scenarios(type:AppType,endpoint:Endpoint):Scenario[]{
   switch(endpoint){
     case 'callback':return type==='internal'?['success','denied','login_required']:
       ['success','denied','login_required','consent_required','interaction_required']
-    case 'userinfo':return ['success','denied','expired']
-    case 'introspect':case 'token':return ['success','denied','expired','invalid_client']
+    case 'userinfo':case 'introspect':case 'token':{
+      const cases:Scenario[]=['success']
+      if(type==='internal'){
+        if(endpoint!=='token')cases.push('admin','super_admin')
+        cases.push('debug')
+      }
+      cases.push('denied','expired')
+      if(endpoint!=='userinfo')cases.push('invalid_client')
+      return cases
+    }
     case 'id_token':return ['success']
     case 'revoke':return ['success','invalid_client']
     case 'groups':return type==='internal'?['success','empty','invalid_client']:[]
@@ -56,6 +64,7 @@ export function scenarios(type:AppType,endpoint:Endpoint):Scenario[]{
 const mock='/api/v1/mock?'
 export function mockPath(type:AppType,endpoint:Endpoint,scenario:Scenario,extra:string[]){
   if(!scenarios(type,endpoint).includes(scenario))throw new Error('当前应用类型不支持该接口或场景')
+  if(scenario==='debug'&&extra.some(k=>!['profile','groups'].includes(k)))throw new Error('调试凭据只允许基础范围')
   const params=new URLSearchParams({app_type:type,endpoint,scenario})
   if(!['groups','access','events'].includes(endpoint))params.set('scope',['openid',...extra].join(' '))
   return mock+params

@@ -102,6 +102,7 @@ pub(super) async fn start(
     if !client.is_empty() {
         let app = s.client(&client).await?;
         if app.app_type != AppType::Internal
+            || app.debug_parent.is_some()
             || !app.enabled
             || !target.is_empty() && !app.logout_callbacks.iter().any(|u| u == target)
         {
@@ -139,6 +140,7 @@ pub(super) async fn confirm(
     if !client.is_empty() {
         let c = s.client(client).await?;
         if c.app_type != AppType::Internal
+            || c.debug_parent.is_some()
             || !c.enabled
             || data["version"] != c.version
             || !target.is_empty() && !c.logout_callbacks.iter().any(|u| u == target)

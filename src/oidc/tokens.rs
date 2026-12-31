@@ -78,6 +78,9 @@ async fn exchange(s: &State, c: &Client, f: &FormData) -> Result<Json<Value>> {
     }
     let revision = code["revision"].as_i64().ok_or_else(invalid_grant)?;
     let granted: Vec<String> = serde_json::from_value(code["scopes"].clone())?;
+    if c.debug_parent.is_some() && !granted.iter().all(|v| DEBUG_SCOPES.contains(&v.as_str())) {
+        return Err(invalid_grant());
+    }
     let raw = opaque();
     let refresh = (c.app_type == AppType::Internal).then(opaque);
     let mut tx = s.pool.begin().await?;
@@ -96,8 +99,8 @@ async fn exchange(s: &State, c: &Client, f: &FormData) -> Result<Json<Value>> {
     let issued=sqlx::query_as::<_,(DateTime<Utc>,Vec<String>)>(
         "INSERT INTO access_tokens(digest,sid,client_id,scopes,expires_at,refresh_digest,code_digest)
          SELECT $1,se.sid,c.id,$4::text[],
-                LEAST(se.expires_at,now()+interval '15 minutes'),$6,$7
-           FROM sessions se JOIN clients c ON c.id=$3
+                LEAST(se.expires_at,c.debug_until,now()+interval '15 minutes'),$6,$7
+           FROM sessions se JOIN live_clients c ON c.id=$3
            JOIN grants g ON g.client_id=c.id AND g.user_id=se.user_id
            JOIN app_sessions a ON a.sid=se.sid AND a.client_id=c.id
           WHERE se.sid=$2 AND c.id=$3 AND c.version=$5 AND c.enabled AND a.binding=$8
@@ -180,8 +183,8 @@ async fn renew(s: &State, c: &Client, token: &str) -> Result<Json<Value>> {
         let updated=sqlx::query_as::<_,(DateTime<Utc>,Vec<String>,Uuid)>(
             "UPDATE access_tokens t SET digest=$3,refresh_digest=$4,
                 scopes=ARRAY(SELECT x FROM unnest(t.scopes) AS x WHERE x IN ('openid','profile','groups','logout') OR x=ANY(g.approved)),
-                expires_at=LEAST(se.expires_at,now()+interval '15 minutes')
-            FROM sessions se,clients c,grants g
+                expires_at=LEAST(se.expires_at,c.debug_until,now()+interval '15 minutes')
+            FROM sessions se,live_clients c,grants g
             WHERE t.refresh_digest=$1 AND t.client_id=$2 AND se.sid=t.sid AND c.id=t.client_id AND c.version=$5
               AND c.enabled AND c.app_type='internal' AND g.revoked_at IS NULL AND g.user_id=se.user_id AND g.client_id=t.client_id AND se.expires_at>now()
               AND se.last_seen>now()-CASE WHEN se.remembered THEN interval '7 days' ELSE interval '30 minutes' END

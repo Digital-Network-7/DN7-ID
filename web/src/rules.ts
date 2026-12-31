@@ -58,13 +58,6 @@ export function issuerFor(origin:string,type:AppType){
   return type==='internal'?origin:origin+'/oidc'
 }
 
-// Only reusable presentation fields and login redirects cross the boundary.
-export function applicationDraft(source:Record<string,any>){
-  const {product,name,environment,home,callbacks,icon,description,accent}=source
-  return {product,name:[...name].slice(0,59).join('')+tr('（迁移）'),environment,home,callbacks:[...callbacks],icon,description,accent,
-    app_type:source.app_type==='internal'?'authorized':'internal',migration_from:source.id,
-    enabled:false,policy:'closed',groups:[]}
-}
 export const logoutNotice='将退出此浏览器中的 DN7 ID 和全部内部应用。授权应用可能仍保持登录，其他设备不受影响。'
 export const profileNotice='这会更新 DN7 ID 的统一资料。内部应用和已获相应授权的网站可在下次读取时取得新资料。'
 export const allDevicesNotice='所有设备上的 DN7 ID 和内部应用将退出。授权网站可能仍保持登录。'

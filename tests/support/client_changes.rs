@@ -82,13 +82,13 @@ async fn unrelated_edits_and_equivalent_groups_preserve_access() {
     assert_eq!(before, (1, 1));
     assert_eq!(after, (0, 0));
     assert!(notices.is_empty(), "{notices:?}");
-    assert_eq!(initial.len(), 2);
+    assert!(initial.is_empty());
     assert_eq!(final_versions, initial);
 }
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn access_rule_edits_notify_only_current_internal_grants() {
+async fn only_platform_changes_notify_current_internal_grants() {
     let f = Instance::start().await;
     let mut owner = f.owner().await;
     let pool = &f.state.pool;
@@ -122,12 +122,7 @@ async fn access_rule_edits_notify_only_current_internal_grants() {
     f.close().await;
     assert_eq!(
         notices,
-        vec![
-            json!([id, 10001, "queued"]),
-            json!([id, 10001, "queued"]),
-            json!([id, 10001, "waiting"]),
-            json!([id, 10001, "queued"])
-        ]
+        vec![json!([id, 10001, "waiting"]), json!([id, 10001, "queued"])]
     );
 }
 

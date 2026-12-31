@@ -346,12 +346,22 @@ async fn grants(
         return Err(bad("请选择关联应用类型"));
     }
     let items = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object('id',c.id,'name',c.name,'product',c.product,
-         'app_type',c.app_type,'description',c.description,'home',c.home,'approved',g.approved,
-         'required_scopes',c.required_scopes,'since',g.since,'active',c.enabled)
-        FROM grants g JOIN clients c ON c.id=g.client_id WHERE g.user_id=$1
-          AND g.revoked_at IS NULL AND ($3='' OR c.app_type=$3)
-        ORDER BY g.changed_at DESC,g.client_id LIMIT 31 OFFSET $2",
+        "WITH linked AS (
+            SELECT coalesce(c.debug_parent,c.id) AS app, min(g.since) AS since,
+                max(g.changed_at) AS updated,
+                bool_or(c.debug_parent IS NULL OR (c.enabled AND c.debug_until>now())) AS usable
+            FROM grants g JOIN clients c ON c.id=g.client_id
+            WHERE g.user_id=$1 AND g.revoked_at IS NULL AND ($3='' OR c.app_type=$3)
+            GROUP BY coalesce(c.debug_parent,c.id)
+            ORDER BY updated DESC,app LIMIT 31 OFFSET $2
+        )
+        SELECT jsonb_build_object('id',c.id,'name',c.name,'product',c.product,
+            'app_type',c.app_type,'description',c.description,'home',c.home,
+            'approved',coalesce(g.approved,'{}'::text[]),'required_scopes',c.required_scopes,
+            'since',l.since,'active',c.enabled AND l.usable)
+        FROM linked l JOIN clients c ON c.id=l.app
+        LEFT JOIN grants g ON g.client_id=c.id AND g.user_id=$1 AND g.revoked_at IS NULL
+        ORDER BY l.updated DESC,l.app",
     )
     .bind(me.id)
     .bind(p.offset())

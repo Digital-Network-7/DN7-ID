@@ -3,7 +3,7 @@ import {ExternalLink} from 'lucide-react'
 import {Clip} from './ui'
 import {Example} from './DocsDemo'
 import {discoveryPath} from './docRequests'
-import {issuerFor, type AppType} from './rules'
+import {appTypes,issuerFor, type AppType} from './rules'
 
 type Context={type:AppType;origin:string}
 function targets({type,origin}:Context){
@@ -25,7 +25,7 @@ export function AddressList(props:Context){
     ...(internal?[['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
   ]
   return <>
-    <p>支持自动发现的客户端可通过签发方获取端点列表。手动配置时，从下表复制当前环境对应的地址。</p>
+    <p>支持自动发现的客户端可通过签发方获取端点列表。手动配置时，从下表复制当前服务的地址。</p>
     <dl className="doc-addresses">{rows.map(([label,method,value])=>
       <div key={label}>
         <dt>{label}</dt><dd><span className="doc-method">{method}</span>
@@ -34,7 +34,7 @@ export function AddressList(props:Context){
         </dd>
       </div>)}
     </dl>
-    <p>{internal?'内部应用在 DN7 ID 确认后统一退出。':'授权应用退出时清理本站的会话，插件的联动退出地址留空。'}两个签发方共用公钥轮换，必须分别验证 <code>iss</code> 与 <code>aud</code>，不可混用凭据或令牌。</p>
+    <p>{internal?'内部应用正式接入时使用统一退出，本地调试仅清理本应用的登录。':'授权应用退出时清理本站的会话，插件的联动退出地址留空。'}两个签发方共用公钥轮换，必须分别验证 <code>iss</code> 与 <code>aud</code>，不可混用凭据或令牌。</p>
   </>
 }
 
@@ -42,18 +42,32 @@ export function SetupGuide({type}:{type:AppType}){
   const internal=type==='internal'
   return <>
     <ol className="doc-steps">
-      <li><strong>登记应用</strong><p>由 DN7 ID 管理员登记类型、环境、应用首页、登录回调和准入规则。开发、测试、正式环境分开登记。回调需完整匹配，仅本地开发允许回环地址使用 HTTP。</p></li>
-      <li><strong>配置网站后端</strong><p>使用能保管密钥的后端和支持 OIDC 的客户端库。配置签发方、Client ID、Client Secret、Authorization Code 和 PKCE S256。密钥仅创建或轮换时显示一次，请存入后端的密钥配置。</p></li>
+      <li><strong>登记应用</strong><p>在「应用管理」选择{appTypes[type]}并创建应用，登记首页和完整的 HTTPS 登录回调。{internal?'应用自行设置业务权限。需要在本地登录时，在同一应用下启用调试凭据。':'设置准入条件及登录所需资料。回调地址必须精确匹配。'}</p></li>
+      <li><strong>配置网站后端</strong><p>使用能保管密钥的后端和支持 OIDC 的客户端库。配置签发方、Client ID、Client Secret、Authorization Code 和 PKCE S256。正式密钥仅创建或轮换时显示一次，请存入后端的密钥配置。</p></li>
       <li><strong>{internal?'接入自动登录和统一退出':'配置登录按钮和本站退出'}</strong>
-        <p>{internal?'进入网站时通过顶层跳转发现已有登录。管理后台可单独登记，只准入指定身份组。每次受保护操作都要实时鉴权。':'关闭插件的自动跳转、静默登录、后台续期和联动退出。仅在用户点击登录后发起请求。首次登录确认授权，后续只询问新申请的资料。'}</p></li>
+        <p>{internal?'需要登录时，通过顶层跳转发现已有登录。应用后端对每次受保护请求执行令牌内省，并按实时身份判断权限。':'关闭插件的自动跳转、静默登录、后台续期和联动退出。仅在用户点击登录后发起请求。首次登录确认授权，后续只询问新申请的资料。'}</p></li>
     </ol>
-    {internal?<p>以永久数字 ID 关联业务数据。前台与后台使用独立凭据时分别鉴权。用户登录前台后仍须符合后台的准入规则。</p>:
+    {internal?<p>以永久数字 ID 关联业务数据。DN7 Distribution 只需登记一个内部应用。前台和下载公开，管理页面及管理 API 须先核验身份，再要求 <code>admin=true</code>。非管理员由 Dist 返回 403，保留其 DN7 ID 登录。</p>:
     <details className="doc-more"><summary>多域回调与已有账号关联</summary>
       <p>用户关联键为 <code>(iss, sub)</code>。默认以回调主机名划分标识域，同域客户端共用同一用户的站点标识，但各自保存授权。撤销后重新授权沿用原标识。请由用户验证原账号，不能仅按邮箱或昵称合并。</p>
       <p>回调跨主机时，登记 <code>sector_identifier_uri</code>。使用公网 HTTPS 443 地址，文件主机名为固定标识域。文件大小上限 128 KiB，使用 JSON 字符串数组精确列出全部回调。服务不跟随跳转。</p>
       <Example title="sector.json" value={'[\n  "https://app.example.org/callback",\n  "https://staff.example.org/callback"\n]'}/>
     </details>}
-    <p>类型创建后锁定。迁移时另建暂停的目标接入，核对用户映射、准入策略与业务数据后再切换。原应用凭据和授权不会复制。</p>
+    <p>应用类型创建后锁定。如需更换类型，另建应用并核对用户映射与业务数据。原应用的凭据和授权不会复制。</p>
+  </>
+}
+
+export function DebugGuide(){
+  return <>
+    <p>本地应用可直接使用真实 DN7 ID 账号和已有登录。调试使用同一个签发方和授权码流程，无需在应用中另建账号。</p>
+    <ol className="doc-steps">
+      <li><strong>登记本机或局域网回调</strong><p>在内部应用卡片的「管理凭据」中打开「本地调试」。登记 1 至 32 条 HTTPS 地址。使用受浏览器信任的证书，协议、主机、端口、路径和查询串都必须完整匹配。</p>
+        <Example title="本机回调示例" value="https://localhost:8443/admin/oidc/callback"/>
+        <p>支持 localhost、IPv4 与 IPv6 回环地址，以及 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、fc00::/7。跨设备访问时填写浏览器可到达的私网地址。</p></li>
+      <li><strong>后端单独配置调试凭据</strong><p>每个内部应用仅有一组，默认关闭，有效期 30 天，可续期。应用暂停时调试登录也会停用。站主可以再次查看调试密钥。正式与调试的 Client ID、密钥、回调和令牌均须分开使用。请隔离本地业务数据，避免把密钥写入前端或版本库。</p></li>
+      <li><strong>读取身份并在本地退出</strong><p>请求 <code>openid</code> 即可。调试范围为 <code>openid profile groups</code>，可换码、续期、读取当前用户基础资料和实时内省。调试令牌不能修改资料、读取完整邮箱或注册时间。调试凭据不提供身份组目录、离线核验、事件、观察票据和统一退出。</p>
+        <p>退出时由后端用调试凭据向 <code>POST /oauth/revoke</code> 提交本端令牌，清除本地令牌和会话，保留线上登录。</p></li>
+    </ol>
   </>
 }
 
@@ -90,18 +104,20 @@ function Definitions({rows}:{rows:[string,ReactNode][]}){
 
 export function ClaimsGuide({type}:{type:AppType}){
   return type==='internal'?<>
-    <p>内部应用通过准入后按请求自动获准。默认范围为 <code>openid profile groups logout</code>。请只请求业务实际需要的资料。</p>
+    <p>正常账号可登录已启用的内部应用。正式凭据按请求自动获准，默认范围为 <code>openid profile groups logout</code>。请只请求业务实际需要的资料。</p>
     <Definitions rows={[
       ['openid','sub 是十进制数字 ID 字符串，id 是对应数值。另有 preferred_username、nickname、picture、email_verified 和 mfa_enabled。数字 ID 请使用 64 位整数或十进制字符串保存。'],
-      ['groups','当前用户全部有效身份组，包含未用于准入的组。以后新建的组也会在用户加入后自动出现。按 code 排序，每项仅含 id（UUID）、code 和 name。无组时返回 []。已过期的资格在查询时排除，不返回到期时间。'],
+      ['super_admin','布尔值。当前用户是否为 DN7 ID 站主。身份随站主移交而变化，不能按固定数字 ID 判断。'],
+      ['admin','布尔值。当前用户是否为内置管理员组的有效成员。站主自动入组，其他管理员不因此成为站主。'],
+      ['groups','当前用户全部有效身份组。以后新建的组也会在用户加入后自动出现。按 code 排序，每项仅含 id（UUID）、code 和 name。无组时返回 []。已过期的资格在查询时排除，不返回到期时间。'],
       ['email','完整已验证邮箱 email，未绑定时为 null。'],
       ['registered','返回注册时间 registered_at。'],
       ['profile.write','申请后可修改统一昵称和头像，保存前仍须用户确认。'],
       ['contacts.read','仅可查询与本应用有关联的用户的公开资料。'],
       ['logout','允许发起当前浏览器的统一退出，由 DN7 ID 提示确认。']
     ]}/>
-    <p>管理后台应用配置中的 <code>groups</code> 只控制登录准入。所有新旧内部应用都能在 UserInfo 成功响应和令牌内省的 <code>active=true</code> 响应中读取 <code>groups</code>。失效或拒绝响应及 ID 令牌均不含该字段。</p>
-    <p>在「接口测试」中选择内部应用，用户资料和令牌检查两个成功场景返回相同的示例身份组。</p>
+    <p>UserInfo 成功响应和令牌内省的 <code>active=true</code> 响应均提供 <code>groups</code>、<code>admin</code> 和 <code>super_admin</code>。失效或拒绝响应及 ID 令牌均不含这三个字段。管理身份由应用按需使用。</p>
+    <p>在「接口测试」中选择用户资料或令牌检查，比较普通用户、管理员、站主和本地调试的结果。</p>
   </>:<>
     <p>请求的范围以空格分隔。使用令牌响应中的实际 <code>scope</code>，避免假定所有可选项都已获准。缺少可选资料时仍应允许登录。</p>
     <Definitions rows={[
@@ -117,28 +133,28 @@ export function ClaimsGuide({type}:{type:AppType}){
 export function SessionGuide(props:Context){
   const {base,issuer,internal}=targets(props)
   return <>
-    <p>在后端发送表单 POST，使用与换码相同的客户端认证方式。访问令牌最长有效 15 分钟，且受 DN7 ID 登录状态、授权和准入规则约束。</p>
+    <p>在后端发送表单 POST，使用与换码相同的客户端认证方式。访问令牌最长有效 15 分钟，且受登录状态、账号、授权和应用状态约束。</p>
     <Example title="实时鉴权" value={'POST '+base+'/introspect\nContent-Type: application/x-www-form-urlencoded\nAuthorization: Basic BASE64_CREDENTIALS\n\ntoken=ACCESS_TOKEN'}/>
     <p>仅在 <code>active=true</code> 时校验 <code>iss</code>、<code>client_id</code>、<code>sub</code>、<code>exp</code>、<code>scope</code>{internal?' 和 sid':''}，再判断本站业务权限。检查失败或服务不可达时暂停受保护操作，不能用旧 ID 令牌证明当前权限。</p>
     {internal?<>
     <h3>获取全部身份组</h3>
-    <p>仅已启用的内部应用可在后端使用现有 Client ID 和 Client Secret 发起 HTTP Basic 认证。无需用户登录、用户令牌或额外授权。请勿在浏览器提交应用密钥。</p>
+    <p>仅已启用的内部应用可在后端使用正式 Client ID 和 Client Secret 发起 HTTP Basic 认证。无需用户登录、用户令牌或额外授权。请勿在浏览器提交应用密钥。</p>
     <Example title="查询身份组目录" value={'GET '+issuer+'/api/v1/app/groups\nAuthorization: Basic BASE64_CREDENTIALS'}/>
     <Example title="响应示例（节选）" value={JSON.stringify({items:[{id:'b80462c8-3027-48d9-a417-5fb104bd194f',code:'admin',name:'管理员'},{id:'ddbacdf0-7b0a-44c5-922c-46c04d13d601',code:'tester',name:'内测用户'}]},null,2)}/>
-    <p><code>items</code> 按 <code>code</code> 升序列出全部组，包括内置组、自定义组和空组。没有组时返回空数组。每项仅有 UUID、标识和名称。凭据缺失或错误、应用停用、授权应用调用均返回 <code>401 invalid_client</code>。</p>
+    <p><code>items</code> 按 <code>code</code> 升序列出全部组，包括内置组、自定义组和空组。没有组时返回空数组。每项仅有 UUID、标识和名称。凭据缺失或错误、应用停用、调试凭据或授权应用调用均返回 <code>401 invalid_client</code>。</p>
     <p>在安装向导和设置中加载目录，首次可按 <code>code=admin</code> 预选，保存选定组的 UUID。改名不影响关联。原组删除后应停用对应规则，要求重新选择，避免同名新组继承旧权限。</p>
     <h3>DN7 Drive 如何区分普通功能和管理操作</h3>
-      <p>只登记一个内部应用，选择「所有登录用户」（<code>policy=open</code>）。每次管理操作前，Drive 后端从本次内省结果的 <code>groups</code> 中精确匹配已保存的管理员组 UUID（<code>groups[].id</code>），无需再请求 UserInfo。</p>
+      <p>只登记一个内部应用。若使用内置管理员组，校验本次内省的 <code>admin=true</code>。若允许选用其他组，则精确匹配已保存的组 UUID 与 <code>groups[].id</code>，无需再请求 UserInfo。</p>
       <p>仅判断 <code>groups.length &gt; 0</code> 会误放行其他组的成员。用户失去管理员组资格后，拒绝管理操作，保留普通登录。</p>
       <h3>无在线会话时核验准入</h3>
       <Example title="用实际用户的数字 ID 替换 10001" value={'GET '+issuer+'/api/v1/app/users/10001/access\nAuthorization: Basic BASE64_CREDENTIALS'}/>
-      <p>收到 <code>access.changed</code> 后，应用后端可以只用自身凭据复核。成功只返回 <code>{'{"allowed":true}'}</code> 或 <code>{'{"allowed":false}'}</code>。未知用户、非本应用有效授权、封禁中、注销中、已注销或不符合准入条件均为 false。该接口不签发令牌，不能用来登录或判断管理员权限。</p>
+      <p>收到 <code>access.changed</code> 后，应用后端可以只用自身凭据复核。成功只返回 <code>{'{"allowed":true}'}</code> 或 <code>{'{"allowed":false}'}</code>。该结果仅表示平台资格。未知用户、无有效授权、封禁中、注销中或已注销均为 false。该接口不签发令牌，不能用来登录或判断管理员权限。</p>
       <p>结合最新结果处理个人 API 密钥，保留用户主动禁用或撤销的决定。应用凭据无效、应用暂停或授权应用调用返回 401。服务异常或认证失败时暂停依赖核验的请求，保留重试，避免永久停用用户密钥。</p>
       <h3>续期和登录同步</h3>
       <p>真实交互可在检查表单中附加 <code>activity=true</code>。未记住时最多 12 小时、空闲 30 分钟，记住后最多 30 天、空闲 7 天，先到者生效。轮询和续期不计入交互。</p>
       <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。合并并发请求，成功后一次替换两枚令牌。重复换码或重用旧刷新令牌会使该链失效。响应丢失时重新授权。</p>
-      <p>访客页可在静默请求中附加 <code>dn7_watch=true</code>。收到观察票据后由后端保管，使用 Basic 认证，每 20 至 30 秒向 <code>/oauth/watch</code> POST 表单字段 <code>watch</code>。若 <code>changed=true</code>，停止轮询并重新发起授权。票据有效 12 小时，不能证明用户身份。</p>
-      <h3>统一退出</h3>
+      <p>正式应用的访客页可在静默请求中附加 <code>dn7_watch=true</code>。收到观察票据后由后端保管，使用 Basic 认证，每 20 至 30 秒向 <code>/oauth/watch</code> POST 表单字段 <code>watch</code>。若 <code>changed=true</code>，停止轮询并重新发起授权。票据有效 12 小时，不能证明用户身份。</p>
+      <h3>正式应用统一退出</h3>
       <p>引导浏览器 GET 或表单 POST 到 <code>{issuer}/logout</code>。推荐传 <code>id_token_hint</code>、<code>client_id</code>、已登记的 <code>post_logout_redirect_uri</code> 和一次性 <code>state</code>。回调时再次校验 state。有效的旧会话提示不会结束新登录。</p>
       <p>也可携带 Bearer 令牌向 <code>/api/v1/app/logout</code> POST 空 JSON 对象，收到 <code>status=confirm</code> 后在顶层打开 <code>url</code>。确认链接有效 5 分钟。确认后退出当前浏览器内的 DN7 ID 和内部应用，其他设备不受影响。</p>
     </>:<>
@@ -154,7 +170,7 @@ export function SessionGuide(props:Context){
 
 export function Extensions(){
   return <>
-    <p>以下 DN7 扩展仅适用于内部应用。资料和账号接口使用 Bearer 令牌，事件拉取与回执使用应用凭据。</p>
+    <p>以下 DN7 扩展仅适用于内部应用的正式凭据。资料和账号接口使用 Bearer 令牌，事件拉取与回执使用应用凭据。</p>
     <details className="doc-more"><summary>修改资料、查询用户与账号中心</summary>
       <p>修改统一资料前先取得本人确认，说明内部应用和获得对应授权的网站会在下次读取时取得新资料。账号安全设置由 DN7 ID 处理。</p>
       <Definitions rows={[
@@ -169,11 +185,11 @@ export function Extensions(){
       <p>业务事件单独向已登记的 HTTPS 443 地址投递。以通知签名密钥对时间戳、英文句点和原始请求体依次做 HMAC-SHA256，按十六进制恒定时间比对 <code>X-DN7-Signature</code>，检查 <code>X-DN7-Time</code> 的时间差。按事件 id 去重，持久接收后返回 2xx。最多尝试 8 次。</p>
       <p>事件包含 id、type、user_id、at 和 data。按事件 id 去重。下面两种变化通知的 data 都是 <code>{'{}'}</code>，可能乱序到达。</p>
       <Definitions rows={[
-        ['groups.changed','用户加入、退出、被移出、资格到期、所属组改名或删除时刷新业务权限。不直接退出登录或暂停个人 API 密钥。只通知与用户有有效授权的已启用内部应用。'],
-        ['access.changed','组变化实际影响准入时，两种事件都发。调整准入规则、暂停或恢复应用、封禁或解封、申请或取消注销时重新核验准入。暂停期间的通知须在恢复后补拉。'],
+        ['groups.changed','有效组、admin 或 super_admin 变化时刷新业务权限。站主交接即使未改变管理员组成员，也会通知受影响用户。不直接退出登录或暂停个人 API 密钥。只通知与用户有有效授权的已启用内部应用。'],
+        ['access.changed','暂停或恢复应用、封禁或解封、申请或取消注销时重新核验平台资格。暂停期间的通知须在恢复后补拉。'],
         ['其他事件','profile.updated 刷新资料，grant.changed 更新资料范围，session.revoked 只清理对应 sid，account.removed 处理最终注销。']
       ]}/>
-      <p>开放应用的普通改组、组改名不会触发准入通知。仍有其他组满足「任一」规则时也不会。只改应用名称、图标、组顺序或续期但当前资格不变时，两种事件都不发。到期即时生效，通知可能稍后送达。</p>
+      <p>身份组改名、成员变更和站主移交不会单独触发 access.changed。只改应用名称、图标或续期但当前资格不变时，两种事件都不发。到期即时生效，通知可能稍后送达。</p>
       <p>升级前让消费端先识别两种事件。旧队列保留原类型。收到旧的 access.changed 也要按实时结果处理。</p>
       <p>使用 Basic 认证调用 <code>GET /oauth/events</code>，每批最多 100 条。处理后向同一地址 POST 表单 <code>event_id</code>。注销即使已成功推送，也须提交 <code>result</code>，取值为 deleted、anonymized、no_data、retained_by_law 或 failed。</p>
     </details>
@@ -190,12 +206,12 @@ export function ErrorGuide({type}:{type:AppType}){
       ['login_required','当前需要登录或重新验证。保留访客页面，提供登录按钮。'],
       ...(internal?[]:[['consent_required / interaction_required','等待用户主动发起可交互的登录。'] as [string,string]]),
       ['access_denied','用户取消或未通过准入。保留其他应用的登录，避免循环跳转。'],
-      ['401 · invalid_client','核对当前环境、应用类型、客户端凭据和认证方式。'],
+      ['401 · invalid_client','核对应用类型、客户端凭据、有效期和认证方式。'],
       ['400 · invalid_grant',internal?'若 dn7_reason=access_denied 则显示无权限。其他情况停止重用原凭据，重新发起授权。':'授权码过期、已使用或准入失效。停止重试原授权码。'],
       ['401 · invalid_token','停止使用失效的访问令牌。'],
       ['403 · insufficient_scope','核对实际授权范围和当前准入资格，停止受限操作。']
     ]}/>
-    {internal&&<p>令牌检查返回 <code>active=false</code> 且 <code>error=access_denied</code> 时显示无权限，保留其他应用和 DN7 ID 登录。</p>}
+    {internal&&<p>令牌检查返回 <code>active=false</code> 时停止使用该令牌。若 <code>active=true</code> 但业务权限不足，由应用拒绝操作并保留 DN7 ID 登录。</p>}
   </>
 }
 

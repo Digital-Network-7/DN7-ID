@@ -40,7 +40,10 @@ impl AuthRequest {
         params: &Parameters,
         c: &Client,
     ) -> std::result::Result<(), &'static str> {
-        if params.duplicate || !matches!(params.get("response_mode"), "" | "query") {
+        if (c.debug_parent.is_some() && self.watch)
+            || params.duplicate
+            || !matches!(params.get("response_mode"), "" | "query")
+        {
             return Err("invalid_request");
         }
         if params.has("request") {
@@ -94,6 +97,7 @@ impl AuthRequest {
         }
         for scope in params.get("scope").split_ascii_whitespace() {
             let valid = match c.app_type {
+                AppType::Internal if c.debug_parent.is_some() => DEBUG_SCOPES.contains(&scope),
                 AppType::Internal => BASE.contains(&scope) || optional_scope(scope),
                 AppType::Authorized => PUBLIC_SCOPES.contains(&scope),
             };
@@ -114,7 +118,12 @@ impl AuthRequest {
                 Err("invalid_scope")
             };
         }
-        for scope in BASE {
+        let defaults: &[&str] = if c.debug_parent.is_some() {
+            &DEBUG_SCOPES
+        } else {
+            &BASE
+        };
+        for &scope in defaults {
             if !self.scopes.iter().any(|v| v == scope) {
                 self.scopes.push(scope.to_owned());
             }
@@ -313,7 +322,8 @@ async fn process(
             }
             if silent {
                 let mut res = reject("login_required")?;
-                res["watchable"] = json!(c.app_type == AppType::Internal);
+                res["watchable"] =
+                    json!(c.app_type == AppType::Internal && c.debug_parent.is_none());
                 return Ok(res);
             }
             return Ok(json!({"status":"login","app":info,"screen_hint":q.screen_hint}));
@@ -426,7 +436,7 @@ async fn process(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(unauth)?;
-    sqlx::query("SELECT id FROM clients WHERE id=$1 AND version=$2 AND enabled FOR SHARE")
+    sqlx::query("SELECT id FROM live_clients WHERE id=$1 AND version=$2 FOR SHARE")
         .bind(&c.id)
         .bind(c.version)
         .fetch_optional(&mut *tx)

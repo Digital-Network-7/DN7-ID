@@ -122,7 +122,7 @@ async fn owner_access_follows_transfer_and_expired_manual_grant() {
     let cid = app["id"].as_str().unwrap();
     let client = f.state.client(cid).await.unwrap();
     assert!(f.state.admits(&client, 10001).await.unwrap());
-    assert!(!f.state.admits(&client, uid).await.unwrap());
+    assert!(f.state.admits(&client, uid).await.unwrap());
     owner
         .post(
             "admin/groups/member",
@@ -138,7 +138,7 @@ async fn owner_access_follows_transfer_and_expired_manual_grant() {
     .unwrap();
     let preview = owner.get("admin/users/transfer", 200).await;
     assert_eq!(preview["manual"], false);
-    assert_eq!(preview["apps"][0]["id"], cid);
+    assert_eq!(preview["apps"], json!([]));
     assert!(f.state.admits(&client, 10001).await.unwrap());
     sqlx::query("INSERT INTO grants(user_id,client_id) VALUES(10001,$1),($2,$1)")
         .bind(cid)
@@ -157,10 +157,10 @@ async fn owner_access_follows_transfer_and_expired_manual_grant() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    assert!(!f.state.admits(&client, 10001).await.unwrap());
+    assert!(f.state.admits(&client, 10001).await.unwrap());
     assert!(f.state.admits(&client, uid).await.unwrap());
     let notified: Vec<i64> = sqlx::query_scalar(
-        "SELECT user_id FROM outbox WHERE kind='access.changed' AND client_id=$1 ORDER BY user_id",
+        "SELECT user_id FROM outbox WHERE kind='groups.changed' AND client_id=$1 ORDER BY user_id",
     )
     .bind(cid)
     .fetch_all(&f.state.pool)
@@ -178,7 +178,7 @@ async fn owner_access_follows_transfer_and_expired_manual_grant() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    assert!(!f.state.admits(&client, uid).await.unwrap());
+    assert!(f.state.admits(&client, uid).await.unwrap());
     assert!(f.state.admits(&client, 10001).await.unwrap());
     let retained: bool = sqlx::query_scalar("SELECT automatic AND manual AND manual_expires_at<=now() AND expires_at IS NULL FROM memberships WHERE user_id=10001")
         .fetch_one(&f.state.pool).await.unwrap();

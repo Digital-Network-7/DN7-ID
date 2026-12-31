@@ -49,5 +49,5 @@ test('all account, admin and integration forms share a single select control',as
    assert.doesNotMatch(body,/<select\b/,file)
    count+=body.match(/<Select\b/g)?.length??0
  }
- assert.equal(count,12)
+ assert.equal(count,11)
 })

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {avatarPayload,issuerFor,applicationDraft,signupEmailPath, signupReturn, safeNext, adminView, validateRegistration} from '../src/rules.ts';
+import {avatarPayload,issuerFor,signupEmailPath, signupReturn, safeNext, adminView, validateRegistration} from '../src/rules.ts';
 
 test('keeps only local DN7 navigation targets',()=>{
  assert.equal(safeNext('/account/security'),'/account/security');
@@ -34,17 +34,7 @@ test('optional email verification preserves the pending DN7 application without 
  assert.equal(signupEmailPath('https://example.org/',false),'/account/security?pending=1')
 })
 
-test('draft for migration carries no credentials, user records or old privileges',()=>{
- const current={id:'old',name:'站点',app_type:'internal',required_scopes:['email'],groups:['ops'],policy:'open',
-   enabled:true,callbacks:['https://site.example.org/auth'],webhook:'https://site.example.org/notify',secret:'unused'}
- const draft=applicationDraft(current)
- assert.equal(draft.app_type,'authorized')
- assert.equal(draft.enabled,false)
- assert.equal(draft.policy,'closed')
- assert.deepEqual(draft.groups,[])
- assert.deepEqual(draft.callbacks,current.callbacks)
- assert.ok(!('id' in draft)&&!('secret' in draft)&&!('webhook' in draft))
- assert.equal(applicationDraft({...current,app_type:'authorized'}).app_type,'internal')
+test('issuer URLs remain distinct across application types',()=>{
  assert.equal(issuerFor('https://id.dn7.cn','internal'),'https://id.dn7.cn')
  assert.equal(issuerFor('https://id.dn7.cn','authorized'),'https://id.dn7.cn/oidc')
 })

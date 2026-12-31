@@ -1,10 +1,10 @@
 import {RegistrationMark} from './ui'
 import {useEffect, useState} from 'react'
-import {ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Braces, Cable, CodeXml, FileCheck, Fingerprint, KeyRound, ListChecks, Play, ShieldCheck, Terminal, TriangleAlert} from 'lucide-react'
+import {ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Braces, Cable, CodeXml, FileCheck, Fingerprint, KeyRound, ListChecks, Laptop, Play, ShieldCheck, Terminal, TriangleAlert} from 'lucide-react'
 import {Brand, Loading} from './ui'
 import {appTypes, type AppType} from './rules'
 import {docType,readIssuer} from './docRequests'
-import {AddressList,ClaimsGuide,CodeFlow,ErrorGuide,Extensions,SessionGuide,SetupGuide,Standards} from './DocGuide'
+import {AddressList,ClaimsGuide,CodeFlow,DebugGuide,ErrorGuide,Extensions,SessionGuide,SetupGuide,Standards} from './DocGuide'
 import {Demo} from './DocsDemo'
 import './docs.css'
 
@@ -15,6 +15,7 @@ const sections=[
   ['claims','资料与权限',Fingerprint,ClaimsGuide],
   ['sessions','鉴权与退出',ShieldCheck,SessionGuide],
   ['extensions','内部应用扩展',Braces,Extensions],
+  ['debug','本地调试',Laptop,DebugGuide],
   ['errors','错误处理',TriangleAlert,ErrorGuide],
   ['test','接口测试',Terminal,Demo],
   ['standards','协议规范',FileCheck,Standards]
@@ -46,7 +47,7 @@ function useSection(){
 
 export function Guide({origin,type,retry,embedded=false}:{origin:string;type:AppType;retry?:()=>void;embedded?:boolean}){
   const current=useSection()
-  const visible=sections.filter(([id])=>type==='internal'||id!=='extensions')
+  const visible=sections.filter(([id])=>type==='internal'||(id!=='extensions'&&id!=='debug'))
   return <div className={embedded?'docs docs-embedded':'docs'} id="top">
     <a className="doc-skip" href="#start">跳到接入正文</a>
     {!embedded&&<header className="doc-bar"><div>
@@ -69,7 +70,7 @@ export function Guide({origin,type,retry,embedded=false}:{origin:string;type:App
         <div className="doc-intro">
           <span className="doc-kicker"><CodeXml size={17}/>OpenID Connect 1.0</span>
           <h1>{appTypes[type]}接入指南</h1>
-          <p>{type==='internal'?'适用于自研可信网站。使用统一数字 ID 关联账号，按需读取资料，在当前浏览器统一登录和退出。':'适用于独立网站和通用 OIDC 插件。用户选择共享的资料，网站按站点标识关联账号，独立管理本地登录。'}</p>
+          <p>{type==='internal'?'适用于可信自有服务。DN7 ID 负责统一登录并提供身份信息，应用根据当前身份决定谁能使用哪些功能。':'适用于独立网站和通用 OIDC 插件。用户选择共享的资料，网站按站点标识关联账号，独立管理本地登录。'}</p>
           <div className="actions"><a className="primary" href="#endpoints">查看接入地址<ArrowRight/></a>
             <a className="secondary" href="#test"><Terminal/>使用模拟数据测试</a></div>
         </div>

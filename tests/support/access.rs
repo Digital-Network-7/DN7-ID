@@ -94,7 +94,7 @@ async fn only_enabled_internal_clients_can_check_their_own_live_grants() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn admission_tracks_policy_membership_and_expiration_without_a_session() {
+async fn internal_platform_access_is_independent_of_membership_without_a_session() {
     let (f, mut owner, app, uid) = setup().await;
     sqlx::query(
         "INSERT INTO client_roles SELECT $1,id FROM roles WHERE code IN ('developer','tester')",
@@ -112,14 +112,15 @@ async fn admission_tracks_policy_membership_and_expiration_without_a_session() {
             200,
         )
         .await;
-    for (policy, expected) in [("closed", false), ("any", true), ("all", false)] {
-        sqlx::query("UPDATE clients SET policy=$1 WHERE id=$2")
+    for policy in ["closed", "any", "all"] {
+        let err = sqlx::query("UPDATE clients SET policy=$1 WHERE id=$2")
             .bind(policy)
             .bind(&app.id)
             .execute(&f.state.pool)
             .await
-            .unwrap();
-        app.check(&f, uid, expected).await;
+            .unwrap_err();
+        assert!(err.as_database_error().unwrap().is_check_violation());
+        app.check(&f, uid, true).await;
     }
     owner
         .post(
@@ -136,7 +137,7 @@ async fn admission_tracks_policy_membership_and_expiration_without_a_session() {
     .execute(&f.state.pool)
     .await
     .unwrap();
-    app.check(&f, uid, false).await;
+    app.check(&f, uid, true).await;
     f.close().await;
 }
 

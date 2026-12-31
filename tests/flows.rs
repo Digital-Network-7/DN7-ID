@@ -276,21 +276,11 @@ async fn private_app_grant_and_revocation() {
             .1
             .to_owned()
     };
-    let r = begin().await;
-    let denied = employee.post("authorize", json!({"request":r}), 200).await;
-    assert_eq!(denied["status"], "denied");
-    assert!(
-        denied["redirect"]
-            .as_str()
-            .unwrap()
-            .contains("error=access_denied")
-    );
+    assert_eq!(config["items"][0]["policy"], "open");
+    assert_eq!(config["items"][0]["groups"], json!([]));
     assert_eq!(employee.get("session", 200).await["user"]["id"], uid);
     admin
         .post("admin/groups/member", json!({"id":gid,"user_id":uid}), 200)
-        .await;
-    admin
-        .post("admin/groups/delete", json!({"id":gid}), 409)
         .await;
     let r = begin().await;
     let result = employee.post("authorize", json!({"request":r}), 200).await;
@@ -469,7 +459,7 @@ async fn private_app_grant_and_revocation() {
     change["policy"] = json!("all");
     change["groups"] = json!([gid, other["id"]]);
     let sizing = admin.post("admin/apps/preview", change.clone(), 200).await;
-    assert_eq!(sizing["lost"], 1);
+    assert_eq!(sizing["lost"], 0);
     change["preview"] = sizing["preview"].clone();
     admin.post("admin/apps", change, 200).await;
     let check = protocol(
@@ -480,9 +470,9 @@ async fn private_app_grant_and_revocation() {
         200,
     )
     .await;
-    assert_eq!(check, json!({"active":false,"error":"access_denied"}));
+    assert_eq!(check["active"], true);
     let events = protocol(&f.router, "/oauth/events", &auth, &[], 200).await;
-    assert_eq!(events["items"][0]["type"], "access.changed");
+    assert_eq!(events["items"], json!([]));
     admin
         .post(
             "admin/groups/member",
@@ -508,28 +498,17 @@ async fn private_app_grant_and_revocation() {
             200,
         )
         .await;
-    assert_eq!(
-        protocol(
-            &f.router,
-            "/oauth/introspect",
-            &auth,
-            &[("token", token)],
-            200
-        )
-        .await["active"],
-        false
-    );
-    assert_eq!(
-        protocol(
-            &f.router,
-            "/oauth/introspect",
-            &auth,
-            &[("token", token)],
-            200
-        )
-        .await["error"],
-        "access_denied"
-    );
+    let after = protocol(
+        &f.router,
+        "/oauth/introspect",
+        &auth,
+        &[("token", token)],
+        200,
+    )
+    .await;
+    assert_eq!(after["active"], true);
+    assert_eq!(after["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(after["groups"][0]["code"], "manager");
     assert_eq!(employee.get("session", 200).await["user"]["id"], uid);
     let silent = f
         .router
@@ -2711,7 +2690,7 @@ async fn application_key_rotation_preserves_the_session_and_only_activity_counts
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn registered_application_can_open_signup_without_granting_access() {
+async fn internal_signup_returns_an_authorization_code_without_exposing_identity() {
     let f = Instance::start().await;
     let mut admin = f.owner().await;
     let mut person = f.browser();
@@ -2773,15 +2752,12 @@ async fn registered_application_can_open_signup_without_granting_access() {
     let decision = person
         .post("authorize", json!({"request":ticket}), 200)
         .await;
-    assert_eq!(decision["status"], "denied");
+    assert_eq!(decision["status"], "redirect");
     let url = url::Url::parse(decision["redirect"].as_str().unwrap()).unwrap();
-    assert!(
-        url.query_pairs()
-            .any(|(k, v)| k == "error" && v == "access_denied")
-    );
+    assert!(url.query_pairs().any(|(k, _)| k == "code"));
     assert!(
         !url.query_pairs()
-            .any(|(k, _)| matches!(k.as_ref(), "code" | "sub" | "id" | "token"))
+            .any(|(k, _)| matches!(k.as_ref(), "sub" | "id" | "token"))
     );
     assert_eq!(
         person.get("session", 200).await["user"]["id"],

@@ -34,6 +34,19 @@ fn demo_group() -> Value {
     json!({"id":"d8d7cffa-77ad-4c9a-9f5e-530ff7cac10a","code":"demo","name":"示例身份组"})
 }
 
+fn admin_group() -> Value {
+    json!({"id":"2ee3a313-e37e-4cfe-a6cf-9ae38639d394","code":"admin","name":"管理员"})
+}
+
+fn internal_claims(body: &mut Value, scenario: &str) {
+    let groups = if matches!(scenario, "admin" | "super_admin") {
+        json!([admin_group(), demo_group()])
+    } else {
+        json!([demo_group()])
+    };
+    set_identity_claims(body, groups, scenario == "super_admin");
+}
+
 fn example(raw: &str, origin: &str) -> Result<Response> {
     if raw.len() > 512 {
         return Err(bad("示例请求过长"));
@@ -59,10 +72,16 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     if app_only && !internal {
         return Err(bad("此接口仅用于内部应用"));
     }
+    let scenario = get("scenario", "success");
+    let debug = scenario == "debug";
+    if (debug || matches!(scenario, "admin" | "super_admin")) && !internal {
+        return Err(bad("此接口仅用于内部应用"));
+    }
+    let base: &[&str] = if debug { &DEBUG_SCOPES } else { &BASE };
     let mut scopes = Vec::new();
     for value in get("scope", "openid profile").split_ascii_whitespace() {
         let allowed = if internal {
-            BASE.contains(&value) || optional_scope(value)
+            base.contains(&value) || !debug && optional_scope(value)
         } else {
             PUBLIC_SCOPES.contains(&value)
         };
@@ -77,15 +96,16 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
         return Err(bad("需要 openid 范围"));
     }
     if internal && !app_only {
-        for value in BASE {
+        for &value in base {
             if !scopes.contains(&value) {
                 scopes.push(value);
             }
         }
     }
-    let scenario = get("scenario", "success");
     // A reserved issuer makes example identities distinct even in local testing.
-    let (issuer, client, sub) = if internal {
+    let (issuer, client, sub) = if debug {
+        ("https://id.example.invalid", "dn7_demo_debug", "10002")
+    } else if internal {
         ("https://id.example.invalid", "dn7_demo_internal", "10002")
     } else {
         (
@@ -96,10 +116,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     };
     let now = Utc::now().timestamp();
     let result = match (endpoint, scenario) {
-        ("groups", "success") => json!({"items":[
-            {"id":"2ee3a313-e37e-4cfe-a6cf-9ae38639d394","code":"admin","name":"管理员"},
-            demo_group()
-        ]}),
+        ("groups", "success") => json!({"items":[admin_group(), demo_group()]}),
         ("groups", "empty") => json!({"items":[]}),
         ("access", "success" | "denied") => json!({"allowed":scenario == "success"}),
         ("events", "success") => json!({"items":[
@@ -121,7 +138,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
             }
             fields
         }
-        ("token", "success") => {
+        ("token", "success" | "debug") => {
             let mut body = json!({"access_token":"mock_access_token","id_token":"mock_id_token",
                 "token_type":"Bearer","expires_in":900,"scope":scopes.join(" ")});
             if internal {
@@ -137,7 +154,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
             }
             body
         }
-        ("userinfo", "success") => {
+        ("userinfo", "success" | "admin" | "super_admin" | "debug") => {
             let mut body = json!({"sub":sub});
             if scopes.contains(&"profile") {
                 body["nickname"] = json!("示例用户");
@@ -147,7 +164,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
                 body["id"] = json!(10002);
                 body["preferred_username"] = json!("dn7_demo");
                 body["mfa_enabled"] = json!(true);
-                body["groups"] = json!([demo_group()]);
+                internal_claims(&mut body, scenario);
             }
             if internal || scopes.contains(&"email") {
                 body["email_verified"] = json!(true);
@@ -160,16 +177,15 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
             }
             body
         }
-        ("introspect", "success") => {
+        ("introspect", "success" | "admin" | "super_admin" | "debug") => {
             let mut body = json!({"active":true,"iss":issuer,"client_id":client,"sub":sub,
                 "token_type":"Bearer","exp":now+900,"scope":scopes.join(" ")});
             if internal {
-                body["groups"] = json!([demo_group()]);
+                internal_claims(&mut body, scenario);
                 body["sid"] = json!(SESSION);
             }
             body
         }
-        ("introspect", "denied") if internal => json!({"active":false,"error":"access_denied"}),
         ("introspect", "denied" | "expired") => json!({"active":false}),
         ("revoke", "success") => return Ok(StatusCode::OK.into_response()),
         (_, "invalid_client")
@@ -211,6 +227,85 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn role_samples_match_membership_and_never_apply_to_authorized_apps() {
+        for (scenario, admin, owner) in [
+            ("success", false, false),
+            ("admin", true, false),
+            ("super_admin", true, true),
+        ] {
+            for endpoint in ["userinfo", "introspect"] {
+                let sample = internal(&format!("endpoint={endpoint}&scenario={scenario}")).await;
+                assert_eq!(sample["super_admin"], owner);
+                assert_eq!(sample["admin"], admin);
+                assert_eq!(
+                    sample["groups"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|g| g["code"] == "admin"),
+                    admin
+                );
+                if admin {
+                    assert!(
+                        example(&format!("endpoint={endpoint}&scenario={scenario}"), "").is_err()
+                    );
+                }
+            }
+        }
+        for endpoint in [
+            "id_token", "groups", "events", "access", "callback", "revoke",
+        ] {
+            assert!(
+                example(
+                    &format!("app_type=internal&endpoint={endpoint}&scenario=admin"),
+                    ""
+                )
+                .is_err()
+            );
+            assert!(
+                example(
+                    &format!("app_type=internal&endpoint={endpoint}&scenario=debug"),
+                    ""
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn debug_sample_uses_its_own_client_and_read_only_scopes() {
+        let debug = internal("endpoint=introspect&scenario=debug").await;
+        assert_eq!(debug["scope"], "openid profile groups");
+        assert_eq!(
+            debug["scope"],
+            internal("endpoint=token&scenario=debug").await["scope"]
+        );
+        assert_ne!(
+            debug["client_id"],
+            internal("endpoint=introspect").await["client_id"]
+        );
+        let user = internal("endpoint=userinfo&scenario=debug").await;
+        assert!(user.get("email").is_none());
+        assert_eq!(user["admin"], false);
+        for key in [
+            "logout",
+            "email",
+            "registered",
+            "profile.write",
+            "contacts.read",
+        ] {
+            assert!(
+                example(
+                    &format!("app_type=internal&scenario=debug&scope=openid+{key}"),
+                    ""
+                )
+                .is_err()
+            );
+        }
+        assert!(example("app_type=authorized&scenario=debug", "").is_err());
     }
 
     #[tokio::test]

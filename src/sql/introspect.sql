@@ -1,11 +1,11 @@
 -- The caller's credentials and the admission decision use one database snapshot.
 -- The outer row survives a missing, expired or unrelated access token.
 SELECT c.secret_hash, c.previous_hash, c.previous_until, c.policy, permitted.*
-FROM clients AS c
+FROM live_clients AS c
 LEFT JOIN LATERAL (
     SELECT se.sid, se.ref AS reference, CASE WHEN c.app_type='internal' THEN se.user_id::text
                 ELSE pair.subject::text END AS subject, t.expires_at AS expires,
-           membership.required, membership.matched,
+           u.owner, coalesce(membership.required,0) AS required, coalesce(membership.matched,0) AS matched,
            CASE WHEN c.app_type='internal' THEN dn7_effective_groups(u.id) END AS groups,
            ARRAY(
                SELECT x FROM unnest(t.scopes) AS x
@@ -16,7 +16,7 @@ LEFT JOIN LATERAL (
     JOIN users AS u ON u.id = se.user_id
     JOIN grants AS g ON g.user_id = u.id AND g.client_id = t.client_id
     LEFT JOIN pairwise_subjects AS pair ON pair.user_id=u.id AND pair.sector=c.sector
-    CROSS JOIN LATERAL dn7_admission_counts(c.id, u.id) AS membership
+    LEFT JOIN LATERAL dn7_admission_counts(c.id, u.id) AS membership ON c.app_type='authorized'
     WHERE t.digest = $1 AND t.client_id = c.id AND t.expires_at > now()
       AND g.revoked_at IS NULL AND c.required_scopes <@ g.approved AND c.required_scopes <@ t.scopes
       AND (c.app_type='internal' OR pair.subject IS NOT NULL)

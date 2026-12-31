@@ -25,6 +25,8 @@ const events:Record<string,string>=uiLabels({
  'grant.revoked':'撤销授权','admin.group':'保存身份组','admin.membership':'调整组成员','admin.group.deleted':'删除身份组','admin.group.skipped':'跳过冲突的预设身份组',
  'profile.nickname':'更新昵称','profile.username':'修改用户名','admin.settings':'修改系统设置','admin.client':'保存应用',
  'admin.client.rotate':'轮换凭据','admin.client.revoke':'吊销旧密钥','admin.client.pause':'暂停应用','admin.client.resume':'启用应用','admin.client.delete':'删除应用',
+ 'admin.client.debug.enable':'启用调试','admin.client.debug.disable':'关闭调试','admin.client.debug.renew':'续期调试凭据',
+ 'admin.client.debug.reveal':'查看调试密钥','admin.client.debug.rotate':'轮换调试密钥','admin.client.debug.save':'保存调试回调',
  'admin.reveal':'查看敏感资料','admin.reset':'发起密码重置','admin.user.transfer':'移交管理员','admin.user.ban':'封禁用户',
  'admin.user.unban':'解封用户','admin.user.rename':'修改用户昵称','admin.user.exit':'退出用户会话','admin.avatar':'修改用户头像',
  'admin.risk.policy':'修改风险策略','admin.risk.release':'解除风险限制','admin.appeal.unlock':'验证审核身份',
@@ -227,9 +229,9 @@ function TransferConfirmation({admin,busy,error}:{admin:User;busy:boolean;error:
  return <>
    <Notice>{tr("该用户将成为唯一的超级管理员，你将失去后台管理权限。双方将退出全部设备。")}</Notice>
    <p>{tr("管理员组的自动资格将转给接任人。")}{manual?(manual_expires_at?tr('你的手动授权将保留至 ')+date(manual_expires_at):tr('你将保留永久手动授权。')):tr('你没有有效的手动授权，移交后将退出管理员组。')}</p>
-   <div className="callout"><strong>{tr("使用管理员组限制登录的应用")}</strong>
-     {apps.length?apps.map(a=><div key={a.id}>{a.product} · {a.name} · {a.environment==='production'?tr('生产环境'):a.environment==='test'?tr('测试环境'):tr('开发环境')}</div>):<p>{tr("暂无关联")}</p>}
-     <small>{tr("其他内部应用也能读取管理员组的成员资格。请核对移交对各应用管理权限的影响。")}</small>
+   <div className="callout"><div><strong>{tr("使用管理员组限制登录的应用")}</strong>
+     {apps.length?apps.map(a=><div key={a.id}>{a.product} · {a.name}</div>):<p>{tr("暂无关联")}</p>}
+     <small>{tr("内部应用会收到站主和管理员身份。请核对移交对各应用权限的影响。")}</small></div>
    </div>
    <Verify user={admin}/><label className="check"><input type="checkbox" required/>{tr("确认目标 ID 正确，并移交权限")}</label>
    <Notice>{error}</Notice><Submit busy={busy} kind="danger">{tr("确认移交超级管理员")}</Submit>

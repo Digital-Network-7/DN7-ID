@@ -301,7 +301,7 @@ export function Association({app,revoke}:{app:Row;revoke:(scope:string)=>void}){
  return <div className="card association">
    <Setting icon={<LayoutGrid/>} title={app.product+' · '+app.name} description={tr('关联于 ')+date(app.since,true)}
      action={<span className={'badge '+(app.active?'success':'')}>{app.active?tr('已关联'):tr('已暂停')}</span>}/>
-   {internal?<Setting title={tr("基础账号信息")} description={tr("数字 ID、用户名、昵称、头像、邮箱验证状态、二次验证状态及全部有效身份组")} action={tr("统一提供")}/>:
+   {internal?<Setting title={tr("基础账号信息")} description={tr("数字 ID、用户名、昵称、头像、邮箱验证状态、二次验证状态、全部有效身份组，以及是否为站主或管理员")} action={tr("统一提供")}/>:
     <Setting title={tr("站点标识")} description={tr("用于识别本网站的账号")} action={tr("登录必需")}/>}
    {approved.map(k=><Setting key={k} title={grantLabels[k]} action={internal?tr('按需提供'):app.required_scopes?.includes(k)?tr('登录必需'):
      <button className="text-btn negative" onClick={()=>revoke(k)}>{tr("撤销此项")}</button>}/>)}
@@ -320,7 +320,7 @@ function Grants(){
  return <div className="stack section-stack">
   <Heading title={tr("关联应用")}>{tr("查看已登录的内部应用，管理其他网站的资料授权。")}</Heading>
   <AppTypes value={type} change={v=>{setPage(1);change(v)}}/>
-  <p>{type==='internal'?tr('内部应用与 DN7 ID 统一登录和退出。此处可查看应用使用过的资料，修改昵称和头像仍需本人确认。'):tr('你可以撤销可选资料或整个应用的授权。登录必需的资料只能随整个应用一同撤销。')}</p>
+  <p>{type==='internal'?<>{tr('内部应用与 DN7 ID 统一登录和退出。此处可查看应用使用过的资料，修改昵称和头像仍需本人确认。')} {tr('本地调试仅使用基础账号信息。退出调试应用不会退出 DN7 ID 或其他应用。')}</>:tr('你可以撤销可选资料或整个应用的授权。登录必需的资料只能随整个应用一同撤销。')}</p>
   {!data?<Loading error={error} retry={reload}/>:!data.items.length?
     <div className="card empty"><LayoutGrid/>{type==='internal'?tr('暂无关联的内部应用'):tr('暂无已授权的应用')}</div>:
     data.items.map(app=><Association key={app.id} app={app} revoke={scope=>{action.clear();set({scope,client_id:app.id,name:app.name})}}/>)}

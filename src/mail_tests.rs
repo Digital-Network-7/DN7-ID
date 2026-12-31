@@ -216,12 +216,14 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         .await;
     assert_eq!(result["status"], "second");
     assert_eq!(result["otp"], true);
-    sqlx::raw_sql("INSERT INTO clients(id,product,name,environment,secret_hash,home,callbacks,policy,enabled,app_type,sector) VALUES
-       ('local-app','test','Test One','production','fixture','https://example.invalid',ARRAY['https://example.invalid/return'],'open',true,'internal',NULL),
-       ('partner','test','Test Two','production','fixture','https://partner.invalid',ARRAY['https://partner.invalid/return'],'open',true,'authorized','partner.invalid'),
-       ('hidden-app','test','No public access','production','fixture','https://internal.invalid',ARRAY['https://internal.invalid/return'],'closed',true,'internal',NULL);")
+    sqlx::raw_sql("INSERT INTO clients(id,product,name,secret_hash,home,callbacks,policy,enabled,app_type,sector) VALUES
+       ('local-app','test','Test One','fixture','https://example.invalid',ARRAY['https://example.invalid/return'],'open',true,'internal',NULL),
+       ('partner','test','Test Two','fixture','https://partner.invalid',ARRAY['https://partner.invalid/return'],'open',true,'authorized','partner.invalid'),
+       ('private','test','With restricted access','fixture','https://internal.invalid',ARRAY['https://internal.invalid/return'],'any',false,'authorized','internal.invalid');
+       INSERT INTO clients(id,product,name,secret_hash,home,callbacks,policy,enabled,app_type,debug_parent,debug_secret,debug_until) VALUES
+       ('debug-child','test','Test One','fixture','https://localhost',ARRAY['https://localhost/return'],'open',true,'internal','local-app','encrypted fixture',now()+interval '30 days');")
         .execute(&f.state.pool).await.unwrap();
-    sqlx::query("INSERT INTO grants(user_id,client_id) VALUES($1,'local-app'),($1,'partner')")
+    sqlx::query("INSERT INTO grants(user_id,client_id) VALUES($1,'debug-child'),($1,'partner')")
         .bind(uid)
         .execute(&f.state.pool)
         .await
@@ -248,8 +250,15 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         .await;
     assert!(prepared.get("score").is_none() && prepared.get("proof").is_none());
     b.post("auth/appeal/evidence", proof_data, 400).await;
-    assert_eq!(prepared["apps"].as_array().unwrap().len(), 2);
-    assert!(!prepared.to_string().contains("hidden-app"));
+    assert_eq!(prepared["apps"].as_array().unwrap().len(), 3);
+    assert!(!prepared.to_string().contains("debug-child"));
+    assert!(
+        prepared["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|app| app["id"] == "private")
+    );
     assert!(
         prepared["apps"]
             .as_array()
@@ -372,7 +381,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     .unwrap();
     assert_eq!(
         grants,
-        vec![("local-app".into(), false), ("partner".into(), true)]
+        vec![("debug-child".into(), false), ("partner".into(), true)]
     );
     assert_eq!(restored["user"]["totp_enabled"], false);
     assert_eq!(

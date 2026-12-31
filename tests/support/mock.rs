@@ -60,6 +60,10 @@ async fn anonymous_samples_keep_data_public_and_separate() {
     assert_eq!(internal["sub"], "10002");
     assert_eq!(internal["id"], 10002);
     assert!(internal["groups"].is_array());
+    for flag in ["super_admin", "admin"] {
+        assert_eq!(internal[flag], false);
+        assert!(site.get(flag).is_none());
+    }
     assert!(internal.get("email").is_none());
     let mut owner = f.owner().await;
     let count = "SELECT (SELECT count(*) FROM audit)+(SELECT count(*) FROM sessions)+(SELECT count(*) FROM grants)+(SELECT count(*) FROM access_tokens)+(SELECT count(*) FROM clients)";
@@ -89,6 +93,13 @@ async fn anonymous_samples_keep_data_public_and_separate() {
             (mode == "internal").then_some(&internal["groups"])
         );
         assert!(payload.get("groups").is_none());
+        for flag in ["admin", "super_admin"] {
+            assert!(payload.get(flag).is_none());
+            assert_eq!(
+                inspected.get(flag),
+                internal.get(flag).filter(|_| mode == "internal")
+            );
+        }
         assert_eq!(inspected["iss"], payload["iss"]);
         assert!(
             payload["iss"]
@@ -129,8 +140,7 @@ async fn scenarios_reproduce_protocol_status_and_do_not_consume_input_credential
             "login_required"
         );
         let denied = request(&f, &route("introspect", "denied"), 200).await;
-        assert_eq!(denied["active"], false);
-        assert_eq!(denied.get("error").is_some(), mode == "internal");
+        assert_eq!(denied, json!({"active":false}));
         let expired = request(&f, &route("introspect", "expired"), 200).await;
         assert_eq!(expired, json!({"active":false}));
         let grant = request(&f, &route("token", "denied"), 400).await;

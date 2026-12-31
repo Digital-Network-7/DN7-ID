@@ -7,7 +7,7 @@ async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     let data=sqlx::query_scalar::<_,Value>(
        "SELECT jsonb_build_object(
        'users',(SELECT count(*) FROM users WHERE removed_at IS NULL),
-       'apps',(SELECT count(*) FROM clients WHERE enabled),
+       'apps',(SELECT count(*) FROM clients WHERE enabled AND debug_parent IS NULL),
        'sessions',(SELECT count(*) FROM sessions WHERE expires_at>now() AND last_seen>now()-CASE WHEN remembered THEN interval '7 days' ELSE interval '30 minutes' END),
        'alerts',(SELECT count(*) FROM audit WHERE action='login.failed' AND at>now()-interval '24 hours'),
        'pending',(SELECT count(*) FROM appeals WHERE state IN ('pending','disputed')),
@@ -125,7 +125,7 @@ async fn transfer_preview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
             'manual',m.manual AND (m.manual_expires_at IS NULL OR m.manual_expires_at>now()),
             'manual_expires_at',m.manual_expires_at,
             'apps',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'product',c.product,
-                'name',c.name,'environment',c.environment) ORDER BY c.product,c.name,c.environment),'[]')
+                'name',c.name) ORDER BY c.product,c.name,c.id),'[]')
                 FROM client_roles cr JOIN clients c ON cr.client_id=c.id WHERE cr.role_id=m.role_id))
          FROM memberships m WHERE m.user_id=$1 AND m.automatic",
     )

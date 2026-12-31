@@ -15,6 +15,7 @@ pub(crate) struct Inner {
     pub callback: String,
     http: Http,
     pub keys: Keys,
+    pub discovery: crate::discovery::Discovery,
 }
 fn loopback(url: &Url) -> bool {
     match url.host() {
@@ -38,7 +39,7 @@ fn base(raw: &str) -> Result<Url> {
 }
 
 impl Client {
-    /// Share the client across requests. Only the public signing keys are cached.
+    /// Share the client across requests. Only public metadata and signing keys are cached.
     pub fn new(client_id: &str, secret: &str, callback: &str) -> Result<Self> {
         Self::build(ISSUER, client_id, secret, callback)
     }
@@ -78,6 +79,7 @@ impl Client {
             callback: callback.into(),
             http,
             keys: Keys::default(),
+            discovery: Default::default(),
         })))
     }
     pub fn client_id(&self) -> &str {
@@ -92,11 +94,13 @@ impl Client {
             .request(method, format!("{}{path}", self.issuer()))
             .header("X-DN7-SDK", concat!("rust/", env!("CARGO_PKG_VERSION")))
     }
-    pub(crate) fn basic(&self, method: Method, path: &str) -> RequestBuilder {
+    pub(crate) async fn basic(&self, method: Method, path: &str) -> Result<RequestBuilder> {
+        self.discover().await?;
         let encode =
             |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-        self.req(method, path)
-            .basic_auth(encode(self.client_id()), Some(encode(&self.0.secret)))
+        Ok(self
+            .req(method, path)
+            .basic_auth(encode(self.client_id()), Some(encode(&self.0.secret))))
     }
     pub(crate) async fn form<T: DeserializeOwned>(
         &self,
@@ -104,10 +108,16 @@ impl Client {
         pairs: &[(&str, &str)],
         safe: bool,
     ) -> Result<T> {
-        send(self.basic(Method::POST, path).form(pairs), safe).await
+        send(self.basic(Method::POST, path).await?.form(pairs), safe).await
     }
-    pub(crate) fn bearer(&self, path: &str, method: Method, t: &Session) -> Result<RequestBuilder> {
+    pub(crate) async fn bearer(
+        &self,
+        path: &str,
+        method: Method,
+        t: &Session,
+    ) -> Result<RequestBuilder> {
         self.bound(t)?;
+        self.discover().await?;
         Ok(self.req(method, path).bearer_auth(&t.access_token))
     }
     pub(crate) fn bound(&self, t: &Session) -> Result<()> {
@@ -158,6 +168,7 @@ pub(crate) async fn send<T: DeserializeOwned>(req: RequestBuilder, safe: bool) -
     }
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     Err(match v["error"].as_str() {
+        Some("invalid_grant") if v["dn7_reason"] == "access_denied" => Error::AccessDenied,
         Some("invalid_token" | "invalid_grant") => Error::Inactive,
         Some("invalid_client") => Error::InvalidClient,
         Some("insufficient_scope" | "access_denied" | "grant_access_denied") => Error::AccessDenied,

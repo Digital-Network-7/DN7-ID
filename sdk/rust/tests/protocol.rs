@@ -121,7 +121,8 @@ async fn missing_a_service_response_never_counts_as_valid_or_clears_local_auth()
             let headers = std::str::from_utf8(&buffer[..bytes])
                 .unwrap()
                 .to_ascii_lowercase();
-            assert!(headers.starts_with("get /api/v1/app/groups "));
+            assert!(headers.starts_with("get /.well-known/openid-configuration "));
+            assert!(!headers.contains("authorization:"));
             assert!(headers.contains("x-dn7-sdk: rust/"));
             tcp.write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await.unwrap();
         }

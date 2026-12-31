@@ -446,7 +446,8 @@ impl Client {
     }
     pub async fn logout_confirmation(&self, session: &Session) -> Result<String> {
         let reply: Value = crate::http::send(
-            self.bearer("/api/v1/app/logout", Method::POST, session)?
+            self.bearer("/api/v1/app/logout", Method::POST, session)
+                .await?
                 .json(&serde_json::json!({})),
             false,
         )

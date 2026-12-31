@@ -185,7 +185,7 @@ impl Client {
     }
     pub async fn groups(&self) -> Result<Vec<Group>> {
         Ok(
-            send::<Items<Group>>(self.basic(Method::GET, "/api/v1/app/groups"), true)
+            send::<Items<Group>>(self.basic(Method::GET, "/api/v1/app/groups").await?, true)
                 .await?
                 .items,
         )
@@ -196,7 +196,8 @@ impl Client {
             return Err(Error::InvalidInput);
         }
         let data: Value = send(
-            self.basic(Method::GET, &format!("/api/v1/app/users/{user_id}/access")),
+            self.basic(Method::GET, &format!("/api/v1/app/users/{user_id}/access"))
+                .await?,
             true,
         )
         .await?;
@@ -231,7 +232,8 @@ impl Request<'_> {
         let identity = self.identity().await?;
         let profile: Profile = send(
             self.client
-                .bearer("/oauth/userinfo", Method::GET, self.session)?,
+                .bearer("/oauth/userinfo", Method::GET, self.session)
+                .await?,
             true,
         )
         .await?;
@@ -251,7 +253,8 @@ impl Request<'_> {
         self.require(Scope::ProfileWrite).await?;
         send::<Value>(
             self.client
-                .bearer("/api/v1/app/profile", Method::POST, self.session)?
+                .bearer("/api/v1/app/profile", Method::POST, self.session)
+                .await?
                 .json(&json!({"nickname":nickname,"confirmed":true})),
             false,
         )
@@ -266,7 +269,8 @@ impl Request<'_> {
         self.require(Scope::ProfileWrite).await?;
         let data: Value = send(
             self.client
-                .bearer("/api/v1/app/avatar", Method::POST, self.session)?
+                .bearer("/api/v1/app/avatar", Method::POST, self.session)
+                .await?
                 .header("X-DN7-Confirmed", "1")
                 .body(bytes),
             false,
@@ -281,11 +285,13 @@ impl Request<'_> {
         }
         self.require(Scope::ContactsRead).await?;
         let contact: Contact = send(
-            self.client.bearer(
-                &format!("/api/v1/app/users/{id}"),
-                Method::GET,
-                self.session,
-            )?,
+            self.client
+                .bearer(
+                    &format!("/api/v1/app/users/{id}"),
+                    Method::GET,
+                    self.session,
+                )
+                .await?,
             true,
         )
         .await?;
@@ -299,7 +305,8 @@ impl Request<'_> {
         let state = random();
         let data: Value = send(
             self.client
-                .bearer("/api/v1/app/account-link", Method::POST, self.session)?
+                .bearer("/api/v1/app/account-link", Method::POST, self.session)
+                .await?
                 .json(&json!({"section":section.name(),"return_uri":return_uri,"state":state})),
             false,
         )

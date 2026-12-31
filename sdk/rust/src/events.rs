@@ -95,7 +95,7 @@ pub trait Inbox: Sync {
 impl Client {
     pub async fn events(&self) -> Result<Vec<Event>> {
         Ok(
-            send::<Items<Event>>(self.basic(Method::GET, "/oauth/events"), true)
+            send::<Items<Event>>(self.basic(Method::GET, "/oauth/events").await?, true)
                 .await?
                 .items,
         )

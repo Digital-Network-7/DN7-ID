@@ -118,6 +118,8 @@ impl Client {
             if old.session.exp > now() + 45 || !old.session.renewable() {
                 return Ok(old.session);
             }
+            // A failed discovery preflight consumes no refresh credential.
+            self.discover().await?;
             let lease = old.change(Phase::Refreshing);
             let revision = lease.revision;
             if !store.replace(key, old.revision, Some(lease)).await? {
@@ -222,6 +224,9 @@ impl Client {
             let renew = matches!(old.phase, Phase::Active | Phase::SigningOut)
                 && old.session.exp <= now() + 15
                 && old.session.renewable();
+            if renew {
+                self.discover().await?;
+            }
             let mut next = old.change(if renew {
                 Phase::SigningOutRefreshing
             } else {

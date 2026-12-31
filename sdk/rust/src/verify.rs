@@ -16,7 +16,7 @@ type Cache = Option<(Instant, Arc<JwkSet>)>;
 #[derive(Default)]
 pub(crate) struct Keys {
     current: RwLock<Cache>,
-    update: Mutex<Option<Instant>>,
+    update: Mutex<Option<(Instant, Result<()>)>>,
 }
 fn lookup(cache: &Cache, kid: &str) -> Option<Arc<JwkSet>> {
     let (stamp, keys) = cache.as_ref()?;
@@ -46,21 +46,36 @@ impl Client {
         if let Some(keys) = lookup(&*cache.current.read().await, kid) {
             return Ok(keys);
         }
-        if gate.is_some_and(|last| last.elapsed() < Duration::from_secs(5)) {
-            return Err(if cache.current.read().await.is_some() {
-                Error::InvalidProof
-            } else {
-                Error::Unavailable
-            });
+        if let Some((last, outcome)) = *gate
+            && last.elapsed() < Duration::from_secs(5)
+        {
+            // A successful fetch with an unknown kid is different from no reliable answer.
+            outcome?;
+            return Err(Error::InvalidProof);
         }
-        *gate = Some(Instant::now());
-        let keys: JwkSet = send(self.req(Method::GET, "/oauth/jwks"), true).await?;
+        let result = self.fetch_keys().await;
+        let at = Instant::now();
+        if let Ok(keys) = &result {
+            *cache.current.write().await = Some((at, keys.clone()));
+        }
+        *gate = Some((at, result.as_ref().map(|_| ()).map_err(|e| *e)));
+        result
+    }
+    async fn fetch_keys(&self) -> Result<Arc<JwkSet>> {
+        let keys: JwkSet = send(self.req(Method::GET, "/oauth/jwks"), true)
+            .await
+            .map_err(|_| Error::Unavailable)?;
         if keys.keys.is_empty() || keys.keys.len() > 32 {
-            return Err(Error::InvalidResponse);
+            return Err(Error::Unavailable);
         }
-        let keys = Arc::new(keys);
-        *cache.current.write().await = Some((Instant::now(), keys.clone()));
-        Ok(keys)
+        Ok(Arc::new(keys))
+    }
+    /// Invalidate the key cache for this client and all its clones, including
+    /// the refresh cooldown. Call from a trusted operational path on each instance.
+    pub async fn clear_jwks_cache(&self) {
+        let mut gate = self.0.keys.update.lock().await;
+        *self.0.keys.current.write().await = None;
+        *gate = None;
     }
     async fn jwt(&self, raw: &str, typ: &str, lifetime: u64) -> Result<Value> {
         if raw.len() > 16384 {
@@ -74,6 +89,7 @@ impl Client {
             .kid
             .filter(|v| !v.is_empty() && v.len() <= 128)
             .ok_or(Error::InvalidProof)?;
+        self.discover().await?;
         let keys = self.keys(&kid).await?;
         let jwk = keys.find(&kid).ok_or(Error::InvalidProof)?;
         if !matches!(jwk.algorithm, AlgorithmParameters::RSA(_))
@@ -132,5 +148,36 @@ impl Client {
             return Err(Error::InvalidProof);
         }
         Ok(notice)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn a_failed_refresh_with_a_prior_cache_stays_unavailable_during_cooldown() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", server.local_addr().unwrap());
+        let client = Client::local(&issuer, "test", "fixture", "https://drive.dn7.cn/cb").unwrap();
+        let keys = JwkSet { keys: vec![] };
+        *client.0.keys.current.write().await =
+            Some((Instant::now() - Duration::from_secs(301), Arc::new(keys)));
+        let task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut data = [0u8; 4096];
+                let n = stream.read(&mut data).await.unwrap();
+                assert!(data[..n].starts_with(b"GET /oauth/jwks "));
+                stream.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        });
+        assert_eq!(client.keys("new").await.err(), Some(Error::Unavailable));
+        task.await.unwrap();
+        assert_eq!(client.keys("new").await.err(), Some(Error::Unavailable));
+        client.clone().clear_jwks_cache().await;
+        assert!(client.0.keys.current.read().await.is_none());
+        assert!(client.0.keys.update.lock().await.is_none());
     }
 }

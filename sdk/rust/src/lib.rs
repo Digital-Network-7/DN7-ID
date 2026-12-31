@@ -5,6 +5,7 @@ mod auth;
 #[cfg(feature = "axum")]
 pub mod axum;
 mod claims;
+mod discovery;
 mod events;
 mod http;
 mod session;

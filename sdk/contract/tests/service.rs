@@ -148,6 +148,20 @@ async fn internal_login_rotation_admission_and_signout() {
     assert!(!client.groups().await.unwrap().is_empty());
 
     client.discover().await.unwrap();
+    let mut expected = sdk::Preflight::production();
+    expected.post_logout_redirect_uri = Some(END);
+    expected.webhook = Some("");
+    let ready = client.preflight(expected).await.unwrap();
+    assert!(ready.is_match());
+    assert_eq!(ready.backchannel_logout_uri_matches, None);
+    let mut local = sdk::Preflight::debug();
+    local.webhook = Some("https://drive.dn7.cn/unregistered");
+    let different = client.preflight(local).await.unwrap();
+    assert!(
+        !different.is_match() && !different.environment_matches && different.redirect_uri_matches
+    );
+    assert_eq!(different.webhook_matches, Some(false));
+    assert_eq!(tokens.load(Ordering::SeqCst), 0);
     let attempts = Attempts::default();
     let origin_key = &[37; 32];
     let other_key = &[18; 32];

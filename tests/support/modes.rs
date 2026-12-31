@@ -253,6 +253,23 @@ pub(super) async fn runtime_role_oidc(admin: &mut Browser) {
     let debug = Site::from_credentials("/oauth", callback.into(), &credentials);
 
     for client in [&site, &debug] {
+        let mode = if client.id == site.id {
+            "production"
+        } else {
+            "debug"
+        };
+        let report = protocol(
+            &admin.router,
+            "/api/v1/app/preflight",
+            &client.auth,
+            &[("environment", mode), ("redirect_uri", &client.callback)],
+            200,
+        )
+        .await;
+        assert_eq!(
+            report,
+            json!({"environment_matches":true,"redirect_uri_matches":true})
+        );
         let code = client.approve(admin, "openid", None).await;
         let tokens = client.exchange_on(&admin.router, &code, 200).await;
         assert_eq!(claims(&tokens)["aud"], client.id);
@@ -1376,6 +1393,81 @@ async fn online_authorization_same_sector_stable_subject_separate_approvals() {
     .await;
     assert_eq!(load().await.unwrap().status(), 403);
     assert_eq!(second.inspect(&f, &later).await["active"], true);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn preflight_checks_internal_credentials_without_grants_or_sessions() {
+    let (f, mut admin, _, drive, forum) = sites().await;
+    let path = "/api/v1/app/preflight";
+    let request = [
+        ("environment", "production"),
+        ("redirect_uri", drive.callback.as_str()),
+    ];
+    for auth in ["", "Bearer example", &forum.auth] {
+        assert_eq!(
+            protocol(&f.router, path, auth, &request, 401).await["error"],
+            "invalid_client"
+        );
+    }
+    assert_eq!(
+        protocol(&f.router, path, &drive.auth, &request, 200).await,
+        json!({"environment_matches":true,"redirect_uri_matches":true})
+    );
+    for extra in [
+        ("environment", "production"),
+        ("client_secret", "test"),
+        ("other", ""),
+        ("redirect_uri", "http://unused"),
+    ] {
+        protocol(
+            &f.router,
+            path,
+            &drive.auth,
+            &[request[0], request[1], extra],
+            400,
+        )
+        .await;
+    }
+    let callback = "https://localhost:5173/finish";
+    let creds = admin
+        .post(
+            "admin/apps/debug",
+            json!({"id":drive.id,"action":"enable","callbacks":[callback]}),
+            200,
+        )
+        .await;
+    let debug = Site::from_credentials("/oauth", callback.into(), &creds);
+    let local = [
+        ("environment", "debug"),
+        ("redirect_uri", callback),
+        ("webhook", ""),
+        ("backchannel_logout_uri", "https://drive.example.org/logout"),
+        ("post_logout_redirect_uri", ""),
+    ];
+    assert_eq!(
+        protocol(&f.router, path, &debug.auth, &local, 200).await,
+        json!({
+            "environment_matches":true,"redirect_uri_matches":true,"webhook_matches":true,
+            "backchannel_logout_uri_matches":false,"post_logout_redirect_uri_matches":true
+        })
+    );
+    assert_eq!(
+        protocol(&f.router, path, &debug.auth, &request, 200).await,
+        json!({"environment_matches":false,"redirect_uri_matches":false})
+    );
+    let none=sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM grants) AND NOT EXISTS(SELECT FROM app_sessions) AND NOT EXISTS(SELECT FROM access_tokens)").fetch_one(&f.state.pool).await.unwrap();
+    assert!(none);
+    admin
+        .post(
+            "admin/apps/change",
+            json!({"id":drive.id,"action":"pause"}),
+            200,
+        )
+        .await;
+    protocol(&f.router, path, &drive.auth, &request, 401).await;
+    protocol(&f.router, path, &debug.auth, &local, 401).await;
     f.close().await;
 }
 

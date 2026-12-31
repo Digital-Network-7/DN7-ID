@@ -12,6 +12,46 @@ pub enum Activity {
     Passive,
     UserAction,
 }
+/// Compare exact URIs. None omits a check. Some("") requires an unset endpoint.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Preflight<'a> {
+    pub debug: bool,
+    pub post_logout_redirect_uri: Option<&'a str>,
+    pub webhook: Option<&'a str>,
+    pub backchannel_logout_uri: Option<&'a str>,
+}
+impl Preflight<'_> {
+    pub fn production() -> Self {
+        Self::default()
+    }
+    pub fn debug() -> Self {
+        Self {
+            debug: true,
+            ..Self::default()
+        }
+    }
+}
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+pub struct PreflightReport {
+    pub environment_matches: bool,
+    pub redirect_uri_matches: bool,
+    pub post_logout_redirect_uri_matches: Option<bool>,
+    pub webhook_matches: Option<bool>,
+    pub backchannel_logout_uri_matches: Option<bool>,
+}
+impl PreflightReport {
+    /// True only when every requested setting matches. Not a user login or authorization.
+    pub fn is_match(&self) -> bool {
+        self.environment_matches
+            && self.redirect_uri_matches
+            && ![
+                self.post_logout_redirect_uri_matches,
+                self.webhook_matches,
+                self.backchannel_logout_uri_matches,
+            ]
+            .contains(&Some(false))
+    }
+}
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Group {
     pub id: Uuid,
@@ -190,6 +230,46 @@ impl Client {
                 .map(str::to_owned)
                 .collect(),
         })
+    }
+    /// Verify this client's credentials and registration without opening a login transaction.
+    /// The login callback is taken from this client. Never pass end-user input as configuration.
+    pub async fn preflight(&self, expected: Preflight<'_>) -> Result<PreflightReport> {
+        let mut pairs = vec![
+            (
+                "environment",
+                if expected.debug {
+                    "debug"
+                } else {
+                    "production"
+                },
+            ),
+            ("redirect_uri", self.0.callback.as_str()),
+        ];
+        for (field, uri) in [
+            (
+                "post_logout_redirect_uri",
+                expected.post_logout_redirect_uri,
+            ),
+            ("webhook", expected.webhook),
+            ("backchannel_logout_uri", expected.backchannel_logout_uri),
+        ] {
+            if let Some(value) = uri {
+                if value.len() > 2048 {
+                    return Err(Error::InvalidInput);
+                }
+                pairs.push((field, value));
+            }
+        }
+        let report: PreflightReport = self.form("/api/v1/app/preflight", &pairs, true).await?;
+        if report.post_logout_redirect_uri_matches.is_some()
+            != expected.post_logout_redirect_uri.is_some()
+            || report.webhook_matches.is_some() != expected.webhook.is_some()
+            || report.backchannel_logout_uri_matches.is_some()
+                != expected.backchannel_logout_uri.is_some()
+        {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(report)
     }
     pub async fn groups(&self) -> Result<Vec<Group>> {
         Ok(

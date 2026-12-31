@@ -555,6 +555,62 @@ async fn app_access(S(s): S<State>, h: HeaderMap, Path(uid): Path<i64>) -> Resul
     Ok(Json(json!({"allowed":allowed})))
 }
 
+// Compare the configuration of this credential only. No requests to supplied
+// URLs, browser transactions, grant checks, or parent configuration disclosure.
+async fn app_preflight(
+    S(s): S<State>,
+    h: HeaderMap,
+    axum::extract::RawForm(body): axum::extract::RawForm,
+) -> Result<Json<Value>> {
+    let (id, secret) = credentials(&s, &h, &FormData::default()).await?;
+    let p = Parameters::parse(&body)?;
+    if p.duplicate
+        || !matches!(p.get("environment"), "production" | "debug")
+        || p.get("redirect_uri").is_empty()
+        || p.pairs.iter().any(|(k, v)| {
+            v.len() > 2048
+                || !matches!(
+                    k.as_str(),
+                    "environment"
+                        | "redirect_uri"
+                        | "post_logout_redirect_uri"
+                        | "webhook"
+                        | "backchannel_logout_uri"
+                )
+        })
+    {
+        return Err(bad("请检查应用预检参数"));
+    }
+    // One snapshot binds the match flags to the verified, live credential.
+    let row=sqlx::query(
+        "SELECT secret_hash,previous_hash,previous_until,
+           (debug_parent IS NOT NULL)=($2='debug') AS environment_matches,
+           $3=ANY(callbacks) AS redirect_uri_matches,
+           CASE WHEN $4='' THEN cardinality(logout_callbacks)=0 ELSE $4=ANY(logout_callbacks) END AS post_logout_redirect_uri_matches,
+           coalesce(webhook,'')=$5 AS webhook_matches,
+           coalesce(backchannel_logout_uri,'')=$6 AS backchannel_logout_uri_matches
+         FROM live_clients WHERE id=$1 AND app_type='internal'"
+    ).bind(&id).bind(p.get("environment")).bind(p.get("redirect_uri")).bind(p.get("post_logout_redirect_uri"))
+      .bind(p.get("webhook")).bind(p.get("backchannel_logout_uri")).fetch_optional(&s.pool).await?;
+    let row = verify_client_row(&s, &h, row, &secret).await?;
+    s.rate("app-preflight", &id, 60, 60).await?;
+    let mut result = json!({});
+    for name in [
+        "environment",
+        "redirect_uri",
+        "post_logout_redirect_uri",
+        "webhook",
+        "backchannel_logout_uri",
+    ] {
+        if p.has(name) {
+            let flag = format!("{name}_matches");
+            let value: bool = row.try_get(flag.as_str())?;
+            result[flag] = json!(value);
+        }
+    }
+    Ok(Json(result))
+}
+
 // The directory is application metadata, independent of any user's grants.
 async fn app_groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     authenticate(&s, &h, &FormData::default()).await?;
@@ -717,6 +773,7 @@ pub fn routes() -> Router<State> {
             "/api/v1/app/avatar",
             post(avatar).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
+        .route("/api/v1/app/preflight", post(app_preflight))
         .route("/api/v1/app/groups", get(app_groups))
         .route("/api/v1/app/users/{id}", get(contact))
         .route("/api/v1/app/users/{id}/access", get(app_access))

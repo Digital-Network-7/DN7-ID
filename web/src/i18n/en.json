@@ -1257,5 +1257,6 @@
   "请返回本地应用完成登录。登录完成前请保留此窗口。": "Return to the local app to sign in. Keep this window open until sign-in is complete.",
   "登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。": "Registered DN7 sites can host custom forms that read passwords and verification codes. Only add redirect URIs you fully control.",
   "这是局域网地址，换个网络可能会连接到另一台设备。请确认当前网络和目标设备都可信后再登录。": "This private address may lead to a different device on another network. Sign in only if you trust the current network and the destination device.",
-  "可立即退出全部设备并保留凭据。继续撤销授权需验证身份，并会清除用于申诉的历史密码记录。": "You can sign out on all devices immediately and keep your credentials. Revoking access requires identity verification and clears the password history used for account recovery."
+  "可立即退出全部设备并保留凭据。继续撤销授权需验证身份，并会清除用于申诉的历史密码记录。": "You can sign out on all devices immediately and keep your credentials. Revoking access requires identity verification and clears the password history used for account recovery.",
+  "请检查应用预检参数": "Check the application preflight parameters."
 }

@@ -1,3 +1,4 @@
+import {debugHost} from './debug.ts'
 import {upgradeError} from './messages.ts'
 import {wire} from './protocol.ts'
 import {environment,translate} from './text.ts'
@@ -66,8 +67,7 @@ export function site(){
   const name=location.hostname
   if(window.top!==window||location.protocol!=='https:'||name==='id.dn7.cn')throw new Failure('invalid_origin')
   if(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*dn7\.cn$/.test(name))return 'formal'
-  if(name==='localhost'||name==='[::1]'||/^\[f[cd][a-f0-9]{2}:/.test(name)||
-     /^(?:(?:10|127)\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(name))return 'debug'
+  if(debugHost(name))return 'debug'
   throw new Failure('invalid_origin')
 }
 

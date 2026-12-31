@@ -6,6 +6,22 @@ import assert from 'node:assert/strict'
 const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
 after(async()=>{await server.close()})
 
+test('both debug confirmations display the exact destination and distinguish LAN from loopback',async()=>{
+  const {DebugTarget}=await server.ssrLoadModule('/src/DebugTarget.tsx')
+  const page=(host:string)=>{
+    const callback='https://'+host+':8900/auth/return?from=desk'
+    const html=renderToStaticMarkup(createElement(DebugTarget,{callback}))
+    assert.ok(html.includes('<bdi dir="ltr">'+callback+'</bdi>'))
+    return html
+  }
+  for(const host of ['10.4.1.7','192.168.105.36','172.16.0.1','172.31.5.8','[fc00::1]','[fd12:4567::8]']){
+    assert.match(page(host),/局域网地址/)
+  }
+  for(const host of ['localhost','127.0.0.1','127.0.2.9','[::1]']){
+    assert.doesNotMatch(page(host),/局域网地址/)
+  }
+})
+
 test('setup and registration forms distinguish first deployment from normal accounts',async()=>{
   const {AuthFields}=await server.ssrLoadModule('/src/Auth.tsx')
   const page=(mode:string)=>renderToStaticMarkup(createElement(AuthFields,{mode,remembered:'Nina'}))

@@ -1255,5 +1255,6 @@
   "在独立页面登录": "Auf einer eigenen Seite anmelden",
   "自定义登录页面可以读取你输入的密码和验证码。请确认应用和回调地址可信。": "Eine eigene Anmeldeseite kann eingegebene Passwörter und Codes lesen. Prüfe, ob du der App und der Weiterleitungs-URI vertraust.",
   "请返回本地应用完成登录。登录完成前请保留此窗口。": "Kehre zur lokalen App zurück und lass dieses Fenster bis zum Abschluss der Anmeldung geöffnet.",
-  "登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。": "Registrierte DN7-Websites können Passwörter und Codes in eigenen Formularen lesen. Füge nur vollständig kontrollierte Weiterleitungs-URIs hinzu."
+  "登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。": "Registrierte DN7-Websites können Passwörter und Codes in eigenen Formularen lesen. Füge nur vollständig kontrollierte Weiterleitungs-URIs hinzu.",
+  "这是局域网地址，换个网络可能会连接到另一台设备。请确认当前网络和目标设备都可信后再登录。": "Diese private Adresse kann in einem anderen Netzwerk zu einem anderen Gerät führen. Melde dich nur an, wenn du dem aktuellen Netzwerk und dem Zielgerät vertraust."
 }

@@ -1,3 +1,4 @@
+import {DebugTarget} from './DebugTarget'
 import {UserFeedback,separator,stopMark,tr} from './locale.ts'
 import {RegistrationMark} from './ui'
 import {useEffect,useState,useRef, type FormEvent,type ReactNode} from 'react'
@@ -205,11 +206,7 @@ export function Authorize(){
     {user&&reply?.status==='debug_confirm'&&<div className="stack">
       <AppIdentity app={reply.app}/>
       <h1>{tr("确认登录")}</h1>{account}
-      <section className="debug-target">
-        <strong>{tr("登录回调地址")}</strong>
-        <bdi dir="ltr">{reply.app.callback}</bdi>
-        <p>{tr("本地调试仅使用基础账号信息。退出调试应用不会退出 DN7 ID 或其他应用。")}</p>
-      </section>
+      <DebugTarget callback={reply.app.callback}/>
       <button className="primary" disabled={action.busy||!reply.app.callback} onClick={()=>submit({debug_confirm:true})}>{tr("确认登录")}</button>
       <button className="ghost" disabled={action.busy} onClick={()=>submit({cancel:true})}>{tr("取消登录")}</button>
     </div>}

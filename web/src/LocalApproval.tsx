@@ -1,3 +1,4 @@
+import {DebugTarget} from './DebugTarget'
 import {compatible} from '../../sdk/browser/protocol.ts'
 import {useEffect,useRef,useState} from 'react'
 import {api,message,RequestError,type Row,type Session} from './api'
@@ -106,10 +107,7 @@ export default function LocalApproval(){
       {error?<Notice>{error}</Notice>:!target?<Loading/>:<>
         <h1>{target.name}</h1>
         {target.account&&<strong>{target.account}</strong>}
-        <section className="debug-target">
-          <strong>{tr('登录回调地址')}</strong><bdi dir="ltr">{target.callback}</bdi>
-          <p>{tr('本地调试仅使用基础账号信息。退出调试应用不会退出 DN7 ID 或其他应用。')}</p>
-        </section>
+        <DebugTarget callback={target.callback}/>
         {active?<p role="status">{tr('请返回本地应用完成登录。登录完成前请保留此窗口。')}</p>:<>
           {!target.signed_in&&<p>{tr('自定义登录页面可以读取你输入的密码和验证码。请确认应用和回调地址可信。')}</p>}
           <button type="button" className="primary" disabled={busy} onClick={e=>{if(e.isTrusted)void confirm.current?.()}}>{tr('确认登录')}</button>

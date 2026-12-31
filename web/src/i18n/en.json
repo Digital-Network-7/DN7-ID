@@ -1255,5 +1255,6 @@
   "在独立页面登录": "Sign in on a separate page",
   "自定义登录页面可以读取你输入的密码和验证码。请确认应用和回调地址可信。": "A custom sign-in page can read the password and codes you enter. Confirm that you trust the app and its redirect URI.",
   "请返回本地应用完成登录。登录完成前请保留此窗口。": "Return to the local app to sign in. Keep this window open until sign-in is complete.",
-  "登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。": "Registered DN7 sites can host custom forms that read passwords and verification codes. Only add redirect URIs you fully control."
+  "登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。": "Registered DN7 sites can host custom forms that read passwords and verification codes. Only add redirect URIs you fully control.",
+  "这是局域网地址，换个网络可能会连接到另一台设备。请确认当前网络和目标设备都可信后再登录。": "This private address may lead to a different device on another network. Sign in only if you trust the current network and the destination device."
 }

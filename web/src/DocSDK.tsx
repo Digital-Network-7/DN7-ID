@@ -162,12 +162,12 @@ export function BackendGuide({origin}:{origin:string}){
     <RustInstall/>
     <h3>自研后端协议</h3>
     <ol className="doc-steps">
-      <li><strong>申请浏览器请求</strong><p>对应用自己的两个接口校验来源和 CSRF。用 Basic 和表单向 <code>/api/v1/app/browser</code> 提交登录参数。自定义表单加 <code>ui=custom</code>，小窗和静默模式省略该项。后端为每次请求独立生成 state、nonce 和 PKCE S256，绑定到当前访客会话。请求有效 5 分钟。</p></li>
+      <li><strong>申请浏览器请求</strong><p>对应用自己的两个接口校验来源和 CSRF。用 Basic 和表单向 <code>/api/v1/app/browser</code> 提交登录参数。自定义表单加 <code>ui=custom</code>，小窗和静默模式省略该项。后端为每次请求独立生成 state、nonce 和 PKCE S256，绑定到当前访客会话。请求有效 5 分钟。使用局域网调试地址时，请在 ID 确认页核对网络、设备和完整回调地址。</p></li>
       <li><strong>只交付请求描述</strong><p>自定义模式返回 action、ui、debug、origin、request 和 expires_in，小窗模式返回 action、origin、request 和 frame。密钥、verifier 和用户令牌仅留在后端。</p></li>
       <li><strong>一次性兑换</strong><p>SDK 只把 request 和 receipt 交给业务后端。原子取出对应的待处理请求，用同一客户端在 60 秒内向 <code>/api/v1/app/browser/result</code> 提交这两个字段。核对 action、state 和 iss。使用保存的 PKCE 校验值换码，验证 ID 令牌签名、签发方、受众、时间和 nonce。内省成功后原子替换访客会话，禁止覆盖已登录的账号。</p></li>
     </ol>
     <details className="doc-more"><summary>不使用后端 SDK 时的 Rust 登录示例</summary>
-      <p>展示自定义登录的两个服务端方法。应用需自行接入路由、保管 Pending、处理并发和会话，并在每次受保护请求上核验当前权限。生产环境复用 HTTP 客户端和有时限的 JWKS 缓存。</p>
+      <p>展示自定义登录的两个服务端方法。应用需自行接入路由、保管 Pending、处理并发和会话，并在每次受保护请求上核验当前权限。生产环境复用 HTTP 客户端，核对发现文档与固定端点，并为 JWKS 设置缓存时限。</p>
       <Example title="examples/dn7-internal.rs" value={rustExample}/>
     </details>
     <details id="flow" className="doc-more"><summary>顶层跳转与标准授权码交换</summary><CodeFlow type="internal" origin={origin}/></details>

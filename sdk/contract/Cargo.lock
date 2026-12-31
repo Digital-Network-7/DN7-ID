@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "dn7-id"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "dn7-id-contract"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "axum",
  "chrono",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "dn7-id-sdk"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "axum",
  "base64 0.22.1",

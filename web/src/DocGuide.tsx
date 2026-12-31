@@ -154,7 +154,7 @@ export function SessionGuide(props:Context){
       <p>结合最新结果处理个人 API 密钥，保留用户主动禁用或撤销的决定。应用凭据无效、应用暂停或授权应用调用返回 401。服务异常或认证失败时暂停依赖核验的请求，保留重试，避免永久停用用户密钥。</p>
       <h3>续期和登录同步</h3>
       <p>真实交互可在检查表单中附加 <code>activity=true</code>。未记住时最多 12 小时、空闲 30 分钟，记住后最多 30 天、空闲 7 天，先到者生效。轮询和续期不计入交互。</p>
-      <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。合并并发请求，成功后一次替换两枚令牌。重复换码或重用旧刷新令牌会使该链失效。响应丢失时重新授权。</p>
+      <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。合并并发请求，成功后一次替换两枚令牌。重复换码或重用旧刷新令牌会使该链失效。刷新结果不确定时停止使用旧刷新令牌。原访问令牌仍有效时须实时内省，到期后重新登录。</p>
       <p>正式应用的访客页可在静默请求中附加 <code>dn7_watch=true</code>。收到观察票据后由后端完整保管，不解析或截断，使用 Basic 认证，每 20 至 30 秒向 <code>/oauth/watch</code> POST 表单字段 <code>watch</code>。若 <code>changed=true</code>，停止轮询并重新发起授权。票据有效 12 小时，不能证明用户身份。</p>
       <h3>正式应用统一退出</h3>
       <p>可在应用界面确认后使用 <a href="#logout">自定义全域退出</a>。下列两种方式由 DN7 ID 显示确认页。</p>
@@ -213,7 +213,7 @@ export function ErrorGuide({type}:{type:AppType}){
       ...(internal?[]:[['consent_required / interaction_required','等待用户主动发起可交互的登录。'] as [string,string]]),
       ['access_denied','用户取消或未通过准入。保留其他应用的登录，避免循环跳转。'],
       ['401 · invalid_client','核对应用类型、客户端凭据、有效期和认证方式。'],
-      ['400 · invalid_grant',internal?'若 dn7_reason=access_denied 则显示无权限。其他情况停止重用原凭据，重新发起授权。':'授权码过期、已使用或准入失效。停止重试原授权码。'],
+      ['400 · invalid_grant',internal?'若 dn7_reason=access_denied，应用返回 403 并显示无权限。其他情况停止重用原凭据，重新发起授权。':'授权码过期、已使用或准入失效。停止重试原授权码。'],
       ['401 · invalid_token','停止使用失效的访问令牌。'],
       ['403 · insufficient_scope','核对实际授权范围和当前准入资格，停止受限操作。']
     ]}/>

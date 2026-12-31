@@ -25,11 +25,15 @@ version = "1.0.0"
 edition = "2024"
 [dependencies]
 dn7-id-sdk = { registry = "dn7", version = "=${version}", features = ["axum"] }`)
-file('src/main.rs',`use dn7_id_sdk::{Client, VERSION, Screen};
+file('src/main.rs',`use dn7_id_sdk::{Client, Error, VERSION, Screen};
 fn main(){
     let service=Client::new("demo","local-build-only","https://drive.dn7.cn/return").unwrap();
     let flow=service.authorization(&[],Screen::Login).unwrap();
     assert!(flow.url.starts_with("https://id.dn7.cn/oauth/authorize?"));
+    assert!(Error::Uncertain.requires_login());
+    assert_eq!(dn7_id_sdk::axum::status(Error::AccessDenied).as_u16(),403);
+    let _ = (Client::discover,Client::clear_jwks_cache,Client::authorization_ticket,
+             Client::end_session_ticket,dn7_id_sdk::Stored::expiring);
     assert_eq!(VERSION,"${version}");
     println!("verified dn7-id-sdk {VERSION}");
 }`)

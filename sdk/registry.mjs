@@ -34,7 +34,7 @@ const archive=v=>name+'-'+v+'.crate'
 function verifySource(file){
   const prefix=name+'-'+version+'/'
   const files=run('tar',['-tzf',file]).toString().trim().split('\n').sort()
-  const sources=['README.md','Cargo.toml.orig',...readdirSync('sdk/rust/src').filter(n=>n.endsWith('.rs')).map(n=>'src/'+n)]
+  const sources=['README.md','Cargo.toml.orig',...readdirSync('sdk/rust/src',{recursive:true}).filter(n=>n.endsWith('.rs')).map(n=>'src/'+n)]
   deepStrictEqual(files,[...sources,'Cargo.toml','Cargo.lock','.cargo_vcs_info.json'].map(f=>prefix+f).sort())
   const get=f=>run('tar',['-xOzf',file,prefix+f])
   for(const src of sources){

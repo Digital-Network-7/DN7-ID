@@ -6,6 +6,16 @@ import assert from 'node:assert/strict'
 const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
 after(async()=>{await server.close()})
 
+test('the live Rust guide documents ticket fallback, binding and temporary failures',async()=>{
+  const {RustInstall}=await server.ssrLoadModule('/src/DocLab.tsx')
+  const page=renderToStaticMarkup(createElement(RustInstall))
+  for(const key of ['authorization_ticket','bind_login','finish_bound_login','finish_bound_redirect',
+   'end_session_ticket','verify_query','discover','clear_jwks_cache','cleanup_expired',
+   'AccessDenied','Uncertain','Unavailable','LoginStore','Stored::expiring','403','401','503']){
+    assert.ok(page.includes(key),key)
+  }
+})
+
 test('both debug confirmations display the exact destination and distinguish LAN from loopback',async()=>{
   const {DebugTarget}=await server.ssrLoadModule('/src/DebugTarget.tsx')
   const page=(host:string)=>{

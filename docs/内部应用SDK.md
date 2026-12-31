@@ -29,7 +29,7 @@ index = "sparse+https://id.dn7.cn/sdk/cargo/"
 ```toml
 # Cargo.toml
 [dependencies]
-dn7-id-sdk = { registry = "dn7", version = "=0.1.11", features = ["axum"] }
+dn7-id-sdk = { registry = "dn7", version = "=0.1.12", features = ["axum"] }
 ```
 
 使用 Rust 1.90 及以上版本，无需 Axum 时省略 features。历史后端版本保留在只读索引。此地址不接受发布或管理请求。无需 crates.io 上的同名包、npm 包或额外凭据。
@@ -37,16 +37,35 @@ dn7-id-sdk = { registry = "dn7", version = "=0.1.11", features = ["axum"] }
 | 功能 | SDK 接口和约束 |
 | --- | --- |
 | 应用初始化 | 每个应用复用一个 `Client::new`。仅测试时用 `Client::local` 指定回环签发方。所有地址来自可信配置。 |
-| 登录 | 浏览器用 `start_login`、`finish_login`。官方跳转用 `authorization`、`finish_redirect`。后端保存 Pending，交付页面的只有 descriptor 或授权地址。 |
+| 登录 | 浏览器用 `start_login`、`finish_bound_login`。官方跳转用 `authorization_ticket`、`finish_bound_redirect`。两种方式都先用 `bind_login` 绑定。后端保存 Pending，交付页面的只有 descriptor 或授权地址。 |
 | 业务授权 | 每个受保护的业务请求创建一次 `client.request(&session, Activity::Passive)`，调用 `identity()`。真实交互才用 UserAction，单次请求内合并重复检查。 |
 | 资料与目录 | 在该请求上调用 `profile`、`nickname`、`avatar`、`contact`、`account_link`。账号中心返回时一次性校验 `PendingReturn::finish`。全量目录用 `groups`，离线应用准入用 `access`。 |
-| 存储与刷新 | 实现 `Store` 的 load 与原子 replace。使用 `managed` 获取最新凭据后继续鉴权。刷新前记录租约，成功后按版本交换。响应丢失时禁止重复消费旧刷新令牌。错误 Uncertain 表示刷新结果不明，需重新登录。 |
-| 观察、撤销、退出 | `watch` 仅返回是否变化。`revoke` 撤销访问令牌。官方流程使用 `logout_confirmation` 或 `end_session` 并核对回调 state。自定义退出使用 `suspend_logout`、`complete_logout`。 |
+| 存储与刷新 | 实现 `Store` 的 load 与原子 replace。使用 `managed` 获取最新凭据后继续鉴权。刷新前记录租约，成功后按版本交换。响应丢失时禁止重复消费旧刷新令牌。原访问令牌到期且刷新结果不明时返回 `Uncertain`，需重新登录。 |
+| 观察、撤销、退出 | `watch` 仅返回是否变化。`revoke` 撤销访问令牌。整页退出推荐 `end_session_ticket` 并校验回调 state。保留 `logout_confirmation` 与 `end_session`。自定义退出使用 `suspend_logout`、`complete_logout`。 |
 | Webhook 与补拉 | 签名使用 `Webhook::verify` 和请求原始字节。`events` 补拉，`profile.updated` 对应 ProfileUpdated，`process_event` 调用应用的 Inbox 事务处理后回执。也可独立调用 `acknowledge`。注销事件须提供真实清理结果。 |
 | 后端退出通知 | `backchannel` 核验退出 JWT 并调用 Inbox，按 jti 幂等消费，只撤销对应 sid。 |
 | 可选 Axum 提取器 | 中间件从本站 HttpOnly Cookie 解析本地会话键，执行 `axum::authorize`，成功后把 Authenticated 放进当前请求扩展。 |
 
 Session、Stored、Pending 和 PendingLogout 仅供应用后端加密保存。不得记录到日志或序列化到浏览器响应。只有确认的会话失效才能清理本地凭据，超时或服务异常时停止本次操作并保留可恢复的记录。可参考[真实服务联调](../sdk/contract/tests/service.rs)。
+
+## Rust SDK 的登录事务与故障处理
+
+应用后端为每个访客会话生成独立的 32 字节随机绑定值。只从本站 HttpOnly Cookie 对应的服务端记录读取，拒绝使用页面提交的值。发起与完成浏览器 SDK 操作时检查应用来源和 CSRF。`LoginStore::insert` 按 SDK 给的键原子写入，已存在时拒绝覆盖，到期时间为 `Pending::expires_at()`。`take` 原子读取并删除，所有实例共享同一数据源。
+
+1. 在 `start_login` 后调用 `bind_login`。页面只接收 descriptor。拿到回执后调用 `finish_bound_login`，将原浏览器绑定值、request 和 receipt 一起验证。
+2. 整页登录用 `authorization_ticket`，同样先绑定。只交付 `/authorize?request=…` 地址。回调向 `finish_bound_redirect` 提交不含问号的原始查询串。重复字段、过期或已消费的记录均拒绝。直接使用 `authorization` 时，URL 会带公开的 Client ID。自行使用低层 `finish_login` 和 `finish_redirect` 须实现等效的原子绑定。
+3. 成功后实时内省，再按原访客会话版本建立业务会话并换发新的 Cookie。并发完成时只允许一笔替换，旧回调不能覆盖新账号。登录请求有效 10 分钟，浏览器请求有效 5 分钟，回执有效 60 秒。
+4. 正式内部应用整页退出用 `end_session_ticket(&session, &registered_callback)`。确认原登录、来源及 CSRF，先暂停该业务会话。后端向 `/logout` POST 已签发的 ID 令牌提示、退出回调、应用 ID 和随机 state。只把 `/logout/confirm?request=…` 发给浏览器。应用把 pending 与原业务会话版本绑定 5 分钟，回调时一次性取出并执行 `verify_query`。仅清理对应版本，已换号时保留新登录。两种整页票据只接受固定签发方返回的单一 303 票据地址。
+5. `Stored::expiring(session, deadline)` 的 deadline 为应用的绝对过期时间（Unix 秒）。采用不超过 30 天的存储期限，按 `expires_at()` 设置 TTL，更新令牌不续期。兼容构造器 `Stored::new` 默认取 30 天上限。`managed` 按需清理到期记录。无原生 TTL 的存储须定期调用 `cleanup_expired`，只有版本仍相符才可删除。
+
+| SDK 返回 | 业务处理 |
+| --- | --- |
+| `AccessDenied` | 返回 403 并显示无权限。包括 `invalid_grant` 携带 `dn7_reason=access_denied`，不循环发起登录。 |
+| `Inactive` | 返回 401。停止使用已失效的登录凭据。 |
+| `Unavailable` | 返回 503 并保留会话。发现文档与预设不匹配、JWKS 获取失败或服务中断时拒绝本次操作。 |
+| `Uncertain` | 刷新结果不明时绝不再次提交原刷新令牌。在原访问令牌有效期间须继续实时内省。到期后 `requires_login()` 为真，返回 401 并重新登录。 |
+
+`client.discover().await` 可在启动时预检。首次携带凭据的请求和票据请求会自动检查内部签发方、固定端点、授权码、PKCE S256、签名算法、认证方式和退出能力。请求始终使用本地预设的地址，不跟随发现文档替换端点。发现文档与 JWKS 分别缓存 5 分钟，并发刷新合并，失败后冷却 5 秒。紧急撤下公钥时在各实例可信运维路径调用 `client.clear_jwks_cache().await`，刷新失败时不使用过期公钥。取得有效密钥集后再判断签名是否匹配。参考[发现规范](https://openid.net/specs/openid-connect-discovery-1_0.html)、[RP 发起退出规范](https://openid.net/specs/openid-connect-rpinitiated-1_0.html)及 [OAuth 安全最佳实践](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1)。
 
 ## 自定义全域退出
 
@@ -132,7 +151,7 @@ await login.init()
 
 启用[调试凭据](应用接入指南.md#本地调试)，登记可被浏览器信任的本机或私网 HTTPS 回调。使用真实 DN7 ID 和独立的调试凭据。无需本地账号。`init()` 返回 `local_confirmation`，在按钮点击时调用 `confirmLocal()` 或点击 DN7 Verify。ID 顶层窗口列出应用和完整回调，确认后才接入已有会话或允许继续在业务表单输入。请保留窗口到登录完成，调试许可仅由 ID 页面持有。
 
-跨站调试不依赖第三方 Cookie，不允许静默认证、iframe、全域退出、相关来源通行密钥或观察票据。浏览器屏蔽弹窗、切断 opener 或要用通行密钥时，点击 `official()` 走顶层授权。调试退出只撤销本地令牌。调试应用与父应用必须同时有效。
+回调指向局域网设备时，普通授权页和自定义确认窗口均显示私网提示。请核实当前网络、目标设备及完整回调地址。跨站调试不依赖第三方 Cookie，不允许静默认证、iframe、全域退出、相关来源通行密钥或观察票据。浏览器屏蔽弹窗、切断 opener 或要用通行密钥时，点击 `official()` 走顶层授权。调试退出只撤销本地令牌。调试应用与父应用必须同时有效。
 
 ## 使用官方小窗
 

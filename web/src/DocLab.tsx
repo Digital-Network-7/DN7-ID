@@ -91,20 +91,41 @@ export function SignoutGuide(){
   </>
 }
 
-const rust=`use dn7_id_sdk::{Activity, Client, Screen, Ui};
+const rust=`use dn7_id_sdk::{Activity, Client, Screen, Stored, Ui};
 
+// 启动时复用一个 Client。首次发出带凭据请求前也会校验发现文档。
 let id = Client::new(&client_id, &secret, &callback)?;
+id.discover().await?;
+
+// start 路由。校验来源与 CSRF，用本站访客会话中的随机 32 字节绑定值。
 let start = id.start_login(Ui::Frame, &[], Screen::Login, true).await?;
-// 后端保存 start.pending，向页面只返回 start.descriptor
+id.bind_login(&attempts, &browser_key, start.pending).await?;
+// 仅返回 start.descriptor
 
-// 在 complete 路由原子取出同一浏览器的 pending
-let session = id.finish_login(pending, &request, &receipt).await?;
-// 将 session 加密保存在应用后端
+// complete 路由。复核来源与 CSRF，由本站 Cookie 取得原访客会话。
+let session = id.finish_bound_login(
+    &attempts, &browser_key, &request, &receipt
+).await?;
+let user = id.request(&session, Activity::Passive).identity().await?;
+let stored = Stored::expiring(session, app_deadline);
+// 核对原访客会话版本，原子换发新 Cookie，加密保存 stored。
 
-// 每次受保护请求都新建检查对象，同一请求内可复用
-let check = id.request(&session, Activity::Passive);
-let user = check.identity().await?;
+// 每个受保护请求先读取本站会话，再实时鉴权
+let session = id.managed(&store, &key).await?;
+let user = id.request(&session, Activity::Passive).identity().await?;
 let allowed = user.is_system_admin || user.in_group(configured_group_id);`
+
+const fallback=`// 顶层登录。完成绑定后只将 flow.url 交给浏览器。
+let flow = id.authorization_ticket(&[], Screen::Login).await?;
+id.bind_login(&attempts, &browser_key, flow.pending).await?;
+// 回调路由。传入不含问号的原始查询串，之后仍需实时鉴权。
+let login = id.finish_bound_redirect(&attempts, &browser_key, raw_query).await?;
+
+// 顶层退出。校验来源与 CSRF，先在本地暂停用户确认的那次登录。
+let exit = id.end_session_ticket(&session, &registered_logout_callback).await?;
+// 服务端将 exit.pending 绑定到原会话版本，浏览器前往 exit.url。
+// 回调时一次性取出原记录。禁止删除不同版本的新会话。
+pending.verify_query(raw_query)?;`
 export function RustInstall(){
   return <>
     <p>后端推荐使用 Rust SDK，也可按下方协议自行实现。SDK 与 DN7 ID 同版本，仅后端包保留历史版本。已有应用可继续使用满足需求的旧版。</p>
@@ -113,6 +134,20 @@ export function RustInstall(){
       <Example title="Cargo.toml · Axum 特性可选" value={cargoDependency}/>
     </div>
     <Example title="Rust · 登录和实时准入片段" value={rust}/>
+    <details className="doc-more"><summary>整页登录和退出回退</summary>
+      <p>应用后端向固定端点 POST，校验 303 返回的票据地址。浏览器只打开 ID 的一次性链接。登录票据 10 分钟内有效，退出确认票据 5 分钟内有效。只允许正式内部应用发起全域退出，回调须预先登记。</p>
+      <Example title="Rust · 通过原会话退出并校验回调" value={fallback}/>
+    </details>
+    <details className="doc-more"><summary>登录绑定、会话清理与错误处理</summary>
+      <Definitions rows={[
+        ['LoginStore','insert 仅在记录不存在时写入，有效期用 Pending::expires_at()。take 必须原子取出并删除。每个访客会话在服务端保留独立随机绑定值，不能由前端指定。登录成功后换发新的本站会话。'],
+        ['401 · Inactive / Uncertain','登录失效或刷新结果不明且原访问令牌已过期，重新登录。刷新响应丢失后不要再用原刷新令牌。原访问令牌尚有效时，每个请求仍需实时内省。'],
+        ['403 · AccessDenied','invalid_grant 同时带 dn7_reason=access_denied 时显示无权限。不要循环登录。'],
+        ['503 · Unavailable','发现文档不匹配、无法取得公钥或 ID 暂不可用时，暂停受保护操作并保留会话。不要重发一次性请求。'],
+        ['Stored::expiring','传入应用会话截止时间（Unix 秒）。存储层设置相同的到期时间，未访问的记录用 TTL 或定时调用 cleanup_expired 清理。'],
+        ['发现文档与公钥','discover 只比对预设的内部签发方、端点和能力。发现文档与 JWKS 成功后分别缓存 5 分钟。紧急撤下公钥时在每个实例上调用 clear_jwks_cache().await。']
+      ]}/>
+    </details>
     <details className="doc-more"><summary>会话存储、事件处理与后端能力</summary>
       <Definitions rows={[
         ['Store','按 revision 原子替换。managed 合并同会话的并发刷新。调用 suspend_logout(&store, key, logout_tag, retry) 暂停原会话，complete_logout 核销回执。主动重试传 retry=true。'],

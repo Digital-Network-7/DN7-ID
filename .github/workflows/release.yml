@@ -296,6 +296,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.12 ]]; then
+              echo '**内部应用 SDK**　新增浏览器会话绑定、整页票据登录和指定会话退出。校验内部签发方的发现文档，区分无权限、登录失效及临时不可用。更新公钥缓存和刷新结果不明时的处理。'
+              echo
+              echo '改善听音验证与局域网调试提示。高峰时按业务、网段和验证状态分配容量，增加限流告警。直连 IPv6 按 /64 共享连接上限。'
+              echo
+              echo "**从 v0.1.11 升级**　无需数据库迁移。刷新已打开的内部应用页面以获取新版浏览器 SDK。Rust 后端可继续使用历史版本。详见[在线文档](https://id.dn7.cn/docs?type=internal)与[迁移清单](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/内部应用迁移.md)。"
+              echo
+            fi
             if [[ "$tag" == v0.1.11 ]]; then
               echo '**内部应用接入变更**　浏览器统一从 [DN7 ID](https://id.dn7.cn/dn7-id.js) 加载当前 SDK。旧版脚本和手写浏览器请求需要同步切换。应用后端可以自研，也可通过内置 Cargo 仓库安装可选的 Rust SDK。'
               echo

@@ -25,7 +25,26 @@ version = "1.0.0"
 edition = "2024"
 [dependencies]
 dn7-id-sdk = { registry = "dn7", version = "=${version}", features = ["axum"] }`)
+// Compile the exact public Rust fragments as a downstream consumer. This
+// checks lifetime and API compatibility in addition to the registry digest.
+const exampleSource=readFileSync('web/src/DocLab.tsx','utf8')
+function example(name){
+  const anchor='const '+name+'='+String.fromCharCode(96)
+  const parts=exampleSource.split(anchor)
+  strictEqual(parts.length,2)
+  return parts[1].split(String.fromCharCode(96))[0]
+}
 file('src/main.rs',`use dn7_id_sdk::{Client, Error, VERSION, Screen};
+#[allow(dead_code,unused_variables,clippy::too_many_arguments)]
+async fn guide(store:impl dn7_id_sdk::Store,attempts:impl dn7_id_sdk::LoginStore,
+    client_id:String,secret:String,callback:String,key:String,request:String,receipt:String,
+    browser_key:[u8;32],configured_group_id:dn7_id_sdk::Uuid,app_deadline:u64,
+    registered_logout_callback:String,raw_query:&str,pending:dn7_id_sdk::LogoutState
+) -> dn7_id_sdk::Result<()> {
+    ${example('rust')}
+    ${example('fallback')}
+    Ok(())
+}
 fn main(){
     let service=Client::new("demo","local-build-only","https://drive.dn7.cn/return").unwrap();
     let flow=service.authorization(&[],Screen::Login).unwrap();

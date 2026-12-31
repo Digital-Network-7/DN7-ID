@@ -54,11 +54,21 @@ impl Client {
         let mut pairs = self.pairs(&p, scopes, screen);
         pairs.push(("client_id", self.client_id().into()));
         let loc = self.ticket_location("/oauth/authorize", &pairs).await?;
+        self.login_location(p, &loc)
+    }
+    fn login_location(&self, p: Pending, loc: &str) -> Result<Authorization> {
         // A rejected authorization can return directly to the exact callback.
         // Classify it locally, without navigating to any supplied Location.
+        let callback = Url::parse(&p.callback).map_err(|_| Error::Configuration)?;
+        // Match the same serialized base and query separator used by ID.
+        let separator = match callback.query() {
+            None => "?",
+            Some("") => "",
+            Some(_) => "&",
+        };
         if let Some(rest) = loc
-            .strip_prefix(&p.callback)
-            .and_then(|r| r.strip_prefix(if p.callback.contains('?') { '&' } else { '?' }))
+            .strip_prefix(callback.as_str())
+            .and_then(|r| r.strip_prefix(separator))
         {
             let values = parse_query(rest)?;
             let get = |k: &str| values.get(k).map(|v| v.as_ref()).unwrap_or("");
@@ -75,7 +85,7 @@ impl Client {
             return Err(Error::InvalidProof);
         }
         Ok(Authorization {
-            url: ticket_url(self.issuer(), &loc, "/authorize")?,
+            url: ticket_url(self.issuer(), loc, "/authorize")?,
             pending: p,
         })
     }
@@ -110,6 +120,33 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn denial_uses_the_provider_normalized_callback_and_preserves_state_checks() {
+        for raw in [
+            "https://drive.dn7.cn",
+            "https://drive.dn7.cn:443",
+            "https://drive.dn7.cn/?",
+            "https://drive.dn7.cn/return?site=drive",
+        ] {
+            let client = Client::new("sample", "fixture", raw).unwrap();
+            let pending = client.pending(false);
+            let mut response = Url::parse(raw).unwrap();
+            response
+                .query_pairs_mut()
+                .append_pair("error", "access_denied")
+                .append_pair("state", pending.state())
+                .append_pair("iss", ISSUER);
+            let loc = response.as_str();
+            assert_eq!(
+                client.login_location(client.pending(false), loc).err(),
+                Some(Error::InvalidProof)
+            );
+            assert_eq!(
+                client.login_location(pending, loc).err(),
+                Some(Error::AccessDenied)
+            );
+        }
+    }
     #[test]
     fn only_the_fixed_path_and_one_opaque_ticket_are_allowed() {
         let path = "/authorize";

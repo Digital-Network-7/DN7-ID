@@ -106,13 +106,15 @@ id.bind_login(&attempts, &browser_key, start.pending).await?;
 let session = id.finish_bound_login(
     &attempts, &browser_key, &request, &receipt
 ).await?;
-let user = id.request(&session, Activity::Passive).identity().await?;
+let check = id.request(&session, Activity::Passive);
+check.identity().await?;
 let stored = Stored::expiring(session, app_deadline);
 // 核对原访客会话版本，原子换发新 Cookie，加密保存 stored。
 
 // 每个受保护请求先读取本站会话，再实时鉴权
 let session = id.managed(&store, &key).await?;
-let user = id.request(&session, Activity::Passive).identity().await?;
+let check = id.request(&session, Activity::Passive);
+let user = check.identity().await?;
 let allowed = user.is_system_admin || user.in_group(configured_group_id);`
 
 const fallback=`// 顶层登录。完成绑定后只将 flow.url 交给浏览器。

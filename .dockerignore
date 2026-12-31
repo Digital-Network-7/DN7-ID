@@ -10,6 +10,7 @@
 !migrations/*.sql
 !deploy/
 !deploy/init.sql
+!deploy/runtime.sql
 !web/
 !web/index.html
 !web/package.json

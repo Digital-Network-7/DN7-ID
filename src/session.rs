@@ -316,8 +316,11 @@ async fn issue_with_registration(
     );
     let (device, os, browser) = device_info(h);
     let mut tx = s.pool.begin().await?;
-    let row=sqlx::query("SELECT auth_version,banned_until>now() AS banned,deleting_at,dn7_protected(id) AS protected,totp IS NOT NULL AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
-        .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(incorrect)?;
+    let previous_device = risk::device(s, h).map(|dev| history::digest(s, id, "device", &dev));
+    let row=sqlx::query("SELECT auth_version,banned_until>now() AS banned,deleting_at,dn7_protected(id) AS protected,totp IS NOT NULL AS mfa,
+        created_at<=now()-interval '1 day' AND EXISTS(SELECT 1 FROM account_history WHERE user_id=$1 AND kind='device' AND value=$2 AND at>now()-interval '90 days') AS returning_device
+        FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
+        .bind(id).bind(previous_device).fetch_optional(&mut *tx).await?.ok_or_else(incorrect)?;
     if row.get::<i64, _>("auth_version") != version
         || row.get::<Option<bool>, _>("banned") == Some(true)
     {
@@ -370,7 +373,7 @@ async fn issue_with_registration(
         .set_ex::<_, _, ()>(s.key("active", &sid), id, ttl as u64)
         .await?;
     tx.commit().await?;
-    if !proof.suspicious {
+    if !proof.suspicious && row.get::<bool, _>("returning_device") {
         s.remember_login_priority(h).await;
     }
     let mut response = if let Some(flow) = h.get("x-dn7-direct") {

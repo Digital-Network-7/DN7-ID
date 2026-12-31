@@ -41,11 +41,36 @@ const RATE: u32 = 8000;
 const GROUP: usize = 19200;
 const SAMPLES: usize = 4 * GROUP;
 
+// Vary the number of samples per cue and distribute spare time among the
+// gaps. Cue groups remain separated for listeners who need to replay them.
+fn timing(rng: &mut impl Rng) -> [(usize, usize); 7] {
+    let mut samples = [(0, 0); 7];
+    let mut position = rng.gen_range(910..=1250);
+    for (i, slot) in samples.iter_mut().enumerate() {
+        let remaining = 6 - i;
+        let length = rng
+            .gen_range(1290..=1840)
+            .min(17100 - position - remaining * 1620);
+        *slot = (position, length);
+        position += length;
+        if remaining > 0 {
+            let space = 17100 - position - remaining * 1290 - (remaining - 1) * 330;
+            position += rng.gen_range(330..=850).min(space);
+        }
+    }
+    samples
+}
+
 fn sweep(buf: &mut [u8], rising: bool, rng: &mut impl Rng) {
     use std::f32::consts::TAU;
     let low = rng.gen_range(425.0..550.0);
     let span = rng.gen_range(460.0..625.0);
-    let bend = rng.gen_range(-0.38..0.38);
+    let bend = rng.gen_range(-0.65..0.65);
+    let wobble = rng.gen_range(35.0..85.0);
+    let vibrato = rng.gen_range(1.5..3.5);
+    let harmony = rng.gen_range(0.12..0.25);
+    let mut overlay = rng.gen_range(0.0..TAU);
+    let texture = rng.gen_range(350.0..1180.0);
     let amplitude = rng.gen_range(63.0..85.0);
     let mut phase = rng.gen_range(0.0..TAU);
     let last = buf.len() - 1;
@@ -53,10 +78,15 @@ fn sweep(buf: &mut [u8], rising: bool, rng: &mut impl Rng) {
         let t = i as f32 / last as f32;
         let progress = if rising { t } else { 1.0 - t };
         let freq = low + span * (progress + bend * progress * (1.0 - progress));
+        let freq = freq + wobble * (t * vibrato * TAU).sin() * (t * std::f32::consts::PI).sin();
         phase += TAU * freq / RATE as f32;
+        overlay += TAU * texture / RATE as f32;
         let envelope = i.min(last - i).min(112) as f32 / 112.;
-        let sample = f32::from(*x) + phase.sin() * amplitude * envelope;
-        *x = sample.round().clamp(1., 254.) as u8;
+        let sample = f32::from(*x)
+            + (phase.sin() + harmony * (phase * 2.0).sin() + 0.12 * overlay.sin())
+                * amplitude
+                * envelope;
+        *x = sample.round().clamp(20., 236.) as u8;
     }
 }
 
@@ -89,9 +119,7 @@ fn audio(rng: &mut impl Rng) -> (Value, Value) {
         directions[..usize::from(count)].fill(true);
         directions.shuffle(rng);
         // Leave quiet gaps between groups, even at the longest cue length.
-        for (slot, rising) in directions.into_iter().enumerate() {
-            let start = slot * 2220 + rng.gen_range(1000..=1260);
-            let len = rng.gen_range(1390..=1620);
+        for ((start, len), rising) in timing(rng).into_iter().zip(directions) {
             sweep(&mut group[start..start + len], rising, rng);
         }
     }
@@ -113,6 +141,7 @@ pub(super) fn new(method: &str) -> Result<(Value, Value)> {
     } else {
         (300, 150)
     };
+    let accent = *COLORS.choose(&mut rng).unwrap();
     let mut img = RgbImage::from_fn(w, h, |x, y| {
         let c = (((x + y + seed) % 53) / 8 + ((x * y + seed) % 13)) as u8;
         Rgb([20 + c, 39 + c, 79 + c + (x / 9) as u8])
@@ -130,9 +159,13 @@ pub(super) fn new(method: &str) -> Result<(Value, Value)> {
                 let cx = 50 + 100 * (i as i32 % 3) + rng.gen_range(-7..=7);
                 let cy = 37 + 75 * (i as i32 / 3) + rng.gen_range(-6..=6);
                 let color = Rgb(*COLORS.choose(&mut rng).unwrap());
+                let scale = rng.gen_range(0.88f32..1.10);
+                let (sin, cos) = rng.gen_range(-0.15f32..0.15).sin_cos();
                 for y in -22..=22 {
                     for x in -22..=22 {
-                        if shape(*id, x, y) {
+                        let sx = (x as f32 * cos - y as f32 * sin) / scale;
+                        let sy = (x as f32 * sin + y as f32 * cos) / scale;
+                        if shape(*id, sx.round() as i32, sy.round() as i32) {
                             img.put_pixel((cx + x) as u32, (cy + y) as u32, color)
                         }
                     }
@@ -148,18 +181,20 @@ pub(super) fn new(method: &str) -> Result<(Value, Value)> {
         "rotate" => {
             let angle: i32 = rng.gen_range(3..=33) * 10;
             let (sin, cos) = (angle as f64).to_radians().sin_cos();
+            let shaft = rng.gen_range(9.0..14.0);
+            let radius = rng.gen_range(67.0..77.0);
             for (x, y, p) in img.enumerate_pixels_mut() {
                 let a = x as f64 - 90.;
                 let b = y as f64 - 90.;
                 let dx = (a * cos + b * sin).abs();
                 let dy = b * cos - a * sin;
-                if (68.0..=71.).contains(&a.hypot(b)) {
-                    *p = Rgb(COLORS[1]);
+                if (a.hypot(b) - radius).abs() < 1.8 {
+                    *p = Rgb(accent);
                 }
                 if ((-55.0..=-8.).contains(&dy) && dx <= (dy + 56.) * 0.8)
-                    || ((-9.0..=46.).contains(&dy) && dx < 12.)
+                    || ((-9.0..=46.).contains(&dy) && dx < shaft)
                 {
-                    *p = Rgb(COLORS[0]);
+                    *p = Rgb(accent);
                 }
             }
             ("旋转图案，让箭头朝正上方".to_string(), json!(360 - angle))
@@ -173,7 +208,11 @@ pub(super) fn new(method: &str) -> Result<(Value, Value)> {
                 for y in -15..=15 {
                     for x in -15..=15 {
                         if shape(i % 6, x, y) {
-                            img.put_pixel((cx + x) as u32, (cy + y) as u32, Rgb([46, 75, 128]))
+                            img.put_pixel(
+                                (cx + x) as u32,
+                                (cy + y) as u32,
+                                Rgb(accent.map(|x| x / 2)),
+                            )
                         }
                     }
                 }
@@ -183,7 +222,7 @@ pub(super) fn new(method: &str) -> Result<(Value, Value)> {
                 let dy = (y as i32 - 75).abs();
                 if dx.max(dy) <= 20 {
                     *p = Rgb(if dx.max(dy) >= 18 {
-                        COLORS[2]
+                        accent
                     } else {
                         [8, 18, 40]
                     });
@@ -193,6 +232,18 @@ pub(super) fn new(method: &str) -> Result<(Value, Value)> {
         }
         _ => return Err(bad("验证方式无效")),
     };
+    // Blend a common translucent colour field across the illustration.
+    // The cues keep their contrast, but no element uses a marker colour.
+    let tint = *COLORS.choose(&mut rng).unwrap();
+
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let mix = 12 + ((x + 2 * y + seed) % 41).abs_diff(20);
+        let noise = rng.gen_range(-10i32..=10);
+        for (c, t) in p.0.iter_mut().zip(tint) {
+            let base = (u32::from(*c) * (160 - mix) + u32::from(t) * mix) / 160;
+            *c = (base as i32 + noise).clamp(0, 255) as u8;
+        }
+    }
     Ok((
         json!({"method":method,"instruction":instruction,"image":png(img)?}),
         answer,
@@ -212,6 +263,21 @@ pub(super) fn matches(method: &str, expected: &Value, input: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audio_groups_use_variable_spacing_and_preserve_quiet_margins() {
+        use rand::{SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(22);
+        for _ in 0..40 {
+            let cues = timing(&mut rng);
+            assert!(cues[0].0 >= 900);
+            assert!(cues[6].0 + cues[6].1 <= 17100);
+            assert!(cues.windows(2).all(|x| x[1].0 >= x[0].0 + x[0].1 + 280));
+            assert!(
+                cues.windows(2)
+                    .any(|x| x[1].0 - x[0].0 != cues[1].0 - cues[0].0)
+            );
+        }
+    }
     #[test]
     fn directions_have_comparable_loudness_and_soft_edges() {
         use rand::{SeedableRng, rngs::StdRng};

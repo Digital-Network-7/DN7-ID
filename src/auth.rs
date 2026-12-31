@@ -242,7 +242,7 @@ async fn otp_on(
 // server-issued, single-use challenge result may satisfy an escalated check.
 pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value) -> Result<Value> {
     guest(s, h).await?;
-    let ip_count = s.rate("login-ip", ip(h), 60, 300).await?;
+    let ip_count = s.rate("login-ip", ip(h), 240, 300).await?;
     let verification = risk::check(s, h, v, "login").await?;
     let interactive = flag(&verification, "interactive");
     if ip_count > 14 && !interactive {
@@ -272,6 +272,42 @@ fn retry_interval(failures: i64) -> Option<i64> {
     }
 }
 
+// Keep pacing for unrecognized devices across networks without exhausting
+// the path for a previously successful device belonging to this account.
+pub(crate) async fn retry_login(
+    s: &State,
+    h: &HeaderMap,
+    uid: Option<i64>,
+    subject: &str,
+    seconds: i64,
+) -> Result<()> {
+    let id = uid.unwrap_or(-1);
+    let dev = risk::device(s, h).map(|v| history::digest(s, id, "device", &v));
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM account_history a JOIN users u ON u.id=a.user_id
+      WHERE a.user_id=$1 AND a.kind='device' AND a.value=$2 AND a.at>now()-interval '90 days'
+        AND u.created_at<=now()-interval '1 day' AND u.removed_at IS NULL)",
+    )
+    .bind(id)
+    .bind(&dev)
+    .fetch_one(&s.pool)
+    .await?;
+    if let Some(dev) = dev.filter(|_| known) {
+        s.rate("retry-history", &dev, 1, seconds).await?;
+        s.rate("retry-returning", subject, 3, seconds).await?;
+    } else {
+        s.rate(
+            "retry-source",
+            &format!("{subject}|{}", network(h)),
+            1,
+            seconds,
+        )
+        .await?;
+        s.rate("login-retry", subject, 4, seconds).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     let login = required(&v, "login", 254)?.to_lowercase();
     let interactive = flag(&login_gate(&s, &h, &v).await?, "interactive");
@@ -298,9 +334,7 @@ pub(crate) async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         return Err(risk::require_challenge(&s, &h).await?);
     }
     if let Some(seconds) = retry_interval(failures) {
-        // One interactive retry per short fixed window. A rejected request
-        // cannot extend the window or force an account-wide ten minute lock.
-        s.rate("login-retry", &subject, 1, seconds).await?;
+        retry_login(&s, &h, uid, &subject, seconds).await?;
     }
     let encoded: Option<String> = row.get("password_hash");
     if let Err(e) = s

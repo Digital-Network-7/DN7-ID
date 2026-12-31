@@ -49,10 +49,13 @@ pub(crate) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
             .await?;
         (volume, 1, cooling, false)
     };
-    if volume > cfg.block || recent > cfg.block {
+    // Shared exits escalate to an interactive check. A single device still
+    // has its own strict limit and the aggregate retains a hard ceiling.
+    let hard = cfg.block * 4;
+    if volume > hard || recent > cfg.block {
         // Log once per window. A busy network must not flood the audit database.
-        if volume == cfg.block + 1 || recent == cfg.block + 1 {
-            let key = if volume > cfg.block { network } else { client };
+        if volume == hard + 1 || recent == cfg.block + 1 {
+            let key = if volume > hard { network } else { client };
             let ttl = s.redis.clone().ttl::<_, i64>(key).await?.max(1);
             event(&s, &h, &dev, action, "network", "blocked", Some(ttl)).await?;
         }
@@ -67,8 +70,8 @@ pub(crate) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         let total = s
             .rate_exact("verify-network", &parent, i64::MAX, 600)
             .await?;
-        if total > cfg.block * scale {
-            if total == cfg.block * scale + 1 {
+        if total > hard * scale {
+            if total == hard * scale + 1 {
                 let key = s.key("verify-network", &parent);
                 let ttl = s.redis.clone().ttl::<_, i64>(key).await?.max(1);
                 event(&s, &h, &dev, action, "network", "blocked", Some(ttl)).await?;
@@ -180,6 +183,10 @@ async fn challenge(
             .cloned()
             .ok_or_else(busy)?
     };
+    if accessible {
+        s.rate("verify-audio-device", dev, 3, 600).await?;
+        s.rate("verify-audio-network", network(h), 24, 600).await?;
+    }
     s.human_budget(h, "human-step", field(&proof, "action"))
         .await?;
     let slot = s

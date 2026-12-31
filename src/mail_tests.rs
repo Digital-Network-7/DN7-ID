@@ -369,7 +369,7 @@ async fn ipv6_endpoint_limit_covers_sibling_networks() {
     f.state
         .redis
         .clone()
-        .set_ex::<_, _, ()>(f.state.key("verify-network", "2001:db8:1::/48"), 240, 600)
+        .set_ex::<_, _, ()>(f.state.key("verify-network", "2001:db8:1::/48"), 960, 600)
         .await
         .unwrap();
     let req = Request::post("/api/v1/auth/verify/start")
@@ -1584,6 +1584,102 @@ async fn quota_issuance_is_charged_by_authenticated_application_and_purpose() {
             .await
             .unwrap(),
         1
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn verify_shared_network_escalates_without_blocking_every_device() {
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let s = &f.state;
+    let mut db = s.redis.clone();
+    let net = s.key("verify-network", "local");
+    db.set_ex::<_, _, ()>(&net, 60, 600).await.unwrap();
+    let mut b = f.browser();
+    let reply = b
+        .post("auth/verify/start", json!({"action":"login"}), 200)
+        .await;
+    assert_eq!(reply["stage"], "challenge");
+    db.set_ex::<_, _, ()>(&net, 240, 600).await.unwrap();
+    b.post("auth/verify/start", json!({"action":"login"}), 429)
+        .await;
+    f.close().await;
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn quota_new_device_needs_server_login_history() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let _ = f.enrolled_system_admin().await;
+    let mut b = f.browser();
+    b.post("auth/register", registration("KnownHistory"), 200)
+        .await;
+    let s = &f.state;
+    let mut h = HeaderMap::new();
+    let token = &b.cookies["dn7_device"];
+    h.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_device={token}")).unwrap(),
+    );
+    h.insert("user-agent", HeaderValue::from_static(b.device));
+    h.insert("x-dn7-network", HeaderValue::from_static("local"));
+    let mut db = s.redis.clone();
+    let total = s.key("authz-total", "all");
+    db.set_ex::<_, _, ()>(&total, 4200, 60).await.unwrap();
+    assert_eq!(s.authz_budget(&h).await.unwrap_err().0, 429);
+    b.post("auth/logout", json!({}), 200).await;
+    sqlx::query(
+        "UPDATE users SET created_at=now()-interval '2 days' WHERE lower(username)='knownhistory'",
+    )
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    b.post(
+        "auth/login",
+        json!({"login":"KnownHistory","password":PASSWORD}),
+        200,
+    )
+    .await;
+    s.authz_budget(&h).await.unwrap();
+    let key = "user:10001";
+    let uid: i64 = sqlx::query_scalar("SELECT id FROM users WHERE lower(username)='knownhistory'")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+    let subject = crate::auth::failure_subject(Some(uid), "");
+    let guest = HeaderMap::new();
+    crate::auth::retry_login(s, &guest, Some(uid), &subject, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::auth::retry_login(s, &guest, Some(uid), &subject, 10)
+            .await
+            .unwrap_err()
+            .0,
+        429
+    );
+    crate::auth::retry_login(s, &h, Some(uid), &subject, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::auth::retry_login(s, &h, Some(uid), &subject, 10)
+            .await
+            .unwrap_err()
+            .0,
+        429
+    );
+    db.set_ex::<_, _, ()>(s.key("login-retry", key), 4, 30)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::auth::retry_login(s, &h, Some(10001), key, 10)
+            .await
+            .unwrap_err()
+            .0,
+        429
     );
     f.close().await;
 }

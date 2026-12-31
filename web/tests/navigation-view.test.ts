@@ -110,4 +110,9 @@ test('only explicit protected response failures signal a session or administrato
   status=401
   await assert.rejects(api('account/history'))
   assert.deepEqual(signals,['admin-recheck','session-expired'])
+  const reasons:string[]=[]
+  events.addEventListener('session-expired',e=>reasons.push((e as CustomEvent).detail))
+  await assert.rejects(api('session/activity',{}))
+  await assert.rejects(api('account/history'))
+  assert.deepEqual(reasons,['idle','action'])
 })

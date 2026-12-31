@@ -5,16 +5,19 @@ use std::collections::BTreeSet;
 
 // Choose a fixed server-side purpose for budget evidence. Do not let a
 // client-supplied action relabel a login or registration endpoint.
-fn direct_operation(v: &Value) -> &'static str {
+fn direct_operation(v: &Value, debug: bool) -> Result<&'static str> {
     match field(v, "step") {
-        "register" | "register_email" => "direct-register",
-        "login" | "second" | "mail_check" | "passkey_start" | "passkey_finish" => "direct-login",
+        "begin" if !debug => Ok("direct"),
+        "register" | "register_email" => Ok("direct-register"),
+        "login" | "mail_check" => Ok("direct-login"),
+        "second" if v.get("recovery_code").is_none() => Ok("direct-login"),
+        "passkey_start" | "passkey_finish" if !debug => Ok("direct-login"),
         "verify" | "solve" => match field(v, "action") {
-            "login" => "direct-login",
-            "register" => "direct-register",
-            _ => "direct",
+            "login" => Ok("direct-login"),
+            "register" => Ok("direct-register"),
+            _ => Err(bad("不支持的操作")),
         },
-        _ => "direct",
+        _ => Err(bad("不支持的操作")),
     }
 }
 
@@ -109,6 +112,7 @@ impl Flow {
         if data["sid"] != me.sid || data["flow"] != hash(&self.key) {
             return Err(denied());
         }
+        s.authz_step(h, "direct").await?;
         s.take("direct-resume", key).await?;
         self.start(s, h, Some(me.current)).await
     }
@@ -116,16 +120,14 @@ impl Flow {
     async fn dispatch(&self, mut s: State, h: HeaderMap, mut v: Value) -> Result<Response> {
         let debug = self.c.debug_parent.is_some();
         let step = field(&v, "step").to_owned();
-        if matches!(step.as_str(), "verify" | "solve")
-            && !matches!(field(&v, "action"), "login" | "register")
-        {
-            return Err(bad("不支持的操作"));
+        if step == "continue" {
+            return Ok(Json(self.resume(&s, &h, &v).await?).into_response());
         }
+        s.authz_step(&h, direct_operation(&v, debug)?).await?;
         let response = match step.as_str() {
             "begin" if !debug => {
                 return Ok(Json(self.start(&s, &h, None).await?).into_response());
             }
-            "continue" => return Ok(Json(self.resume(&s, &h, &v).await?).into_response()),
             "verify" => {
                 auth::guest(&s, &h).await?;
                 if debug {
@@ -186,7 +188,6 @@ pub(super) async fn formal(
     if caller != flow.origin {
         return Err(denied());
     }
-    s.authz_step(&h, direct_operation(&v)).await?;
     flow.bind(&mut h)?;
     for (name, key) in [
         ("x-dn7-language", "language"),
@@ -262,10 +263,10 @@ pub(super) async fn local(
     Json(v): Json<Value>,
 ) -> Result<Response> {
     let flow = Flow::load(&s, &h, &v, true).await?;
-    s.authz_step(&h, direct_operation(&v)).await?;
     flow.bind(&mut h)?;
     let step = field(&v, "step");
     if step == "review" {
+        s.authz_step(&h, "direct").await?;
         let current = current_session(&s, &h).await?;
         let mut headers = HeaderMap::new();
         let dev = risk::device(&s, &h).unwrap_or_else(|| {
@@ -291,11 +292,17 @@ pub(super) async fn local(
     }
     let bind = risk::binding(&s, &h)?;
     if step == "approve" {
-        let review = s.take("direct-review", required(&v, "ticket", 43)?).await?;
+        let key = required(&v, "ticket", 43)?;
+        let review = s
+            .lookup("direct-review", key, false)
+            .await?
+            .ok_or_else(invalid_ticket)?;
         let current = current_session(&s, &h).await?;
         if review["bind"] != bind || review["current"] != json!(current) {
             return Err(denied());
         }
+        s.authz_step(&h, "direct").await?;
+        s.take("direct-review", key).await?;
         if current.is_some() {
             return Ok(Json(flow.start(&s, &h, current).await?).into_response());
         }
@@ -332,14 +339,20 @@ mod tests {
             ("login", "register", "direct-login"),
             ("verify", "register", "direct-register"),
             ("solve", "login", "direct-login"),
-            ("solve", "unknown", "direct"),
-            ("continue", "register", "direct"),
-            ("review", "login", "direct"),
+            ("begin", "login", "direct"),
         ] {
             assert_eq!(
-                direct_operation(&json!({"step":step,"action":action})),
+                direct_operation(&json!({"step":step,"action":action}), false).unwrap(),
                 expected
             );
+        }
+        for v in [
+            json!({"step":"solve","action":"unknown"}),
+            json!({"step":"begin"}),
+            json!({"step":"second","recovery_code":"test"}),
+            json!({"step":"passkey_start"}),
+        ] {
+            assert!(direct_operation(&v, true).is_err());
         }
     }
 }

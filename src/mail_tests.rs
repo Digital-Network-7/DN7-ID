@@ -1543,6 +1543,15 @@ async fn quota_only_valid_operations_use_shared_capacity_and_reserve_is_per_acco
     db.set_ex::<_, _, ()>(s.key("authz-total", "all"), 4800, 60)
         .await
         .unwrap();
+    let by_purpose = s.key("authz-reserved-purpose", "authorize");
+    db.set_ex::<_, _, ()>(&by_purpose, 900, 60).await.unwrap();
+    assert_eq!(s.authz_budget(&h).await.unwrap_err().0, 429);
+    assert!(
+        !db.exists::<_, bool>(s.key("authz-reserved-user", "10001"))
+            .await
+            .unwrap()
+    );
+    db.del::<_, ()>(&by_purpose).await.unwrap();
     db.set_ex::<_, _, ()>(s.key("authz-reserved-user", "10001"), 24, 60)
         .await
         .unwrap();
@@ -1843,5 +1852,60 @@ async fn mail_delivery_reserves_shared_security_capacity_and_coalesces_alerts() 
         .delivery(s, address, Uuid::new_v4())
         .await
         .unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn mail_change_rolled_back_does_not_charge_the_other_recipient() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let (b, _) = f.enrolled_system_admin().await;
+    let s = &f.state;
+    let to = "next-address@example.invalid";
+    let old = "previous-address@example.invalid";
+    let mut h = HeaderMap::new();
+    h.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_session={}", b.cookies["dn7_session"])).unwrap(),
+    );
+    let mut me = s.viewer(&h).await.unwrap();
+    me.email = Some(old.to_string());
+    let mut db = s.redis.clone();
+    let code = crate::mail::budget::Class::Code;
+    for _ in 0..10 {
+        code.recipient(s, old, Uuid::new_v4()).await.unwrap();
+    }
+    code.recipient(s, to, Uuid::new_v4()).await.unwrap();
+    let queued = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox WHERE kind='mail'")
+            .fetch_one(&s.pool)
+    };
+    let before = queued().await.unwrap();
+    let result = crate::mail::start_email(s, &h, &me, to).await.unwrap_err();
+    assert_eq!(result.0, 429);
+    assert_eq!(queued().await.unwrap(), before);
+    assert_eq!(
+        db.zcard::<_, i64>(s.key("mail-day-code", to))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.zcard::<_, i64>(s.key("mail-day-code", old))
+            .await
+            .unwrap(),
+        10
+    );
+    me.email = Some("other-address@example.invalid".into());
+    crate::mail::start_email(s, &h, &me, to).await.unwrap();
+    assert_eq!(queued().await.unwrap(), before + 2);
+    assert_eq!(
+        db.zcard::<_, i64>(s.key("mail-day-code", to))
+            .await
+            .unwrap(),
+        2
+    );
     f.close().await;
 }

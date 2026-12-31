@@ -123,7 +123,8 @@ impl Quota<'_> {
                 cap: (cap / 50).max(6),
                 reason: "user",
             });
-        } else if let Some(op) = self.operation {
+        }
+        if let Some(op) = self.operation {
             limits.push(Limit {
                 key: s.key(&format!("{local}-purpose"), op),
                 cap: cap * 3 / 4,

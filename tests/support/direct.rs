@@ -5,6 +5,24 @@ async fn app(admin: &mut Browser) -> Site {
        "home":ORIGIN_APP,"callbacks":[format!("{ORIGIN_APP}/return"),"https://drive.dn7.cn:8443/done","https://other.example.org/done"],"enabled":true})).await
 }
 
+async fn charged(f: &Instance) -> i64 {
+    use redis::AsyncCommands;
+    let mut db = redis::Client::open(f.state.cfg.redis.as_str())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let key = format!(
+        "{}:authz-total:{}",
+        f.database,
+        URL_SAFE_NO_PAD.encode(Sha256::digest("all"))
+    );
+    db.get::<_, Option<i64>>(key)
+        .await
+        .unwrap()
+        .unwrap_or_default()
+}
+
 async fn begin(f: &Instance, site: &Site, status: u16) -> Value {
     let pkce = URL_SAFE_NO_PAD.encode(Sha256::digest(site.verifier.as_bytes()));
     protocol(
@@ -139,6 +157,26 @@ async fn direct_registration_password_sso_and_bound_receipt() {
     let done = step(&mut b, &t, ORIGIN_APP, "register", fields, 200).await;
     assert_eq!(done["status"], "signed_in");
     assert_eq!(b.get("session", 200).await["user"]["username"], "DeskLocal");
+    let previous = charged(&f).await;
+    step(&mut b, &t, ORIGIN_APP, "unexpected", json!({}), 400).await;
+    step(
+        &mut b,
+        &t,
+        ORIGIN_APP,
+        "verify",
+        json!({"action":"unused"}),
+        400,
+    )
+    .await;
+    step(
+        &mut b,
+        &t,
+        ORIGIN_APP,
+        "continue",
+        json!({"resume":"expired-resume-ticket"}),
+        400,
+    )
+    .await;
     let mut other = f.browser();
     step(
         &mut other,
@@ -149,6 +187,7 @@ async fn direct_registration_password_sso_and_bound_receipt() {
         401,
     )
     .await;
+    assert_eq!(charged(&f).await, previous);
     let receipt = step(
         &mut b,
         &t,
@@ -159,6 +198,7 @@ async fn direct_registration_password_sso_and_bound_receipt() {
     )
     .await;
     assert_eq!(receipt["status"], "complete");
+    assert_eq!(charged(&f).await, previous + 1);
     let result = finish(&f, &site, &t, &receipt, 200).await;
     assert_eq!(result["state"], "custom-state");
     let tokens = site
@@ -316,6 +356,15 @@ async fn direct_local_debug_requires_id_confirmation_and_live_parent() {
         .await;
     assert_eq!(review["callback"], callback);
     assert_eq!(review["origin"], t["origin"]);
+    let previous = charged(&f).await;
+    admin
+        .post(
+            "auth/direct/local",
+            json!({"step":"approve","request":t["request"],"ticket":"expired-review-ticket"}),
+            400,
+        )
+        .await;
+    admin.post("auth/direct/local",json!({"step":"verify","action":"login","request":t["request"],"permit":"expired-login-permit"}),403).await;
     admin
         .post(
             "auth/direct/local",
@@ -323,6 +372,7 @@ async fn direct_local_debug_requires_id_confirmation_and_live_parent() {
             400,
         )
         .await;
+    assert_eq!(charged(&f).await, previous);
     let reply = admin
         .post(
             "auth/direct/local",

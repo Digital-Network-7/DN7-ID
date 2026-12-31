@@ -47,7 +47,10 @@ export async function api<T = Row>(path: string, data?: unknown, cancel?:AbortSi
   const body = await res.json().catch(() => null)
   if(cancel?.aborted)throw cancel.reason
   if (!res.ok || !body) {
-    if(body?.error==='login_required'&&path!=='session/activity')window.dispatchEvent(new Event('session-expired'))
+    if(body?.error==='login_required'){
+      const detail=path==='session/activity'?'idle':'action'
+      window.dispatchEvent(new CustomEvent('session-expired',{detail}))
+    }
     if(res.status===403&&body?.error==='access_denied'&&path.startsWith('admin/'))window.dispatchEvent(new Event('admin-recheck'))
     const label = res.status === 413 ? tr('文件过大') : tr('服务暂时不可用，请稍后重试')
     const detail=path==='auth/login'&&body?.reason==='invalid_credentials'?tr('登录信息不正确，请核对账号和密码。'):

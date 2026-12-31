@@ -25,7 +25,10 @@ export function reconcile(host:Window,endpoint?:Endpoint){
       if(status!=='signed_in'&&status!=='signed_out'&&status!=='pending'&&status!=='session_changed')
         throw new Failure('invalid_response')
       if(status==='pending'&&tag!==undefined&&!isTag(tag))throw new Failure('invalid_response')
-      bus.publish(status,status==='pending'&&isTag(tag)?tag:undefined)
+      // An unchanged pending result need not repeat the marker. Only a
+      // continuing pending state can retain one, never a subsequent login.
+      const marker=status==='pending'?(isTag(tag)?tag:bus.pendingTag()):undefined
+      bus.publish(status,marker)
       return {status:'complete'}
     }catch(error){
       return stale()?{status:'cancelled'}:{status:'failed',...resultError(error)}

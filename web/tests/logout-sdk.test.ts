@@ -239,6 +239,9 @@ test('hosted return syncs only backend status across tabs and clears the pending
   assert.equal((await app.syncSession()).status,'complete')
   assert.equal(app.getSnapshot().paused,true)
   assert.deepEqual([...h.store.values()],['pending:'+h.options.logoutTag])
+  data={status:'pending'}
+  assert.equal((await app.syncSession()).status,'complete')
+  assert.deepEqual([...h.store.values()],['pending:'+h.options.logoutTag])
   for(const status of ['signed_out','signed_in']){
     data={status,private_data:'must-not-be-stored'}
     assert.equal((await app.syncSession()).status,'complete')

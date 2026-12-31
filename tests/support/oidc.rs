@@ -433,6 +433,7 @@ async fn issuer_confirmation_validates_hint_and_queues_logout() {
         .await;
     assert_eq!(preview["status"], "confirm");
     assert!(rp.active(&f, &tokens).await);
+    let before = b.cookies.clone();
     let done = b
         .post(
             "logout/confirm",
@@ -444,6 +445,11 @@ async fn issuer_confirmation_validates_hint_and_queues_logout() {
         param(done["redirect"].as_str().unwrap(), "state"),
         "desk + next"
     );
+    assert!(
+        b.cookies == before,
+        "a delayed response must not clear a newer login"
+    );
+    assert!(b.get("session", 200).await["user"].is_null());
     assert!(!rp.active(&f, &tokens).await);
     let events:Vec<(String,String)>=sqlx::query_as("SELECT kind,payload FROM outbox WHERE kind='oidc.logout' AND client_id=$1 AND state='queued'")
         .bind(&rp.id).fetch_all(&f.state.pool).await.unwrap();

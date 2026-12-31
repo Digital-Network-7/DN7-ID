@@ -178,14 +178,14 @@ function Root(){
     window.addEventListener('languagechange',localeChange)
     window.addEventListener('focus',localeChange)
     const onRestore=(e:PageTransitionEvent)=>{if(e.persisted)syncPage()}
-    const expired=()=>{
+    const expired=(event:Event)=>{
       const current=latest.current
       if(!current?.user)return
       const guest={...current,user:null,hint:null,appeal:null,forced:false}
       readSession.replace(guest)
       update(guest)
       lastCheck.current=-Infinity
-      setStale('action')
+      setStale(event instanceof CustomEvent&&event.detail==='idle'?'idle':'action')
     }
     const recheck=()=>{lastCheck.current=-Infinity;void refresh()}
     const timer=setInterval(sync,sessionInterval)

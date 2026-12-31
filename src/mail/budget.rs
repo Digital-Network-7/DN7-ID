@@ -51,6 +51,15 @@ impl Class {
         }
         Ok(())
     }
+    pub(super) async fn release_recipient(self, s: &State, to: &str, id: Uuid) -> Result<()> {
+        let (kind, _, _) = self.limits();
+        let key = s.key(&format!("mail-day-{kind}"), &valid_mail(to)?);
+        s.redis
+            .clone()
+            .zrem::<_, _, ()>(key, id.to_string())
+            .await?;
+        Ok(())
+    }
     pub(crate) async fn delivery(self, s: &State, to: &str, id: Uuid) -> Result<()> {
         self.recipient(s, to, id).await?;
         let (kind, _, hourly) = self.limits();

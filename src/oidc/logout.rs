@@ -217,12 +217,9 @@ pub(super) async fn confirm(
     if let Some(me) = &user {
         s.close_session(&me.sid, "logout").await?;
     }
-    let mut response =
-        Json(json!({"status":"done","redirect":redirect,"ended":user.is_some()})).into_response();
-    if user.is_some() {
-        session::set_cookie(&s, response.headers_mut(), "session", "", 0);
-    }
-    Ok(response)
+    // The old handle is already invalid. A delayed Set-Cookie deletion
+    // would also discard a new session established in another tab.
+    Ok(Json(json!({"status":"done","redirect":redirect,"ended":user.is_some()})).into_response())
 }
 
 pub(crate) async fn logout_token(

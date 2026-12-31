@@ -48,10 +48,21 @@ pub(crate) async fn localized<'e>(
     language: &str,
     template: Template<'_>,
 ) -> Result<()> {
+    queue_localized(db, s, uid, to, language, template, Uuid::new_v4()).await
+}
+
+async fn queue_localized<'e>(
+    db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    s: &State,
+    uid: i64,
+    to: &str,
+    language: &str,
+    template: Template<'_>,
+    id: Uuid,
+) -> Result<()> {
     if s.cfg.smtp.is_none() {
         return Err(unavailable());
     }
-    let id = Uuid::new_v4();
     // Interactive requests receive immediate feedback. The delivery worker
     // checks all envelopes, including automatic alerts and legacy queue rows.
     if matches!(
@@ -298,9 +309,23 @@ pub async fn start_email(
     let ticket=s.ticket("email",&json!({"binding":stepup::setup_binding(s,h,me),"to":to,"code":hash(&code),"old":hash(&old)}),600).await?;
     let mut tx = s.pool.begin().await?;
     let language = locale::language(h);
-    localized(&mut *tx, s, me.id, &to, language, Template::Bind(&code)).await?;
-    if let Some(addr) = &me.email {
-        localized(&mut *tx, s, me.id, addr, language, Template::Change(&old)).await?;
+    let mut notices = vec![(to.as_str(), Template::Bind(&code), Uuid::new_v4())];
+    if let Some(addr) = me.email.as_deref() {
+        notices.push((addr, Template::Change(&old), Uuid::new_v4()));
+    }
+    for &(address, template, id) in &notices {
+        if let Err(err) = queue_localized(&mut *tx, s, me.id, address, language, template, id).await
+        {
+            tx.rollback().await?;
+            // Release only the IDs of this confirmed rollback. Neither a
+            // commit timeout nor a worker retry is evidence of non-delivery.
+            for &(address, template, id) in &notices {
+                budget::Class::from_template(template)
+                    .release_recipient(s, address, id)
+                    .await?;
+            }
+            return Err(err);
+        }
     }
     tx.commit().await?;
     Ok(json!({"ticket":ticket,"old_required":me.email.is_some()}))

@@ -128,7 +128,7 @@ async fn register(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
     let mut id = None;
     for _ in 0..48 {
         let candidate = rand::thread_rng().gen_range(lo..=hi);
-        let inserted=sqlx::query("INSERT INTO users(id,username,nickname,password_hash,owner,totp,totp_counter,terms,privacy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT(id) DO NOTHING")
+        let inserted=sqlx::query("INSERT INTO users(id,username,nickname,password_hash,system_admin,totp,totp_counter,terms,privacy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) ON CONFLICT(id) DO NOTHING")
             .bind(candidate).bind(name).bind(nick).bind(&ph).bind(first)
             .bind(initial.as_ref().map(|v|&v.0)).bind(initial.as_ref().map(|v|v.1).unwrap_or(-1))
             .bind(&s.cfg.contract).execute(&mut *tx).await?.rows_affected();
@@ -227,7 +227,7 @@ async fn otp_on(
 
 // Reject untrusted requests before resolving any account identifier. Only a
 // server-issued, single-use challenge result may satisfy an escalated check.
-pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value) -> Result<bool> {
+pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value) -> Result<Value> {
     guest(s, h).await?;
     let ip_count = s.rate("login-ip", ip(h), 60, 300).await?;
     let verification = risk::check(s, h, v, "login").await?;
@@ -235,7 +235,7 @@ pub(super) async fn login_gate(s: &State, h: &HeaderMap, v: &Value) -> Result<bo
     if ip_count > 14 && !interactive {
         return Err(risk::require_challenge(s, h).await?);
     }
-    Ok(interactive)
+    Ok(verification)
 }
 
 // All identifiers of a real account share one budget. Missing accounts still
@@ -261,7 +261,7 @@ fn retry_interval(failures: i64) -> Option<i64> {
 
 async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     let login = required(&v, "login", 254)?.to_lowercase();
-    let interactive = login_gate(&s, &h, &v).await?;
+    let interactive = flag(&login_gate(&s, &h, &v).await?, "interactive");
     let row = sqlx::query(
         "SELECT u.id,u.auth_version,
           CASE WHEN u.banned_until IS NULL OR u.banned_until<=now() THEN u.password_hash END AS password_hash,

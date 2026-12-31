@@ -137,7 +137,7 @@ async fn submit(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
 async fn lock_user(tx: &mut Tx<'_>, uid: Option<i64>, ver: Option<i64>) -> Result<bool> {
     let Some(id) = uid else { return Ok(false) };
     Ok(sqlx::query_scalar::<_, bool>(
-        "SELECT auth_version=$2 AND NOT owner AND removed_at IS NULL AND deleting_at IS NULL
+        "SELECT auth_version=$2 AND NOT system_admin AND removed_at IS NULL AND deleting_at IS NULL
         AND (banned_until IS NULL OR banned_until<=now()) FROM users WHERE id=$1 FOR UPDATE",
     )
     .bind(id)

@@ -1,3 +1,4 @@
+import {canSuggestPasskey} from './passkeys'
 import {challengeText,tr} from './locale.ts'
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {CheckCircle2,ChevronRight,RefreshCw,ShieldCheck,ShieldAlert} from 'lucide-react'
@@ -19,7 +20,8 @@ export function useVerification(action?:Purpose){
     setBusy(true);setError('')
     if(!ticket){setOpen(false);setStep(undefined)}
     try{
-      const next=await api<Verification>('auth/verify/'+(ticket?'solve':'start'),{action,ticket,answer,alternative})
+      const conditional=action==='login'&&!ticket&&canSuggestPasskey()?true:undefined
+      const next=await api<Verification>('auth/verify/'+(ticket?'solve':'start'),{action,ticket,answer,alternative,conditional})
       if(id!==version.current)return
       setStep({...next,expires:started+300000,action})
       setOpen(next.stage==='challenge')

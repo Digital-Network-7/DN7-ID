@@ -5,7 +5,7 @@ FROM live_clients AS c
 LEFT JOIN LATERAL (
     SELECT se.sid, se.ref AS reference, CASE WHEN c.app_type='internal' THEN se.user_id::text
                 ELSE pair.subject::text END AS subject, t.expires_at AS expires,
-           u.owner, coalesce(membership.required,0) AS required, coalesce(membership.matched,0) AS matched,
+           u.system_admin, coalesce(membership.required,0) AS required, coalesce(membership.matched,0) AS matched,
            CASE WHEN c.app_type='internal' THEN dn7_effective_groups(u.id) END AS groups,
            ARRAY(
                SELECT x FROM unnest(t.scopes) AS x

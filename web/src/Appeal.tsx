@@ -39,8 +39,8 @@ export function Evidence(){
       placeholder={tr("选填，请勿输入当前密码")} autoComplete="off" maxLength={128}/>)}
     {count<3&&<button type="button" className="text-btn align-start" onClick={()=>setCount(n=>n+1)}>{tr("＋ 添加历史密码")}</button>}
     <Field label={tr("注册年月（北京时间）")} name="month" type="month" max={chinaMonth(new Date())} placeholder={tr("例如 2024-03")}/>
-    <Field label={tr("曾绑定的邮箱")} type="email" name="prior_email" autoComplete="off" maxLength={254}/>
-    <Field label={tr("曾用用户名")} name="names" autoComplete="off" maxLength={64} placeholder={tr("最多 3 个，用空格或逗号分隔")}/>
+    <Field label={tr("曾绑定的邮箱")} type="email" name="prior_email" id="appeal-prior-email" autoComplete="off" maxLength={254}/>
+    <Field label={tr("曾用用户名")} name="names" id="appeal-prior-usernames" autoComplete="off" maxLength={64} placeholder={tr("最多 3 个，用空格或逗号分隔")}/>
     <Ownership/>
   </>
 }
@@ -128,8 +128,8 @@ function NewAppeal(){
     </div>
     <form key={step} className="stack" onSubmit={submit} autoComplete="off">
       {step===0&&<>
-        <Field name="login" required label={tr("用户名或数字 ID")} maxLength={20} readOnly={!!verified}/>
-        <Field name="contact" label={tr("可联系的邮箱")} icon={<Mail/>} type="email" required maxLength={254} readOnly={!!verified}/>
+        <Field name="login" id="appeal-login" autoComplete="off" required label={tr("用户名或数字 ID")} maxLength={20} readOnly={!!verified}/>
+        <Field name="contact" id="appeal-contact" autoComplete="email" label={tr("可联系的邮箱")} icon={<Mail/>} type="email" required maxLength={254} readOnly={!!verified}/>
         {!session.mail?<Notice>{tr("邮件服务尚未配置，暂不能核验联系邮箱，请联系系统管理员。")}</Notice>:
           verified?<><OTP name="email_code" label={tr("邮箱验证码")}/>
             <div className="between"><small>{tr("5 分钟内有效")}</small><button type="button" className="text-btn" disabled={task.busy}
@@ -175,7 +175,7 @@ function Followup({mode,ticket}:{mode:string;ticket:string}){
       {objection?<><p>{tr("如果这份申诉由本人提交，请直接关闭页面。提出异议会立即暂停账号恢复。")}</p>
         <label className="check"><input required type="checkbox"/>{tr("确认这份申诉非本人发起")}</label></>:
         extra?<><p>{tr("若原申请未核实归属或有人提出异议，请完成一次新的归属验证。")}</p><Ownership user={session.user} supplement/><Description supplement/></>:
-        <Field label={tr("申诉时验证的联系邮箱")} name="contact" required type="email" maxLength={254}/>}
+        <Field label={tr("申诉时验证的联系邮箱")} name="contact" id="appeal-contact" autoComplete="email" required type="email" maxLength={254}/>}
       <Notice>{task.error}</Notice><Submit busy={task.busy}>{objection?tr('暂停恢复并复核'):extra?tr('提交补充资料'):tr('重新发送')}</Submit>
     </form>}
     <Return/>

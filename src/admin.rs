@@ -7,7 +7,7 @@ mod operator;
 async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     let me = s.staff(&h).await?;
     let timezone = locale::timezone(&s, &h).await?;
-    if !me.owner {
+    if !me.system_admin {
         return operator::overview(&s, timezone).await;
     }
     let data=sqlx::query_scalar::<_,Value>(
@@ -40,11 +40,15 @@ async fn users(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Js
     let batch = p.scroll::<pagination::NumberKey>(
         &s,
         me.id,
-        if me.owner { "users" } else { "operator.users" },
+        if me.system_admin {
+            "users"
+        } else {
+            "operator.users"
+        },
     )?;
     let (at, id) = batch.after.unzip();
     let users=sqlx::query_as("SELECT jsonb_build_object('id',id,'nickname',nickname,'avatar',avatar,'username',username,
-     'owner',owner,'operator',($7 AND dn7_operator(id)), 'email_verified',email IS NOT NULL,
+     'system_admin',system_admin,'operator',($7 AND dn7_operator(id)), 'email_verified',email IS NOT NULL,
      'last_login',(SELECT at FROM audit WHERE user_id=u.id AND action='login' ORDER BY at DESC LIMIT 1),
      'created_at',created_at,'pending',deleting_at IS NOT NULL,'banned',coalesce(banned_until>now(),false),
      'mfa',totp IS NOT NULL), (created_at,id)
@@ -53,13 +57,13 @@ async fn users(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Js
        AND ($5::timestamptz IS NULL OR created_at < $5 OR (created_at=$5 AND id > $6))
      ORDER BY created_at DESC,id LIMIT $4 OFFSET $3")
      .bind(&q).bind(q.parse::<i64>().unwrap_or(-1)).bind(batch.offset()).bind(batch.limit())
-     .bind(at).bind(id).bind(me.owner).fetch_all(&s.pool).await?;
+     .bind(at).bind(id).bind(me.system_admin).fetch_all(&s.pool).await?;
     batch.response(users)
 }
 async fn detail(S(s): S<State>, h: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
     let me = s.staff(&h).await?;
     let mut user=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'nickname',nickname,'username',username,'avatar',avatar,
-        'owner',owner,'operator',dn7_operator(id),
+        'system_admin',system_admin,'operator',dn7_operator(id),
         'email',CASE WHEN email IS NOT NULL THEN left(email,1)||'***@***' END,
         'last_login',(SELECT at FROM audit WHERE user_id=u.id AND action='login' ORDER BY at DESC LIMIT 1),
         'created_at',created_at,'deleting_at',deleting_at,'reason',ban_reason,'banned',coalesce(banned_until>now(),false),'until',banned_until,
@@ -73,9 +77,9 @@ async fn detail(S(s): S<State>, h: HeaderMap, Path(id): Path<i64>) -> Result<Jso
              ORDER BY r.builtin DESC,(r.name='系统管理员') DESC,r.id),'[]') FROM memberships m JOIN roles r ON r.id=m.role_id
             WHERE m.user_id=u.id AND (m.expires_at IS NULL OR m.expires_at>now()))) ELSE '{}'::jsonb END
         FROM users u WHERE id=$1 AND removed_at IS NULL AND ($2 OR NOT dn7_protected(id))")
-        .bind(id).bind(me.owner).bind(me.id).fetch_one(&s.pool).await?;
+        .bind(id).bind(me.system_admin).bind(me.id).fetch_one(&s.pool).await?;
     user["sessions"] = json!(account::device_list(&s, id, None).await?);
-    if !me.owner {
+    if !me.system_admin {
         // Do not expose sessions created after a simultaneous promotion.
         sqlx::query(
             "SELECT id FROM users WHERE id=$1 AND NOT dn7_protected(id) AND dn7_operator($2)",
@@ -89,7 +93,7 @@ async fn detail(S(s): S<State>, h: HeaderMap, Path(id): Path<i64>) -> Result<Jso
 }
 async fn audit(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Json<Value>> {
     let me = s.staff(&h).await?;
-    if !me.owner {
+    if !me.system_admin {
         return operator::audit(&s, me.id, p).await;
     }
     let batch = p.scroll::<pagination::NumberKey>(&s, me.id, "audit")?;
@@ -155,7 +159,7 @@ pub(super) async fn lock_target(
         FROM users WHERE id=$1 AND removed_at IS NULL AND ($2 OR NOT dn7_protected(id))",
     )
     .bind(id)
-    .bind(me.owner)
+    .bind(me.system_admin)
     .bind(me.id)
     .fetch_one(&mut **tx)
     .await?)
@@ -191,7 +195,7 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
             }
             let nickname = if action == "reset_nickname" {
                 format!("用户{id}")
-            } else if me.owner {
+            } else if me.system_admin {
                 required(&v, "nickname", 40)?.to_owned()
             } else {
                 return Err(denied());
@@ -222,7 +226,7 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
             let mut revoke_all = true;
             if action == "ban" {
                 // Never let an operator shorten or overwrite an existing restriction.
-                if !me.owner && user.get::<bool, _>("banned") {
+                if !me.system_admin && user.get::<bool, _>("banned") {
                     return Err(denied());
                 }
                 let until: Option<chrono::DateTime<chrono::Utc>> =
@@ -231,14 +235,16 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
                 if until.is_some_and(|u| u <= now) {
                     return Err(bad("请选择未来的解封时间"));
                 }
-                if !me.owner && until.is_none_or(|u| u > now + chrono::Duration::days(30)) {
+                if !me.system_admin && until.is_none_or(|u| u > now + chrono::Duration::days(30)) {
                     return Err(bad("封禁期限不能超过 30 天"));
                 }
                 notes["until"] = json!(until);
                 sqlx::query("UPDATE users SET banned_until=coalesce($2,'9999-12-31'::timestamptz),ban_reason=$3,banned_by=$4 WHERE id=$1")
                     .bind(id).bind(until).bind(reason).bind(me.id).execute(&mut *tx).await?;
             } else if action == "unban" {
-                if !me.owner && (!user.get::<bool, _>("mine") || !user.get::<bool, _>("banned")) {
+                if !me.system_admin
+                    && (!user.get::<bool, _>("mine") || !user.get::<bool, _>("banned"))
+                {
                     return Err(Error(
                         StatusCode::FORBIDDEN,
                         "access_denied",

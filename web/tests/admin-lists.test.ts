@@ -26,7 +26,7 @@ function mount(t:TestContext,section:string,tab='',reply?:(url:URL,init:RequestI
   }
   const container=body.appendChild(doc.createElement('div'))
   const root=createRoot(container as unknown as HTMLElement)
-  const user={id:10001,nickname:'Test',owner:!operator,operator,totp_enabled:true}
+  const user={id:10001,nickname:'Test',system_admin:!operator,operator,totp_enabled:true}
   const personal=section==='history'
   const route={path:path??(personal?'/account/':'/admin/')+section,search:tab?'?tab='+tab:'',revision:1}
   const requests:URL[]=[]
@@ -95,6 +95,24 @@ test('overview shows one event even when a previous server sends a longer list',
   assert.doesNotMatch(text(main),/test\.previous/)
   assert.ok(main.all('a').some(a=>a.attrs.get('href')==='/admin/audit'))
   await list.close()
+})
+
+test('the overview labels both historical and current system administrator recovery events',async t=>{
+  for(const [action,label] of [
+    ['maintenance.owner_requested','申请恢复系统管理员账号'],
+    ['maintenance.system_admin_requested','申请恢复系统管理员账号'],
+    ['maintenance.owner_failed','系统管理员账号恢复验证失败'],
+    ['maintenance.system_admin_failed','系统管理员账号恢复验证失败'],
+  ]){
+    const list=mount(t,'overview','',()=>Response.json({users:1,apps:2,sessions:3,alerts:0,trend:[],
+      recent:[{action,id:3,at:'2026-01-01T00:00:00Z'}]}))
+    try{
+      await list.render()
+      const page=text(list.container.all('main')[0])
+      assert.ok(page.includes(label),action)
+      assert.ok(!page.includes(action))
+    }finally{await list.close()}
+  }
 })
 
 test('group creation needs only a name and details show its UUID',async t=>{

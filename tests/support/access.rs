@@ -7,8 +7,8 @@ struct App {
 }
 
 impl App {
-    async fn register(owner: &mut Browser, name: &str, mode: &str) -> Self {
-        let app = owner
+    async fn register(system_admin: &mut Browser, name: &str, mode: &str) -> Self {
+        let app = system_admin
             .post(
                 "admin/apps",
                 json!({"product":"离线准入","name":name,"app_type":mode,"policy":"open",
@@ -34,8 +34,8 @@ impl App {
 
 async fn setup() -> (Instance, Browser, App, i64) {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
-    let app = App::register(&mut owner, "drive", "internal").await;
+    let mut system_admin = f.system_admin().await;
+    let app = App::register(&mut system_admin, "drive", "internal").await;
     let mut user = f.browser();
     let uid = user
         .post("auth/register", registration("OfflineMember"), 200)
@@ -49,15 +49,15 @@ async fn setup() -> (Instance, Browser, App, i64) {
         .execute(&f.state.pool)
         .await
         .unwrap();
-    (f, owner, app, uid)
+    (f, system_admin, app, uid)
 }
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn only_enabled_internal_clients_can_check_their_own_live_grants() {
-    let (f, mut owner, app, uid) = setup().await;
-    let other = App::register(&mut owner, "other", "internal").await;
-    let external = App::register(&mut owner, "forum", "authorized").await;
+    let (f, mut system_admin, app, uid) = setup().await;
+    let other = App::register(&mut system_admin, "other", "internal").await;
+    let external = App::register(&mut system_admin, "forum", "authorized").await;
     let path = format!("/api/v1/app/users/{uid}/access");
     let wrong = STANDARD.encode(format!("{}:{}", app.id, "x".repeat(43)));
     for auth in [
@@ -80,7 +80,7 @@ async fn only_enabled_internal_clients_can_check_their_own_live_grants() {
         .await
         .unwrap();
     app.check(&f, uid, false).await;
-    owner
+    system_admin
         .post(
             "admin/apps/change",
             json!({"id":app.id,"action":"pause"}),
@@ -95,9 +95,9 @@ async fn only_enabled_internal_clients_can_check_their_own_live_grants() {
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn internal_platform_access_is_independent_of_membership_without_a_session() {
-    let (f, mut owner, app, uid) = setup().await;
-    let developer = roles::create(&mut owner, "开发人员").await;
-    let tester = roles::create(&mut owner, "内测用户").await;
+    let (f, mut system_admin, app, uid) = setup().await;
+    let developer = roles::create(&mut system_admin, "开发人员").await;
+    let tester = roles::create(&mut system_admin, "内测用户").await;
     for group in [&developer, &tester] {
         sqlx::query("INSERT INTO client_roles(client_id,role_id) VALUES ($1,$2)")
             .bind(&app.id)
@@ -106,7 +106,7 @@ async fn internal_platform_access_is_independent_of_membership_without_a_session
             .await
             .unwrap();
     }
-    owner
+    system_admin
         .post(
             "admin/groups/member",
             json!({"id":developer["id"],"user_id":uid}),
@@ -123,7 +123,7 @@ async fn internal_platform_access_is_independent_of_membership_without_a_session
         assert!(err.as_database_error().unwrap().is_check_violation());
         app.check(&f, uid, true).await;
     }
-    owner
+    system_admin
         .post(
             "admin/groups/member",
             json!({"id":tester["id"],"user_id":uid}),
@@ -143,7 +143,7 @@ async fn internal_platform_access_is_independent_of_membership_without_a_session
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn bans_and_deletion_override_an_open_grant() {
-    let (f, _owner, app, uid) = setup().await;
+    let (f, _system_admin, app, uid) = setup().await;
     for (change, expected) in [
         ("banned_until=now()+interval '1 day'", false),
         ("banned_until=now()-interval '1 day'", true),

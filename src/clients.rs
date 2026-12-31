@@ -115,7 +115,7 @@ async fn members(
 ) -> Result<Json<Value>> {
     s.admin(&h).await?;
     let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',u.id,'nickname',u.nickname,'username',u.username,'expires_at',m.expires_at,
-            'locked',u.owner AND r.builtin AND r.name='系统管理员' AND NOT EXISTS(SELECT FROM users WHERE owner AND id<>u.id))
+            'locked',u.system_admin AND r.builtin AND r.name='系统管理员' AND NOT EXISTS(SELECT FROM users WHERE system_admin AND id<>u.id))
         FROM memberships m JOIN users u ON m.user_id=u.id JOIN roles r ON r.id=m.role_id
         WHERE m.role_id=$1 AND u.removed_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>now())
         ORDER BY m.granted_at DESC,m.user_id LIMIT 31 OFFSET $2")
@@ -202,15 +202,15 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
     };
     let mut tx = s.pool.begin().await?;
     // Serialize opposing changes in a consistent order, then read a fresh
-    // snapshot. A revoked operator or owner cannot finish a queued mutation.
+    // snapshot. A revoked operator or system administrator cannot finish a queued mutation.
     sqlx::query("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE")
         .bind(admin.id)
         .bind(uid)
         .fetch_all(&mut *tx)
         .await?;
     s.lock_staff(&mut tx, &admin).await?;
-    let (owner, eligible, operator): (bool, bool, bool) = sqlx::query_as(
-        "SELECT owner, nullif(totp,'') IS NOT NULL AND deleting_at IS NULL
+    let (system_admin, eligible, operator): (bool, bool, bool) = sqlx::query_as(
+        "SELECT system_admin, nullif(totp,'') IS NOT NULL AND deleting_at IS NULL
           AND (banned_until IS NULL OR banned_until<=now()), dn7_operator(id)
          FROM users WHERE id=$1 AND removed_at IS NULL",
     )
@@ -224,8 +224,8 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
         appeals::ensure_clear(&mut tx, uid).await?;
     }
     if system {
-        if owner != remove {
-            return Err(conflict(if owner {
+        if system_admin != remove {
+            return Err(conflict(if system_admin {
                 "该用户已是系统管理员"
             } else {
                 "该用户不在此身份组中"
@@ -236,17 +236,18 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await?;
-            let another: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT FROM users WHERE owner AND id<>$1)")
-                    .bind(uid)
-                    .fetch_one(&mut *tx)
-                    .await?;
+            let another: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM users WHERE system_admin AND id<>$1)",
+            )
+            .bind(uid)
+            .fetch_one(&mut *tx)
+            .await?;
             if !another {
                 return Err(conflict("请至少保留一名系统管理员"));
             }
         }
-        // The ownership trigger maintains the corresponding permanent grant.
-        sqlx::query("UPDATE users SET owner=$2,auth_version=auth_version+1 WHERE id=$1")
+        // The system administrator trigger maintains the corresponding permanent grant.
+        sqlx::query("UPDATE users SET system_admin=$2,auth_version=auth_version+1 WHERE id=$1")
             .bind(uid)
             .bind(!remove)
             .execute(&mut *tx)
@@ -286,7 +287,7 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
                 .await?;
         }
     }
-    if builtin && !remove && (system || (!operator && !owner)) {
+    if builtin && !remove && (system || (!operator && !system_admin)) {
         // A pre-promotion login must not silently acquire console privileges.
         sqlx::query("DELETE FROM sessions WHERE user_id=$1")
             .bind(uid)

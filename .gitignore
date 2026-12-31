@@ -53,6 +53,7 @@ credentials*.json
 secrets*.json
 keys.json
 owner-recovery*.json
+system-admin-recovery*.json
 bootstrap.txt
 sign-test-*.json
 pg-root

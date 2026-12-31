@@ -1,5 +1,5 @@
 //! Each internal application may have one separately revocable local client.
-//! Its secret is recoverable by the owner, but never projected by a list query.
+//! Its secret is recoverable by a system administrator, but never projected by a list query.
 use super::*;
 use url::{Host, Url};
 
@@ -227,8 +227,8 @@ pub(super) async fn manage(
         return Err(bad("请选择操作"));
     }
     let mut tx = s.pool.begin().await?;
-    // A transfer of ownership and credential disclosure cannot interleave.
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND owner FOR SHARE")
+    // Administrator revocation and credential disclosure cannot interleave.
+    sqlx::query("SELECT id FROM users WHERE id=$1 AND system_admin FOR SHARE")
         .bind(admin.id)
         .fetch_optional(&mut *tx)
         .await?

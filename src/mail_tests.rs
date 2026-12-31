@@ -43,7 +43,7 @@ async fn mailbox() -> Instance {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn mailbox_verification_login_step_and_password_recovery() {
     let f = mailbox().await;
-    let (mut owner, authenticator) = f.enrolled_owner().await;
+    let (mut system_admin, authenticator) = f.enrolled_system_admin().await;
     let mut b = f.browser();
     let first = "spring@example.invalid";
     let second = "forest@example.invalid";
@@ -52,7 +52,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     let registered = b.post("auth/register", data, 200).await;
     let uid = registered["user"]["id"].as_i64().unwrap();
     assert!(registered["user"]["email"].is_null());
-    let text = pending(&f.state, uid, first, "DN7 ID 邮箱验证").await;
+    let text = pending(&f.state, uid, first, "DN7 ID 邮箱验证码").await;
     let wrong = b
         .post(
             "account/email/finish",
@@ -76,8 +76,14 @@ async fn mailbox_verification_login_step_and_password_recovery() {
             200,
         )
         .await;
-    let proof = pending(&f.state, uid, "limited@example.invalid", "DN7 ID 邮箱验证").await;
-    let previous = pending(&f.state, uid, first, "DN7 ID 更换邮箱验证").await;
+    let proof = pending(
+        &f.state,
+        uid,
+        "limited@example.invalid",
+        "DN7 ID 邮箱验证码",
+    )
+    .await;
+    let previous = pending(&f.state, uid, first, "DN7 ID 原邮箱验证码").await;
     for index in 1..=5 {
         let rejected = b
             .post(
@@ -107,8 +113,8 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         )
         .await;
     assert_eq!(change["old_required"], true);
-    let old = pending(&f.state, uid, first, "DN7 ID 更换邮箱验证").await;
-    let new = pending(&f.state, uid, second, "DN7 ID 邮箱验证").await;
+    let old = pending(&f.state, uid, first, "DN7 ID 原邮箱验证码").await;
+    let new = pending(&f.state, uid, second, "DN7 ID 邮箱验证码").await;
     for pair in [
         (digits(&old).to_string(), "invalid".to_string()),
         ("invalid".to_string(), digits(&new).to_string()),
@@ -168,7 +174,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         "notify the user when extra verification is needed"
     );
     assert!(b.get("session", 200).await["user"].is_null());
-    let text = pending(&f.state, uid, second, "DN7 ID 登录验证").await;
+    let text = pending(&f.state, uid, second, "DN7 ID 登录验证码").await;
     let wrong = b
         .post(
             "auth/mail_check",
@@ -203,6 +209,10 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         .split_whitespace()
         .next()
         .unwrap();
+    let hint = b
+        .post("auth/reset/context", json!({"ticket":ticket}), 200)
+        .await;
+    assert_eq!(hint, json!({"username":"Springleaf"}));
     let new = "DNTrees4River2";
     b.post(
         "auth/reset",
@@ -210,6 +220,8 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         200,
     )
     .await;
+    b.post("auth/reset/context", json!({"ticket":ticket}), 400)
+        .await;
     assert!(b.get("session", 200).await["user"].is_null());
     let result = b
         .post("auth/login", json!({"login":second,"password":new}), 200)
@@ -236,7 +248,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
             200,
         )
         .await;
-    let verification = pending(&f.state, 0, contact, "DN7 ID 申诉邮箱验证").await;
+    let verification = pending(&f.state, 0, contact, "DN7 ID 申诉邮箱验证码").await;
     let draft = b
         .post(
             "auth/appeal/confirm",
@@ -271,7 +283,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     assert!(appeal.get("user_id").is_none());
     b.post("auth/appeal", form, 400).await;
     let id = &appeal["id"];
-    let view = owner
+    let view = system_admin
         .post("admin/appeals/view", json!({"id":id}), 200)
         .await;
     assert_eq!(view["user_id"], uid);
@@ -286,32 +298,34 @@ async fn mailbox_verification_login_step_and_password_recovery() {
             .contains(issued["codes"][0].as_str().unwrap())
     );
     let approval = json!({"id":id,"decision":"approve","verified":true});
-    owner
+    system_admin
         .post("admin/appeals/decide", approval.clone(), 403)
         .await;
     let proof = authenticator.generate(chrono::Utc::now().timestamp() as u64 + 30);
-    owner
+    system_admin
         .post(
             "admin/appeals/unlock",
             json!({"password":PASSWORD,"otp":proof}),
             200,
         )
         .await;
-    owner
+    system_admin
         .post(
             "admin/appeals/decide",
             json!({"id":id,"decision":"approve"}),
             400,
         )
         .await;
-    owner
+    system_admin
         .post("admin/appeals/decide", approval.clone(), 200)
         .await;
-    owner.post("admin/appeals/decide", approval, 409).await;
+    system_admin
+        .post("admin/appeals/decide", approval, 409)
+        .await;
     let notice = pending(&f.state, uid, second, "DN7 ID 账号申诉通知").await;
     assert!(notice.contains("#object="));
     crate::jobs::clean(&f.state).await.unwrap();
-    let state = owner
+    let state = system_admin
         .post("admin/appeals/view", json!({"id":id}), 200)
         .await;
     assert_eq!(state["state"], "waiting");
@@ -331,7 +345,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         .next()
         .unwrap();
     assert_eq!(
-        owner
+        system_admin
             .post("admin/appeals/view", json!({"id":id}), 200)
             .await["state"],
         "ready"
@@ -385,7 +399,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     );
     assert_eq!(restored["user"]["totp_enabled"], false);
     assert_eq!(
-        owner
+        system_admin
             .post("admin/appeals/view", json!({"id":id}), 200)
             .await["state"],
         "recovered"
@@ -397,7 +411,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         400,
     )
     .await;
-    owner
+    system_admin
         .post("admin/reset", json!({"id":10001,"reason":"已核实"}), 400)
         .await;
     f.close().await;
@@ -451,7 +465,7 @@ async fn verified_signup_request(s: &State, b: &mut Browser, email: &str, name: 
             200,
         )
         .await;
-    let text = pending(s, 0, email, "DN7 ID 注册验证").await;
+    let text = pending(s, 0, email, "DN7 ID 注册验证码").await;
     let mut data = registration(name);
     data["email_ticket"] = mail["ticket"].clone();
     data["email_code"] = json!(digits(&text));
@@ -462,7 +476,7 @@ async fn verified_signup_request(s: &State, b: &mut Browser, email: &str, name: 
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn third_and_released_registration_verify_first_with_atomic_limits() {
     let f = mailbox().await;
-    let (mut owner, _) = f.enrolled_owner().await;
+    let (mut system_admin, _) = f.enrolled_system_admin().await;
     let mut b = f.browser();
     for name in ["FirstUser", "SecondUser"] {
         b.post("auth/register", registration(name), 200).await;
@@ -508,8 +522,10 @@ async fn third_and_released_registration_verify_first_with_atomic_limits() {
             .unwrap(),
         3
     );
-    let events = owner.get("admin/risk/events?view=blocked", 200).await;
-    owner
+    let events = system_admin
+        .get("admin/risk/events?view=blocked", 200)
+        .await;
+    system_admin
         .post(
             "admin/risk/release",
             json!({"id":events["items"][0]["id"],"reason":"已核实"}),
@@ -539,7 +555,7 @@ async fn appeal(s: &State, b: &mut Browser, login: &str, email: &str, values: Va
             200,
         )
         .await;
-    let text = pending(s, 0, email, "DN7 ID 申诉邮箱验证").await;
+    let text = pending(s, 0, email, "DN7 ID 申诉邮箱验证码").await;
     let draft = b
         .post(
             "auth/appeal/confirm",
@@ -588,7 +604,7 @@ fn link<'a>(body: &'a str, tag: &str) -> &'a str {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn sparse_evidence_supplement_dispute_and_review_expiry() {
     let f = mailbox().await;
-    let (mut owner, otp) = f.enrolled_owner().await;
+    let (mut system_admin, otp) = f.enrolled_system_admin().await;
     let mut b = f.browser();
     let user = b.post("auth/register", registration("MoonTest"), 200).await;
     let email = "help@example.invalid";
@@ -602,7 +618,7 @@ async fn sparse_evidence_supplement_dispute_and_review_expiry() {
         .await
         .unwrap();
     crate::jobs::clean(&f.state).await.unwrap();
-    let view = owner
+    let view = system_admin
         .post("admin/appeals/view", json!({"id":id}), 200)
         .await;
     assert_eq!(view["score"], 15);
@@ -614,9 +630,9 @@ async fn sparse_evidence_supplement_dispute_and_review_expiry() {
     let data = json!({"ticket":t,"device":true,"password":PASSWORD,"supplement":"使用我原来登录的设备确认是本人申诉。"});
     b.post("auth/appeal/supplement", data.clone(), 200).await;
     b.post("auth/appeal/supplement", data, 400).await;
-    admin_unlock(&mut owner, &otp).await;
+    admin_unlock(&mut system_admin, &otp).await;
     let approve = json!({"id":id,"decision":"approve","verified":true});
-    owner
+    system_admin
         .post("admin/appeals/decide", approve.clone(), 200)
         .await;
     assert_eq!(b.get("session", 200).await["appeal"]["state"], "waiting");
@@ -629,7 +645,9 @@ async fn sparse_evidence_supplement_dispute_and_review_expiry() {
     b.post("auth/appeal/object", json!({"id":id,"confirm":true}), 200)
         .await;
     assert_eq!(b.get("session", 200).await["appeal"]["state"], "disputed");
-    owner.post("admin/appeals/decide", approve, 409).await;
+    system_admin
+        .post("admin/appeals/decide", approve, 409)
+        .await;
     let admin_sid = sqlx::query_scalar::<_, String>("SELECT sid FROM sessions WHERE user_id=10001")
         .fetch_one(&f.state.pool)
         .await
@@ -643,7 +661,7 @@ async fn sparse_evidence_supplement_dispute_and_review_expiry() {
         )
         .await
         .unwrap();
-    owner
+    system_admin
         .post(
             "admin/appeals/decide",
             json!({"id":id,"decision":"deny"}),
@@ -656,7 +674,7 @@ async fn sparse_evidence_supplement_dispute_and_review_expiry() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn scheduled_decline_does_not_disclose_a_target_or_hold_credentials() {
     let f = mailbox().await;
-    let (mut owner, _) = f.enrolled_owner().await;
+    let (mut system_admin, _) = f.enrolled_system_admin().await;
     let mut b = f.browser();
     let mut original = f.browser();
     original
@@ -675,7 +693,7 @@ async fn scheduled_decline_does_not_disclose_a_target_or_hold_credentials() {
             .unwrap();
         crate::jobs::clean(&f.state).await.unwrap();
         assert_eq!(
-            owner
+            system_admin
                 .post("admin/appeals/view", json!({"id":id}), 200)
                 .await["state"],
             "denied"
@@ -689,7 +707,7 @@ async fn scheduled_decline_does_not_disclose_a_target_or_hold_credentials() {
         .unwrap();
     crate::jobs::clean(&f.state).await.unwrap();
     assert!(
-        owner.get("admin/appeals?view=all", 200).await["items"]
+        system_admin.get("admin/appeals?view=all", 200).await["items"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -701,7 +719,7 @@ async fn scheduled_decline_does_not_disclose_a_target_or_hold_credentials() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn competing_claims_are_compared_and_an_objection_requires_fresh_proof() {
     let f = mailbox().await;
-    let (mut admin, otp) = f.enrolled_owner().await;
+    let (mut admin, otp) = f.enrolled_system_admin().await;
     let mut user = f.browser();
     let uid = user
         .post("auth/register", registration("HarborOak"), 200)
@@ -787,7 +805,7 @@ async fn competing_claims_are_compared_and_an_objection_requires_fresh_proof() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn stepup_first_email_reuses_login_but_change_always_needs_fresh_proof() {
     let f = mailbox().await;
-    let _owner = f.enrolled_owner().await;
+    let _system_admin = f.enrolled_system_admin().await;
     let mut b = f.browser();
     let registered = b.post("auth/register", registration("PineSong"), 200).await;
     let uid = registered["user"]["id"].as_i64().unwrap();
@@ -804,7 +822,7 @@ async fn stepup_first_email_reuses_login_but_change_always_needs_fresh_proof() {
         .post("account/email/start", json!({"email":first}), 200)
         .await;
     assert_eq!(start["old_required"], false);
-    let new = pending(&f.state, uid, first, "DN7 ID 邮箱验证").await;
+    let new = pending(&f.state, uid, first, "DN7 ID 邮箱验证码").await;
     b.post(
         "account/email/finish",
         json!({"ticket":start["ticket"],"code":digits(&new)}),
@@ -828,8 +846,8 @@ async fn stepup_first_email_reuses_login_but_change_always_needs_fresh_proof() {
         )
         .await;
     assert_eq!(start["old_required"], true);
-    let new = pending(&f.state, uid, next, "DN7 ID 邮箱验证").await;
-    let old = pending(&f.state, uid, first, "DN7 ID 更换邮箱验证").await;
+    let new = pending(&f.state, uid, next, "DN7 ID 邮箱验证码").await;
+    let old = pending(&f.state, uid, first, "DN7 ID 原邮箱验证码").await;
     let mut reply = json!({"ticket":start["ticket"],"code":digits(&new)});
     assert_eq!(
         b.post("account/email/finish", reply.clone(), 401).await["reason"],
@@ -843,7 +861,14 @@ async fn stepup_first_email_reuses_login_but_change_always_needs_fresh_proof() {
 #[test]
 fn email_mime_alternatives_and_legacy_queue_are_compatible() {
     use crate::mail::{Template, compose, envelope};
-    let from = "DN7 ID <mail@example.invalid>";
+    let check_sender = |message: &lettre::Message| {
+        use lettre::message::{Mailboxes, header};
+        let senders = Mailboxes::from(message.headers().get::<header::From>().unwrap());
+        let sender = senders.into_single().unwrap();
+        assert_eq!(sender.name.as_deref(), Some("DN7-ID Security Center"));
+        assert_eq!(sender.email.to_string(), "mail@example.invalid");
+    };
+    let from = "mail@example.invalid";
     let to = "recipient@example.invalid";
     for t in [
         Template::Bind("000105"),
@@ -858,7 +883,13 @@ fn email_mime_alternatives_and_legacy_queue_are_compatible() {
         let data = serde_json::from_slice(&queued).unwrap();
         let message = compose(from, &data).unwrap();
         let bytes = String::from_utf8(message.formatted()).unwrap();
+        check_sender(&message);
         assert!(bytes.contains("multipart/alternative"));
+        assert!(bytes.contains("multipart/related"));
+        assert!(bytes.contains("Content-Disposition: inline"));
+        assert!(bytes.contains("Content-ID: <dn7-id-logo@id.dn7.cn>"));
+        assert!(bytes.contains("Content-Type: image/png"));
+        assert!(!bytes.contains("Content-Disposition: attachment"));
         let plain = bytes.find("text/plain").unwrap();
         let html = bytes.find("text/html").unwrap();
         assert!(plain < html);
@@ -866,8 +897,9 @@ fn email_mime_alternatives_and_legacy_queue_are_compatible() {
         assert_eq!(message.envelope().to()[0].to_string(), to);
     }
     let old = json!({"subject":"Previous","body":"previous body","to":to});
-    let message = compose(from, &old).unwrap();
+    let message = compose("Old Name <mail@example.invalid>", &old).unwrap();
     let bytes = String::from_utf8(message.formatted()).unwrap();
+    check_sender(&message);
     assert!(bytes.contains("previous body") && !bytes.contains("text/html"));
 }
 
@@ -875,7 +907,7 @@ fn email_mime_alternatives_and_legacy_queue_are_compatible() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn operators_can_decide_only_ordinary_cases_while_their_grant_is_active() {
     let f = mailbox().await;
-    let (mut system, _) = f.enrolled_owner().await;
+    let (mut system, _) = f.enrolled_system_admin().await;
     let mut reviewer = f.browser();
     let staff = reviewer
         .post("auth/register", registration("StaffMember"), 200)

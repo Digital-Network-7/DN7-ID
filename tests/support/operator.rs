@@ -40,7 +40,7 @@ const CHANGE: &str = "admin/users/change";
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn operator_only_sees_ordinary_accounts_and_sanitized_events() {
     let f = Instance::start().await;
-    let mut system = f.owner().await;
+    let mut system = f.system_admin().await;
     let (mut operator, who) = staff(&f).await;
     let (_, id) = member(&f).await;
     let dashboard = operator.get("admin/overview", 200).await;
@@ -141,7 +141,7 @@ async fn operator_only_sees_ordinary_accounts_and_sanitized_events() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn operator_moderation_requires_reasons_and_preserves_other_bans() {
     let f = Instance::start().await;
-    let mut system = f.owner().await;
+    let mut system = f.system_admin().await;
     let (mut operator, who) = staff(&f).await;
     let (mut person, id) = member(&f).await;
     let mut peer = f.browser();
@@ -253,7 +253,7 @@ async fn operator_moderation_requires_reasons_and_preserves_other_bans() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn operator_can_lift_only_challenge_cooldowns() {
     let f = Instance::start().await;
-    let _system = f.owner().await;
+    let _system = f.system_admin().await;
     let (mut operator, _) = staff(&f).await;
     for reason in ["quota", "cooldown"] {
         let id:Uuid=sqlx::query_scalar("INSERT INTO risk_events(action,device,platform,reason,result,until_at)

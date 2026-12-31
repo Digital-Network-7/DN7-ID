@@ -1,5 +1,5 @@
 //! Least-privilege projections. Filter before ordering, searching and counting.
-//! Each built-in role is protected, including the system role mirrored by users.owner.
+//! Each built-in role is protected, including the system role mirrored by users.system_admin.
 use super::*;
 
 pub(super) async fn overview(s: &State, zone: &str) -> Result<Json<Value>> {

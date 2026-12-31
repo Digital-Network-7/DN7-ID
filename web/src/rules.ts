@@ -7,13 +7,13 @@ export function safeNext(path: string | null): string {
 }
 
 const operatorPages = new Set(['overview','users','docs','records','security','risk','audit'])
-export function canOpenSection(section:string,owner:boolean,operator=false){
-  return operatorPages.has(section)?owner||operator:owner&&['groups','apps','settings'].includes(section)
+export function canOpenSection(section:string,systemAdmin:boolean,operator=false){
+  return operatorPages.has(section)?systemAdmin||operator:systemAdmin&&['groups','apps','settings'].includes(section)
 }
 
-export function adminView(path:string,owner:boolean,operator=false):string {
+export function adminView(path:string,systemAdmin:boolean,operator=false):string {
   const section=path.split('/')[2]||'overview'
-  return canOpenSection(section,owner,operator)?section:'denied'
+  return canOpenSection(section,systemAdmin,operator)?section:'denied'
 }
 
 // Match Rust's trim().chars().count(): the first non-space scalar and up

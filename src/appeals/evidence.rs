@@ -14,7 +14,7 @@ pub(super) struct Target {
 }
 pub(super) async fn target(s: &State, login: &str) -> Result<Option<Target>> {
     Ok(sqlx::query_as("SELECT id,auth_version,email,totp,created_at
-        FROM users u WHERE (id=$1 OR lower(username)=lower($2)) AND NOT owner AND removed_at IS NULL
+        FROM users u WHERE (id=$1 OR lower(username)=lower($2)) AND NOT system_admin AND removed_at IS NULL
         AND deleting_at IS NULL AND (banned_until IS NULL OR banned_until<=now()) ORDER BY (id=$1) DESC LIMIT 1")
         .bind(login.parse::<i64>().unwrap_or(-1)).bind(login).fetch_optional(&s.pool).await?)
 }
@@ -82,7 +82,7 @@ pub(super) async fn proof(
     if !otp.is_empty()
         && let Some(secret) = user.totp.as_deref()
     {
-        // Independent from sign-in: an appeal cannot consume the owner's login budget.
+        // Independent from sign-in: an appeal cannot consume the account's login budget.
         // Initial and supplemental evidence share this one account allowance.
         let key = user.id.to_string();
         for (bucket, max, seconds) in [("appeal-otp", 3, 900), ("appeal-otp-day", 5, 86400)] {

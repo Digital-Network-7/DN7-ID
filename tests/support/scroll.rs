@@ -11,7 +11,7 @@ fn next(page: &Value) -> &str {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn history_keeps_its_position_if_activity_arrives_between_reads() {
     let f = Instance::start().await;
-    let mut user = f.owner().await;
+    let mut user = f.system_admin().await;
     sqlx::query(
         "INSERT INTO audit(user_id,action,at,detail)
          SELECT 10001,'profile.nickname',now()-interval '1 minute',
@@ -55,7 +55,7 @@ async fn history_keeps_its_position_if_activity_arrives_between_reads() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn completed_tasks_do_not_hide_the_next_pending_task() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     sqlx::query(
         "INSERT INTO outbox(kind,payload,state,created_at)
          SELECT 'account.removed',json_build_object('client_id','demo','subject',n::text)::text,
@@ -94,7 +94,7 @@ async fn completed_tasks_do_not_hide_the_next_pending_task() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn same_time_rows_and_appeal_priority_match_the_existing_order() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     sqlx::raw_sql(
         "INSERT INTO users(id,username,nickname,password_hash,terms,privacy)
            SELECT 21000+n,'Stream'||n,'list','dummy','1','1' FROM generate_series(1,41) n;

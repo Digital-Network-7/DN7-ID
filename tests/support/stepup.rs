@@ -13,8 +13,8 @@ async fn needs(b: &mut Browser, action: &str, target: &str) -> bool {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn stepup_fixed_window_and_proof_levels() {
     let f = Instance::start().await;
-    let (mut b, otp) = f.enrolled_owner().await;
-    let name = json!({"action":"username","target":"NewOwner"});
+    let (mut b, otp) = f.enrolled_system_admin().await;
+    let name = json!({"action":"username","target":"NewAdmin"});
     let methods = b.post(CHECK, name.clone(), 200).await;
     assert!(
         methods["methods"]
@@ -26,11 +26,11 @@ async fn stepup_fixed_window_and_proof_levels() {
     let proof = b
         .post(
             PROVE,
-            json!({"action":"username","target":"NewOwner","method":"otp","otp":code}),
+            json!({"action":"username","target":"NewAdmin","method":"otp","otp":code}),
             200,
         )
         .await;
-    assert!(!needs(&mut b, "username", "NewOwner").await);
+    assert!(!needs(&mut b, "username", "NewAdmin").await);
     assert!(needs(&mut b, "email", "user@example.com").await);
     b.post(
         PROVE,
@@ -40,7 +40,7 @@ async fn stepup_fixed_window_and_proof_levels() {
     .await;
     b.post(
         "account/username",
-        json!({"username":"NewOwner","verification":proof["verification"]}),
+        json!({"username":"NewAdmin","verification":proof["verification"]}),
         200,
     )
     .await;
@@ -59,7 +59,7 @@ async fn stepup_fixed_window_and_proof_levels() {
     assert!(!needs(&mut b, "email", "user@example.com").await);
     sqlx::query("UPDATE sessions SET verified_at=now()-interval '15 minutes',strong_at=now()-interval '15 minutes' WHERE user_id=10001").execute(&f.state.pool).await.unwrap();
     b.post("session/activity", json!({}), 200).await;
-    assert!(needs(&mut b, "username", "NewOwner").await);
+    assert!(needs(&mut b, "username", "NewAdmin").await);
     assert!(needs(&mut b, "email", "user@example.com").await);
     f.close().await;
 }
@@ -68,7 +68,7 @@ async fn stepup_fixed_window_and_proof_levels() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn stepup_distinguishes_login_from_recovery_and_other_sessions() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut b = f.browser();
     let id = b
         .post("auth/register", registration("MapleSeed"), 200)
@@ -131,7 +131,7 @@ impl Device {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn stepup_passkey_approval_is_scoped_and_single_use() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut b = f.browser();
     b.post("auth/register", registration("SkyVault"), 200).await;
     let mut first = Device::add(&mut b, "Laptop", json!({"password":PASSWORD})).await;
@@ -224,7 +224,7 @@ async fn password_gate_uses_resolved_id_before_checking_the_primary_factor() {
     use sha2::{Digest, Sha256};
 
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut person = f.browser();
     let registered = person
         .post("auth/register", registration("DawnCloud"), 200)
@@ -272,7 +272,7 @@ async fn password_gate_uses_resolved_id_before_checking_the_primary_factor() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn stepup_risk_cancels_setup_and_reusable_checks() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut b = f.browser();
     let id = b
         .post("auth/register", registration("RainGarden"), 200)
@@ -336,7 +336,7 @@ async fn stepup_risk_cancels_setup_and_reusable_checks() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn stepup_only_one_tab_can_use_a_fresh_approval() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut b = f.browser();
     b.post("auth/register", registration("SkyRibbon"), 200)
         .await;

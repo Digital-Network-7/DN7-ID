@@ -4,7 +4,7 @@ use super::*;
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn recent_and_filtered_records_are_personal_and_paginated() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut user = f.browser();
     user.get("account/history?q=login", 401).await;
     let uid = user
@@ -97,7 +97,7 @@ async fn recent_and_filtered_records_are_personal_and_paginated() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn admin_scrolling_preserves_search_and_page_boundaries() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     sqlx::raw_sql(
         "INSERT INTO users(id,username,nickname,password_hash,terms,privacy)
            SELECT 11000+n,'Scroll'||n,'List test','unused','1','1' FROM generate_series(1,41) n;
@@ -153,7 +153,7 @@ async fn search_values(admin: &mut Browser, path: &str, field: &str) -> Vec<Valu
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn admin_search_users_literal_prefix_and_mixed_case_nickname() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     sqlx::query(
         "INSERT INTO users(id,username,nickname,email,password_hash,terms,privacy) VALUES
            (21001,'Neo_1','SkyBlue','neo@example.invalid','unused','1','1'),
@@ -183,7 +183,7 @@ async fn admin_search_users_literal_prefix_and_mixed_case_nickname() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn admin_search_audit_matches_literal_symbols_within_view() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     sqlx::query(
         "INSERT INTO audit(action,target) VALUES
            ('login.failed','test%target'),('security.code_used','demo'),('security.codexused','demo')",
@@ -209,7 +209,7 @@ async fn admin_search_audit_matches_literal_symbols_within_view() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn admin_search_appeals_displayed_receipt_and_collisions() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let uid = f
         .browser()
         .post("auth/register", registration("AppealMember"), 200)

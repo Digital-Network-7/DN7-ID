@@ -119,7 +119,15 @@ test('switching methods discards unrelated credentials, and both email codes sta
   await submit(box,{otp:'123456'})
   assert.deepEqual(toast.mock.calls[0]?.arguments,['验证码已加入发送队列','info'])
   assert.match(text(box),/10 分钟内有效/)
-  await submit(box,{old_code:'654321',code:'123123'})
+  assert.deepEqual(box.all('input').map(name),['old_code'])
+  await submit(box,{old_code:'012345'})
+  assert.equal(calls.length,3)
+  assert.deepEqual(box.all('input').map(name),['code'])
+  assert.equal(field(box,'code').value,'')
+  await click(box,'上一步')
+  assert.equal(field(box,'old_code').value,'')
+  await submit(box,{old_code:'654321'})
+  await submit(box,{code:'123123'})
   assert.deepEqual(calls,[
     ['verify/start',target],
     ['verify/finish',{...target,method:'otp',otp:'123456'}],
@@ -133,6 +141,7 @@ test('password changes check both new fields before verification and keep the cu
   // An expected destination failure keeps the caller on the form instead of navigating away.
   replies.password=()=>Response.json({error:'invalid',message:'请检查必填项或字段长度'},{status:400})
   await click(box,'登录密码')
+  assert.equal(box.all('input').find(el=>!name(el))?.value,'demo')
   await submit(box,{new_password:'abc',confirm:'abc'})
   assert.match(text(box),/密码需为 6 至 128 个字符/)
   assert.deepEqual(calls,[])
@@ -154,7 +163,9 @@ test('an unsupported passkey falls back to a method offered by the service befor
   const {box,calls}=await account(t,['passkey','password_otp'])
   await click(box,'移除验证器')
   await submit(box)
-  assert.deepEqual(box.all('input').map(name),['password','otp'])
+  assert.deepEqual(box.all('input').map(name).filter(Boolean),['password','otp'])
+  const hint=box.all('input').find(node=>!name(node))
+  assert.equal(hint?.value,'demo')
   assert.doesNotMatch(text(box),/使用其他方式/)
   const credentials={password:'example-current',otp:'123456'}
   await submit(box,credentials)

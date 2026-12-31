@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 
 pub async fn clean(s: &State) -> Result<usize> {
     let mut tx = s.pool.begin().await?;
-    let ids=sqlx::query_scalar::<_,i64>("SELECT id FROM users WHERE deleting_at<=now()-interval '15 days' AND removed_at IS NULL AND NOT owner LIMIT 64 FOR UPDATE SKIP LOCKED")
+    let ids=sqlx::query_scalar::<_,i64>("SELECT id FROM users WHERE deleting_at<=now()-interval '15 days' AND removed_at IS NULL AND NOT system_admin LIMIT 64 FOR UPDATE SKIP LOCKED")
         .fetch_all(&mut *tx).await?;
     for id in &ids {
         sqlx::query("DELETE FROM outbox WHERE user_id=$1")

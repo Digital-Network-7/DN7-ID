@@ -4,19 +4,19 @@ use super::*;
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn browser_locale_has_no_override_endpoint_and_notices_keep_their_queued_language() {
     let f = mailbox().await;
-    let (mut owner, _) = f.enrolled_owner().await;
+    let (mut system_admin, _) = f.enrolled_system_admin().await;
     let mut other = f.browser();
     let path = "account/preferences";
     other.get(path, 404).await;
-    owner.get(path, 404).await;
-    owner
+    system_admin.get(path, 404).await;
+    system_admin
         .post(
             path,
             json!({"language":"fr","timezone":"Pacific/Honolulu"}),
             404,
         )
         .await;
-    other.cookies = owner.cookies.clone();
+    other.cookies = system_admin.cookies.clone();
     other.language = "ja";
     other.timezone = "Pacific/Kiritimati";
     // Old overrides may still be on disk after upgrading.
@@ -24,8 +24,8 @@ async fn browser_locale_has_no_override_endpoint_and_notices_keep_their_queued_l
         .execute(&f.state.pool)
         .await
         .unwrap();
-    owner.language = "fr";
-    let session = owner.get("session", 200).await;
+    system_admin.language = "fr";
+    let session = system_admin.get("session", 200).await;
     for key in ["language", "timezone", "last_language"] {
         assert!(session["user"].get(key).is_none());
     }
@@ -61,7 +61,7 @@ async fn browser_locale_has_no_override_endpoint_and_notices_keep_their_queued_l
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn statistics_follow_browser_calendar_day_without_moving_audit_times() {
     let f = mailbox().await;
-    let (mut owner, _) = f.enrolled_owner().await;
+    let (mut system_admin, _) = f.enrolled_system_admin().await;
     // One second apart at Honolulu midnight, both on the same UTC date.
     let date = sqlx::query_scalar::<_, String>(
         "INSERT INTO audit(user_id,action,at)
@@ -86,10 +86,10 @@ async fn statistics_follow_browser_calendar_day_without_moving_audit_times() {
         .execute(&f.state.pool)
         .await
         .unwrap();
-    owner.timezone = "UTC";
-    assert_eq!(count(&owner.get("admin/overview", 200).await), 2);
-    owner.timezone = "Pacific/Kiritimati";
-    let first = owner.get("admin/overview", 200).await;
+    system_admin.timezone = "UTC";
+    assert_eq!(count(&system_admin.get("admin/overview", 200).await), 2);
+    system_admin.timezone = "Pacific/Kiritimati";
+    let first = system_admin.get("admin/overview", 200).await;
     let utc_plus_14 = sqlx::query_scalar::<_, String>(
         "SELECT (now() AT TIME ZONE 'Pacific/Kiritimati')::date::text",
     )
@@ -97,10 +97,10 @@ async fn statistics_follow_browser_calendar_day_without_moving_audit_times() {
     .await
     .unwrap();
     assert_eq!(first["trend"][13]["date"], utc_plus_14);
-    owner.timezone = "Mars/Olympus";
-    assert_eq!(count(&owner.get("admin/overview", 200).await), 2);
-    owner.timezone = "Pacific/Honolulu";
-    let second = owner.get("admin/overview", 200).await;
+    system_admin.timezone = "Mars/Olympus";
+    assert_eq!(count(&system_admin.get("admin/overview", 200).await), 2);
+    system_admin.timezone = "Pacific/Honolulu";
+    let second = system_admin.get("admin/overview", 200).await;
     assert_eq!(first["trend"][12]["date"], second["trend"][13]["date"]);
     assert_eq!(count(&second), 1);
     f.close().await;
@@ -110,7 +110,7 @@ async fn statistics_follow_browser_calendar_day_without_moving_audit_times() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn codes_follow_the_browser_and_security_mail_uses_the_last_authenticated_browser() {
     let f = mailbox().await;
-    f.enrolled_owner().await;
+    f.enrolled_system_admin().await;
     let mut user = f.browser();
     user.language = "ja";
     let email = "locale@example.invalid";
@@ -118,7 +118,7 @@ async fn codes_follow_the_browser_and_security_mail_uses_the_last_authenticated_
     data["email"] = json!(email);
     let registered = user.post("auth/register", data, 200).await;
     let uid = registered["user"]["id"].as_i64().unwrap();
-    let initial = pending(&f.state, uid, email, "DN7 ID · メールアドレスの確認").await;
+    let initial = pending(&f.state, uid, email, "DN7 ID · メールアドレスの確認コード").await;
     user.post(
         "account/email/finish",
         json!({"ticket":registered["verify_email"]["ticket"],"code":digits(&initial)}),
@@ -144,7 +144,7 @@ async fn codes_follow_the_browser_and_security_mail_uses_the_last_authenticated_
         )
         .await;
     assert_eq!(check["status"], "mail_check");
-    let verify = pending(&f.state, uid, email, "DN7 ID · 로그인 인증").await;
+    let verify = pending(&f.state, uid, email, "DN7 ID · 로그인 인증 코드").await;
     assert_eq!(digits(&verify).len(), 6);
     let lang = sqlx::query_scalar::<_,String>("SELECT language FROM outbox WHERE kind='notice' AND payload='security.login_check' AND user_id=$1")
         .bind(uid).fetch_one(&f.state.pool).await.unwrap();
@@ -165,7 +165,7 @@ async fn codes_follow_the_browser_and_security_mail_uses_the_last_authenticated_
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn pre_upgrade_account_uses_request_only_as_a_transient_fallback() {
     let f = mailbox().await;
-    f.enrolled_owner().await;
+    f.enrolled_system_admin().await;
     sqlx::query("UPDATE users SET email='old@example.invalid',language=NULL,last_language=NULL WHERE id=10001")
         .execute(&f.state.pool).await.unwrap();
     let mut guest = f.browser();
@@ -192,9 +192,9 @@ async fn pre_upgrade_account_uses_request_only_as_a_transient_fallback() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn appeal_keeps_initial_language_without_altering_the_account() {
     let f = mailbox().await;
-    let (mut owner, _) = f.enrolled_owner().await;
-    owner.language = "de";
-    owner.get("session", 200).await;
+    let (mut system_admin, _) = f.enrolled_system_admin().await;
+    system_admin.language = "de";
+    system_admin.get("session", 200).await;
     let mut client = f.browser();
     client.language = "es";
     let email = "claim@example.invalid";
@@ -209,7 +209,7 @@ async fn appeal_keeps_initial_language_without_altering_the_account() {
         &f.state,
         0,
         email,
-        "DN7 ID · Verifica el correo de recuperación",
+        "DN7 ID · Código para el correo de recuperación",
     )
     .await;
     client.language = "ru";

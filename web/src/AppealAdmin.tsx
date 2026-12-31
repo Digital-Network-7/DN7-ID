@@ -79,13 +79,13 @@ function Review({item,admin,close,updated,openCase}:{item:Row;admin:User;close:(
       {other&&<div className="between">
         <label className="case-select">{tr("对比同账号申诉")}
           <Select value={index} onChange={e=>setIndex(Number(e.target.value))}>
-            {item.others.map((o:Row,i:number)=><option key={o.id} value={i}>{admin.owner?o.contact:o.id.slice(0,8)} · {states[o.state]}</option>)}
+            {item.others.map((o:Row,i:number)=><option key={o.id} value={i}>{admin.system_admin?o.contact:o.id.slice(0,8)} · {states[o.state]}</option>)}
           </Select>
         </label>
         <button type="button" className="text-btn" disabled={task.busy} onClick={()=>openCase(other.id)}>{tr("切换审核对象")}</button>
       </div>}
       <div className={other?'case-grid compare':'case-grid'}>
-        <CaseDetails item={item} system={admin.owner}/>{other&&<CaseDetails item={other} system={admin.owner}/>}
+        <CaseDetails item={item} system={admin.system_admin}/>{other&&<CaseDetails item={other} system={admin.system_admin}/>}
       </div>
       {admin.id!==item.user_id&&reviewable.includes(item.state)&&<>
         {!item.verified_contact&&<Notice>{tr("升级前提交的申请未验证联系邮箱，不能直接恢复。请让申请人重新申诉。")}</Notice>}

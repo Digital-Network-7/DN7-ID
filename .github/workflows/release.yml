@@ -277,6 +277,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.8 ]]; then
+              echo '改进登录、注册和改密时的密码管理器识别。支持通行密钥自动填充，保留手动登录入口。'
+              echo
+              echo '优化十种语言的验证码邮件、发件人名称和内嵌标志。验证码仅在正文中出现。更换邮箱时分步填写原邮箱和新邮箱的验证码。'
+              echo
+              echo '**从 v0.1.7 升级**　先完成进行中的系统管理员验证器恢复，停止旧服务，再执行迁移 0027 并更新运维脚本。管理员成员和权限保留，内部应用继续读取 `is_system_admin`。旧版程序不能直接使用迁移后的数据库。'
+              echo
+            fi
             if [[ "$tag" == v0.1.7 ]]; then
               echo '**内部应用接口有破坏性变更。** 管理身份改为 `is_system_admin`，已移除 `admin` 和 `super_admin`。其他业务权限按 `groups[].id` 匹配。升级前请更新接入应用。'
               echo

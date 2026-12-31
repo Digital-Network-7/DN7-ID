@@ -8,9 +8,9 @@ async fn login(app: &Site, f: &Instance, user: &mut Browser) -> Value {
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn internal_flags_are_live_and_private() {
-    let (f, mut owner, mut user, own, other) = sites().await;
-    let admin = roles::create(&mut owner, "业务管理").await;
-    let a = login(&own, &f, &mut owner).await;
+    let (f, mut system_admin, mut user, own, other) = sites().await;
+    let admin = roles::create(&mut system_admin, "业务管理").await;
+    let a = login(&own, &f, &mut system_admin).await;
     let b = login(&own, &f, &mut user).await;
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
@@ -34,7 +34,7 @@ async fn internal_flags_are_live_and_private() {
             assert!(r.get(k).is_none())
         }
     }
-    owner
+    system_admin
         .post(
             "admin/groups/member",
             json!({"id":admin["id"],"user_id":uid}),
@@ -190,19 +190,19 @@ async fn internal_debug_credentials_are_separate_and_expire() {
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn system_grant_and_demotion_notify_each_affected_user_once() {
-    let (f, mut owner, mut user, own, _) = sites().await;
+    let (f, mut system_admin, mut user, own, _) = sites().await;
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
         .unwrap();
-    let before = login(&own, &f, &mut owner).await;
+    let before = login(&own, &f, &mut system_admin).await;
     let after = login(&own, &f, &mut user).await;
     let mut tx = f.state.pool.begin().await.unwrap();
-    sqlx::query("UPDATE users SET owner=true,totp='fixture' WHERE id=$1")
+    sqlx::query("UPDATE users SET system_admin=true,totp='fixture' WHERE id=$1")
         .bind(uid)
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET owner=false WHERE id=10001")
+    sqlx::query("UPDATE users SET system_admin=false WHERE id=10001")
         .execute(&mut *tx)
         .await
         .unwrap();

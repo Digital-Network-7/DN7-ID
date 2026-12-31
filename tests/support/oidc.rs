@@ -17,8 +17,8 @@ struct RelyingParty {
 }
 
 impl RelyingParty {
-    async fn register(owner: &mut Browser) -> Self {
-        let a = owner
+    async fn register(system_admin: &mut Browser) -> Self {
+        let a = system_admin
             .post(
                 "admin/apps",
                 json!({"app_type":"internal","product":"测试","name":"One","policy":"open","enabled":true,
@@ -127,8 +127,8 @@ pub(super) async fn navigate(
 
 async fn setup() -> (Instance, Browser, RelyingParty) {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
-    let rp = RelyingParty::register(&mut owner).await;
+    let mut system_admin = f.system_admin().await;
+    let rp = RelyingParty::register(&mut system_admin).await;
     let mut person = f.browser();
     person
         .post("auth/register", registration("CloudLake"), 200)
@@ -455,10 +455,11 @@ async fn issuer_confirmation_validates_hint_and_queues_logout() {
     f.close().await;
 }
 
-pub(super) async fn active_grant_for_backup(f: &Instance, owner: &mut Browser) {
-    let rp = RelyingParty::register(owner).await;
+pub(super) async fn active_grant_for_backup(f: &Instance, system_admin: &mut Browser) {
+    let rp = RelyingParty::register(system_admin).await;
     let code = param(
-        &rp.authorize(owner, false, &[("prompt", "none")]).await,
+        &rp.authorize(system_admin, false, &[("prompt", "none")])
+            .await,
         "code",
     );
     let auth = rp.exchange(f, &code, 200).await;

@@ -160,7 +160,7 @@ impl Operation {
             choices.push("password");
         } else if me.totp_enabled {
             choices.push("password_otp");
-        } else if !me.owner && !me.operator {
+        } else if !me.system_admin && !me.operator {
             choices.push("password");
         }
         choices

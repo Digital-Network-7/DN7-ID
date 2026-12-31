@@ -10,8 +10,8 @@ use std::{
 };
 
 pub async fn run(state: &State, confirm: bool) -> Result<()> {
-    let path = env::var_os("DN7_OWNER_FILE").map_or_else(
-        || PathBuf::from("secrets/owner-recovery.json"),
+    let path = env::var_os("DN7_SYSTEM_ADMIN_FILE").map_or_else(
+        || PathBuf::from("secrets/system-admin-recovery.json"),
         PathBuf::from,
     );
     if confirm {
@@ -25,25 +25,25 @@ async fn start(s: &State, path: &Path) -> Result<()> {
         !path.try_exists()?,
         "use a new private file for each request"
     );
-    let selected = env::var_os("DN7_OWNER_ID")
+    let selected = env::var_os("DN7_SYSTEM_ADMIN_ID")
         .map(|v| v.to_string_lossy().parse::<i64>())
         .transpose()
-        .context("DN7_OWNER_ID must be a system administrator ID")?;
-    let owners = sqlx::query_as::<_,(i64,i64)>(
-        "SELECT id,auth_version FROM users WHERE owner AND removed_at IS NULL AND deleting_at IS NULL
+        .context("DN7_SYSTEM_ADMIN_ID must be a system administrator ID")?;
+    let system_admins = sqlx::query_as::<_,(i64,i64)>(
+        "SELECT id,auth_version FROM users WHERE system_admin AND removed_at IS NULL AND deleting_at IS NULL
             AND (banned_until IS NULL OR banned_until<=now()) AND ($1::bigint IS NULL OR id=$1) LIMIT 2")
         .bind(selected).fetch_all(&s.pool).await?;
-    let (id, ver) = match owners.as_slice() {
+    let (id, ver) = match system_admins.as_slice() {
         [] => bail!("an active system administrator is required"),
         [account] => *account,
-        _ => bail!("multiple system administrators, specify DN7_OWNER_ID"),
+        _ => bail!("multiple system administrators, specify DN7_SYSTEM_ADMIN_ID"),
     };
     let key = crypto::random::<20>();
     let totp = crypto::totp(key.to_vec(), id.to_string())
         .map_err(|_| anyhow::anyhow!("enrollment unavailable"))?;
     let ticket = s
         .ticket(
-            "owner",
+            "system_admin",
             &json!({"id":id,"ver":ver,"secret":hex::encode(key)}),
             600,
         )
@@ -52,20 +52,20 @@ async fn start(s: &State, path: &Path) -> Result<()> {
     let reference = crypto::hash(&ticket);
     s.audit(
         Some(id),
-        "maintenance.owner_requested",
+        "maintenance.system_admin_requested",
         Some(&reference),
         "local",
         json!({}),
     )
     .await
-    .map_err(|_| anyhow::anyhow!("owner recovery was not recorded"))?;
+    .map_err(|_| anyhow::anyhow!("system administrator recovery was not recorded"))?;
     let mut out = private_file(path)?;
     let data = json!({"ticket":ticket,"id":id,"uri":totp.get_url(),"secret":totp.get_secret_base32(),
         "expires_at":chrono::Utc::now()+chrono::Duration::minutes(10)});
     out.write_all(&serde_json::to_vec_pretty(&data)?)?;
     out.sync_all()?;
     println!(
-        "本机维护请求已记录。请在十分钟内绑定文件中的新验证器，执行 owner-confirm 验证。原账号暂未变化。"
+        "本机维护请求已记录。请在十分钟内绑定文件中的新验证器，执行 system-admin-confirm 验证。原账号暂未变化。"
     );
     Ok(())
 }
@@ -80,7 +80,7 @@ async fn finish(s: &State, path: &Path) -> Result<()> {
     let mut code = String::new();
     io::stdin().lock().take(12).read_line(&mut code)?;
     let record = s
-        .take("owner", ticket)
+        .take("system_admin", ticket)
         .await
         .map_err(|_| anyhow::anyhow!("invalid or expired recovery request"))?;
     let id = record["id"].as_i64().context("no account")?;
@@ -98,7 +98,7 @@ async fn finish(s: &State, path: &Path) -> Result<()> {
     if result.is_err() {
         s.audit(
             Some(id),
-            "maintenance.owner_failed",
+            "maintenance.system_admin_failed",
             Some(&reference),
             "local",
             json!({}),
@@ -130,7 +130,7 @@ async fn rotate(
     let mut tx = s.pool.begin().await?;
     let changed = sqlx::query(
         "UPDATE users SET totp=$1,totp_counter=$2,auth_version=auth_version+1
-        WHERE id=$3 AND owner AND auth_version=$4 AND removed_at IS NULL AND deleting_at IS NULL",
+        WHERE id=$3 AND system_admin AND auth_version=$4 AND removed_at IS NULL AND deleting_at IS NULL",
     )
     .bind(sealed)
     .bind(step)
@@ -139,7 +139,7 @@ async fn rotate(
     .execute(&mut *tx)
     .await?;
     if changed.rows_affected() != 1 {
-        bail!("owner or security settings changed, please restart")
+        bail!("system administrator or security settings changed, please restart")
     }
     sqlx::query("DELETE FROM recovery_codes WHERE user_id=$1")
         .bind(id)
@@ -158,7 +158,7 @@ async fn rotate(
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO audit(user_id,action,target,ip,detail) VALUES ($1,'security.recovered',$2,'local',$3)")
-       .bind(id).bind(reference).bind(json!({"method":"owner-maintenance"})).execute(&mut *tx).await?;
+       .bind(id).bind(reference).bind(json!({"method":"system-admin-maintenance"})).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }

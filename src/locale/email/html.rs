@@ -1,5 +1,5 @@
 //! Table-based layout with inline defaults for clients that strip head styles.
-use super::{Template, labels::labels, text};
+use super::{Body, Template, labels::labels, text};
 
 pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -23,13 +23,14 @@ fn paragraph(s: &str) -> String {
     )
 }
 
-fn panel(code: &str, validity: &str) -> String {
+fn panel(prompt: &str, code: &str, validity: &str) -> String {
     format!(
         r#"<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0"><tr>
 <td align="center" class="panel" style="background-color:#eff4ff;border:1px solid #dbe5ff;border-radius:14px;padding:22px 6px 18px">
-<div class="otp" dir="ltr" style="font:700 38px/48px 'SFMono-Regular',Consolas,'Liberation Mono',monospace;color:#204cb5;letter-spacing:8px;padding-left:8px;font-variant-numeric:tabular-nums;white-space:nowrap">{}</div>
+<p class="sub" style="margin:0;font-size:15px;line-height:24px;color:#425675">{} <strong class="otp" dir="ltr" style="display:block;margin-top:6px;font:700 38px/48px 'SFMono-Regular',Consolas,'Liberation Mono',monospace;color:#204cb5;letter-spacing:8px;padding-left:8px;font-variant-numeric:tabular-nums;white-space:nowrap">{}</strong></p>
 <div class="muted" style="font-size:13px;line-height:22px;margin-top:6px;color:#536988">{}</div>
 </td></tr></table>"#,
+        escape(prompt),
         escape(code),
         escape(validity)
     )
@@ -87,32 +88,24 @@ impl Template<'_> {
         };
         let t = text(lang);
         let copy = labels(lang);
-        let (title, plain) = self.parts(t);
+        let (title, body) = self.parts(t, copy);
         let mut content = String::new();
-        if let Some(caption) = preview {
-            content.push_str(&paragraph(caption));
-        }
-        let preheader = match self {
-            Self::Signup(code)
-            | Self::Contact(code)
-            | Self::LoginCode(code)
-            | Self::Bind(code)
-            | Self::Change(code) => {
-                let minutes = if matches!(self, Self::Bind(_) | Self::Change(_)) {
-                    "10"
-                } else {
-                    "5"
-                };
-                let note = if matches!(self, Self::Change(_)) {
-                    copy.change_note
-                } else {
-                    copy.code_note
-                };
-                content.push_str(&panel(code, &copy.validity.replace("{minutes}", minutes)));
+        let preheader = match (self, body) {
+            (
+                _,
+                Body::Code {
+                    prompt,
+                    digits,
+                    validity,
+                    summary,
+                    note,
+                },
+            ) => {
+                content.push_str(&panel(prompt, digits, &validity));
                 content.push_str(&paragraph(note));
-                note
+                summary
             }
-            Self::Reset(url) | Self::Recovery { url, .. } => {
+            (Self::Reset(url) | Self::Recovery { url, .. }, _) => {
                 content.push_str(&paragraph(t.reset_link));
                 if matches!(self, Self::Recovery { .. }) {
                     content.push_str(&paragraph(t.recovery));
@@ -128,7 +121,7 @@ impl Template<'_> {
                 }
                 t.reset_link
             }
-            Self::Supplement(url) | Self::Objection(url) => {
+            (Self::Supplement(url) | Self::Objection(url), _) => {
                 let (note, button) = if matches!(self, Self::Supplement(_)) {
                     (t.supplement, copy.supplement)
                 } else {
@@ -138,24 +131,28 @@ impl Template<'_> {
                 content.push_str(&action(url, button, copy.fallback));
                 note
             }
-            Self::Notice { action: event, url } => {
+            (Self::Notice { action: event, url }, _) => {
                 let note = t.event(event);
                 content.push_str(&paragraph(note));
                 content.push_str(&paragraph(t.protect));
                 content.push_str(&action(url, copy.security, copy.fallback));
                 note
             }
-            Self::Denied(_) | Self::Unlinked => {
+            (_, Body::Plain(plain)) => {
                 content.push_str(&paragraph(&plain));
                 title
             }
         };
+        if let Some(caption) = preview {
+            content.push_str(&paragraph(caption));
+        }
         format!(
             include_str!("frame.html"),
             title = escape(title),
+            logo_cid = super::LOGO_CID,
             lang = lang,
             content = content,
-            preheader = escape(preview.unwrap_or(preheader)),
+            preheader = escape(preheader),
             spacer = "&zwnj;&nbsp;".repeat(48),
             footer = escape(copy.footer)
         )

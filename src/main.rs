@@ -69,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(
         matches!(
             command.as_str(),
-            "serve" | "migrate" | "owner-recovery" | "owner-confirm"
+            "serve" | "migrate" | "system-admin-recovery" | "system-admin-confirm"
         ),
         "unknown command"
     );
@@ -96,8 +96,8 @@ async fn main() -> anyhow::Result<()> {
     let local = cfg.local;
     let state = State::connect(cfg).await?;
     match command.as_str() {
-        "owner-recovery" | "owner-confirm" => {
-            return dn7_id::recovery::run(&state, command == "owner-confirm").await;
+        "system-admin-recovery" | "system-admin-confirm" => {
+            return dn7_id::recovery::run(&state, command == "system-admin-confirm").await;
         }
         "serve" => {}
         _ => anyhow::bail!("unknown command"),

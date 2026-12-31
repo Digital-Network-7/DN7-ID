@@ -67,17 +67,18 @@ impl Instance {
         Self{database,root,state,router,setup}
     }
     fn browser(&self)->Browser {Browser::new(self.router.clone())}
-    async fn enrolled_owner(&self)->(Browser,totp_rs::TOTP) {
-        let mut owner=self.browser();
-        let challenge=owner.post("auth/setup",json!({"bootstrap":self.setup}),200).await;
+    async fn enrolled_system_admin(&self)->(Browser,totp_rs::TOTP) {
+        let mut system_admin=self.browser();
+        let challenge=system_admin.post("auth/setup",json!({"bootstrap":self.setup}),200).await;
         let otp=totp_rs::TOTP::from_url(challenge["uri"].as_str().unwrap()).unwrap().generate_current().unwrap();
-        let mut data=registration("OwnerDemo");
+        let mut data=registration("AdminDemo");
         data["ticket"]=challenge["ticket"].clone();
         data["otp"]=json!(otp);
-        let result=owner.post("auth/register",data,200).await;
+        let result=system_admin.post("auth/register",data,200).await;
         assert_eq!(result["user"]["id"],10001);
-        assert_eq!(result["user"]["owner"],true);
-        (owner,totp_rs::TOTP::from_url(challenge["uri"].as_str().unwrap()).unwrap())
+        assert_eq!(result["user"]["system_admin"],true);
+        assert!(result["user"].get("owner").is_none());
+        (system_admin,totp_rs::TOTP::from_url(challenge["uri"].as_str().unwrap()).unwrap())
     }
     async fn close(self){
         // A connection can finish its async return after the first idle queue drain.

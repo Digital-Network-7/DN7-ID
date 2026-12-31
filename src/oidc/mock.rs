@@ -236,19 +236,19 @@ mod tests {
 
     #[tokio::test]
     async fn role_samples_match_membership_and_never_apply_to_authorized_apps() {
-        for (scenario, admin, owner) in [
+        for (scenario, admin, system_admin) in [
             ("success", false, false),
             ("operator", true, false),
             ("system_admin", true, true),
         ] {
             for endpoint in ["userinfo", "introspect"] {
                 let sample = internal(&format!("endpoint={endpoint}&scenario={scenario}")).await;
-                assert_eq!(sample["is_system_admin"], owner);
+                assert_eq!(sample["is_system_admin"], system_admin);
                 assert!(sample.get("super_admin").is_none());
                 assert!(sample.get("admin").is_none());
                 assert_eq!(
                     sample["groups"][0]["name"],
-                    if owner {
+                    if system_admin {
                         "系统管理员"
                     } else if admin {
                         "DN7-ID 管理员"
@@ -262,7 +262,7 @@ mod tests {
                         .unwrap()
                         .iter()
                         .any(|g| g["id"] == ADMIN_ID),
-                    owner
+                    system_admin
                 );
                 if admin {
                     assert!(

@@ -27,9 +27,12 @@ const events:Record<string,string>=uiLabels({
  'admin.client.rotate':'轮换凭据','admin.client.revoke':'吊销旧密钥','admin.client.pause':'暂停应用','admin.client.resume':'启用应用','admin.client.delete':'删除应用',
  'admin.client.debug.enable':'启用调试','admin.client.debug.disable':'关闭调试','admin.client.debug.renew':'续期调试凭据',
  'admin.client.debug.reveal':'查看调试密钥','admin.client.debug.rotate':'轮换调试密钥','admin.client.debug.save':'保存调试回调',
- 'admin.reveal':'查看敏感资料','admin.reset':'发起密码重置','admin.user.transfer':'移交管理员','admin.user.ban':'封禁用户',
+ 'admin.reveal':'查看敏感资料','admin.reset':'发起密码重置','admin.user.transfer':'移交系统管理员权限','admin.user.ban':'封禁用户',
  'admin.user.reset_nickname':'重置昵称','admin.user.reset_avatar':'恢复默认头像','admin.user.unban':'解封用户','admin.user.rename':'修改用户昵称','admin.user.exit':'退出用户会话','admin.avatar':'修改用户头像',
  'admin.risk.policy':'修改风险策略','admin.risk.release':'解除风险限制','admin.appeal.unlock':'验证审核身份',
+ 'maintenance.system_admin_requested':'申请恢复系统管理员账号','maintenance.system_admin_failed':'系统管理员账号恢复验证失败',
+ // Preserve the meaning of immutable audit records from earlier releases.
+ 'maintenance.owner_requested':'申请恢复系统管理员账号','maintenance.owner_failed':'系统管理员账号恢复验证失败',
  'security.appeal_failed':'申诉动态码核验未通过',
  'security.code_used':'使用恢复码','security.codes_changed':'重新生成恢复码','security.appeal_objected':'对账号申诉提出异议',
  'admin.appeal.view':'查看申诉','admin.appeal.decide':'处理申诉','admin.maintenance':'清理到期数据','account.pending':'申请注销',
@@ -44,16 +47,16 @@ export default function Admin({user,section}:{user:User;section:string}){
  const {signOut}=useDN7()
  const [collapsed,toggle]=useState(()=>preference('dn7-nav')==='small')
  const [mobile,show]=useState(false)
- const visible=pages.filter(([k])=>canOpenSection(k,user.owner,user.operator))
+ const visible=pages.filter(([k])=>canOpenSection(k,user.system_admin,user.operator))
  const key=visible.find(([k])=>k===section)
  const route=useRoute()
  const detail=adminPerson(route.path)
  useLayoutEffect(()=>show(false),[route.revision])
  if(!key)return null
  const content:Record<string,React.ReactNode>={
-   overview:<Dashboard key={timeZone} system={user.owner}/>,users:detail?<Person id={detail} admin={user}/>:<People system={user.owner}/>,
-   groups:<Groups admin={user}/>,docs:<AdminDocs/>,apps:<Applications/>,records:<Records system={user.owner} view="auth" title={tr("认证记录")}/>,
-   security:<Security admin={user}/>,risk:<RiskAdmin admin={user}/>,audit:<Records system={user.owner} view="admin" title={tr("操作日志")}/>,settings:<Settings/>
+   overview:<Dashboard key={timeZone} system={user.system_admin}/>,users:detail?<Person id={detail} admin={user}/>:<People system={user.system_admin}/>,
+   groups:<Groups admin={user}/>,docs:<AdminDocs/>,apps:<Applications/>,records:<Records system={user.system_admin} view="auth" title={tr("认证记录")}/>,
+   security:<Security admin={user}/>,risk:<RiskAdmin admin={user}/>,audit:<Records system={user.system_admin} view="admin" title={tr("操作日志")}/>,settings:<Settings/>
  }
  return <div className={'admin '+(collapsed?'fold ':'')+(mobile?'mobile-open':'')}>
    {mobile&&<button className="backdrop" aria-label={tr("关闭导航")} onClick={()=>show(false)}/>}
@@ -165,7 +168,7 @@ function People({system}:{system:boolean}){
    <table><thead><tr><th>{tr("用户")}</th><th>{tr("数字 ID")}</th><th>{tr("二次验证")}</th><th>{tr("账号状态")}</th><th>{tr("注册日期")}</th><th>{tr("最近登录")}</th><th></th></tr></thead>
    <tbody>{items.map(u=><tr key={u.id}>
      <td><a className="person" href={'/admin/users/'+u.id}><Avatar user={u}/><span>{u.nickname}<small>@{u.username}</small></span></a></td>
-     <td>{u.id}{u.email_verified&&<small>{tr('邮箱已验证')}</small>}</td><td>{u.mfa?tr('已开启'):tr('未开启')}</td><td><span className={'badge '+(u.banned||u.pending?'warning':'success')}>{u.banned?tr('已封禁'):u.pending?tr('注销中'):u.owner?tr('系统管理员'):u.operator?tr('DN7-ID 管理员'):tr('正常')}</span></td>
+     <td>{u.id}{u.email_verified&&<small>{tr('邮箱已验证')}</small>}</td><td>{u.mfa?tr('已开启'):tr('未开启')}</td><td><span className={'badge '+(u.banned||u.pending?'warning':'success')}>{u.banned?tr('已封禁'):u.pending?tr('注销中'):u.system_admin?tr('系统管理员'):u.operator?tr('DN7-ID 管理员'):tr('正常')}</span></td>
      <td>{date(u.created_at,true)}</td><td>{u.last_login?date(u.last_login):'—'}</td><td><a href={'/admin/users/'+u.id}>{tr("详情")}</a></td>
    </tr>)}</tbody></table>}
   </AdminList>
@@ -185,8 +188,8 @@ function Person({id,admin}:{id:string;admin:User}){
  const open=(k:string,session?:Row)=>{set(k);select(session);task.clear()}
  if(!data)return <Loading error={error} retry={reload}/>
  const u=data.user
- const system=admin.owner
- const protectedAccount=u.owner||u.operator
+ const system=admin.system_admin
+ const protectedAccount=u.system_admin||u.operator
  if(!system&&(protectedAccount||u.id===admin.id))return <Notice>{tr('无法进入管理后台')}</Notice>
  const title=device?tr('退出此设备'):personActions[dialog]
  function submit(e:FormEvent<HTMLFormElement>){
@@ -204,7 +207,7 @@ function Person({id,admin}:{id:string;admin:User}){
    <div className="card padded person-summary">
      {system&&!u.deleting_at?<AvatarPicker user={u} adminUserId={u.id} updated={async()=>{reload();toast(tr('头像已更新'))}}/>:<Avatar user={u} large/>}
      <div className="grow"><h1>{u.nickname}</h1><p>@{u.username} · {u.id}</p></div>
-     <span className="badge">{u.owner?tr('系统管理员'):u.operator?tr('DN7-ID 管理员'):u.deleting_at?tr('注销中'):u.banned?tr('已封禁'):tr('正常')}</span>
+     <span className="badge">{u.system_admin?tr('系统管理员'):u.operator?tr('DN7-ID 管理员'):u.deleting_at?tr('注销中'):u.banned?tr('已封禁'):tr('正常')}</span>
    </div>
    <section className="card">
     <Setting title={tr("用户资料")} description={tr('注册于 ')+date(u.created_at)} action={u.deleting_at?undefined:system?
@@ -342,11 +345,11 @@ function Records({view,title,system}:{view:string;title:string;system:boolean}){
 function Security({admin}:{admin:User}){
  const choice=securityTab(useRoute().search)
  const tabs=[['events',tr('异常与安全事件')],['appeals',tr('账号申诉')]]
- if(admin.owner)tabs.push(['jobs',tr('通知投递')],['manual',tr('注销处理')])
+ if(admin.system_admin)tabs.push(['jobs',tr('通知投递')],['manual',tr('注销处理')])
  const tab=tabs.some(([key])=>key===choice)?choice:'events'
  return <div className="stack section-stack">
   <nav className="tabs" aria-label={tr("安全中心")}>{tabs.map(([k,n])=><a key={k} aria-current={tab===k?'page':undefined} href={'/admin/security?tab='+k}>{n}</a>)}</nav>
-  {tab==='appeals'?<AppealAdmin admin={admin}/>:tab==='events'?<Records system={admin.owner} view="security" title={tr("安全中心")}/>:<Jobs key={tab} tab={tab}/>}
+  {tab==='appeals'?<AppealAdmin admin={admin}/>:tab==='events'?<Records system={admin.system_admin} view="security" title={tr("安全中心")}/>:<Jobs key={tab} tab={tab}/>}
  </div>
 }
 

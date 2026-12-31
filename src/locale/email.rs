@@ -5,6 +5,8 @@ use uuid::Uuid;
 #[cfg(test)]
 mod tests;
 
+pub(crate) const LOGO_CID: &str = "dn7-id-logo@id.dn7.cn";
+
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Template<'a> {
     Signup(&'a str),
@@ -27,8 +29,12 @@ struct Text {
     login_code: &'static str,
     bind: &'static str,
     change: &'static str,
-    code: &'static str,
-    old_code: &'static str,
+    prompt: &'static str,
+    signup_hint: &'static str,
+    contact_hint: &'static str,
+    login_hint: &'static str,
+    bind_hint: &'static str,
+    change_hint: &'static str,
     reset: &'static str,
     reset_link: &'static str,
     ignore: &'static str,
@@ -107,50 +113,84 @@ impl Text {
     }
 }
 
-impl Template<'_> {
-    fn parts(self, t: &Text) -> (&'static str, String) {
-        let code = |digits: &str, minutes: &str| {
-            t.code
-                .replace("{code}", digits)
-                .replace("{minutes}", minutes)
+enum Body<'a> {
+    Code {
+        prompt: &'static str,
+        digits: &'a str,
+        validity: String,
+        summary: &'static str,
+        note: &'static str,
+    },
+    Plain(String),
+}
+
+impl<'a> Template<'a> {
+    fn parts(self, t: &Text, copy: &labels::Labels) -> (&'static str, Body<'a>) {
+        let code = |digits: &'a str, minutes: &str, summary, note| Body::Code {
+            prompt: t.prompt,
+            digits,
+            validity: copy.validity.replace("{minutes}", minutes),
+            summary,
+            note,
         };
-        let (title, body) = match self {
-            Self::Signup(c) => (t.signup, code(c, "5")),
-            Self::Contact(c) => (t.contact, code(c, "5")),
-            Self::LoginCode(c) => (t.login_code, code(c, "5")),
-            Self::Bind(c) => (t.bind, code(c, "10")),
-            Self::Change(c) => (t.change, t.old_code.replace("{code}", c)),
+        match self {
+            Self::Signup(c) => (t.signup, code(c, "5", t.signup_hint, copy.code_note)),
+            Self::Contact(c) => (t.contact, code(c, "5", t.contact_hint, copy.code_note)),
+            Self::LoginCode(c) => (t.login_code, code(c, "5", t.login_hint, copy.code_note)),
+            Self::Bind(c) => (t.bind, code(c, "10", t.bind_hint, copy.code_note)),
+            Self::Change(c) => (t.change, code(c, "10", t.change_hint, copy.change_note)),
             Self::Reset(url) => (
                 t.reset,
-                format!("{}\n\n{url}\n\n{}", t.reset_link, t.ignore),
+                Body::Plain(format!("{}\n\n{url}\n\n{}", t.reset_link, t.ignore)),
             ),
-            Self::Supplement(url) => (t.supplement_title, format!("{}\n\n{url}", t.supplement)),
-            Self::Denied(id) => (t.denied_title, t.denied.replace("{id}", &id.to_string())),
+            Self::Supplement(url) => (
+                t.supplement_title,
+                Body::Plain(format!("{}\n\n{url}", t.supplement)),
+            ),
+            Self::Denied(id) => (
+                t.denied_title,
+                Body::Plain(t.denied.replace("{id}", &id.to_string())),
+            ),
             Self::Recovery { url, resend } => (
                 t.reset,
-                format!(
+                Body::Plain(format!(
                     "{}\n\n{url}\n\n{}\n\n{}\n{resend}",
                     t.reset_link, t.recovery, t.resend
-                ),
+                )),
             ),
-            Self::Objection(url) => (t.objection_title, format!("{}\n\n{url}", t.objection)),
-            Self::Unlinked => (t.security, t.unlinked.to_owned()),
+            Self::Objection(url) => (
+                t.objection_title,
+                Body::Plain(format!("{}\n\n{url}", t.objection)),
+            ),
+            Self::Unlinked => (t.security, Body::Plain(t.unlinked.to_owned())),
             Self::Notice { action, url } => {
                 let event = t.event(action);
-                (t.security, format!("{event}\n\n{}\n{url}", t.protect))
+                (
+                    t.security,
+                    Body::Plain(format!("{event}\n\n{}\n{url}", t.protect)),
+                )
             }
-        };
-        (title, body)
+        }
     }
 
     pub(crate) fn render(self, language: &str) -> (String, String) {
-        let (title, body) = self.parts(text(language));
+        let (title, body) = self.parts(text(language), labels::labels(language));
+        let plain = match body {
+            Body::Code {
+                prompt,
+                digits,
+                validity,
+                summary,
+                note,
+            } => format!("{prompt} {digits}\n{validity}\n\n{summary}\n{note}"),
+            Body::Plain(plain) => plain,
+        };
         let separator = if language.starts_with("zh-") {
             " "
         } else {
             " · "
         };
-        (format!("DN7 ID{separator}{title}"), body)
+        (format!("DN7 ID{separator}{title}"), plain)
     }
 }
 
@@ -222,13 +262,17 @@ fn translations_preserve_values_for_every_language() {
 }
 
 const EN: Text = Text {
-    signup: "Verify your registration",
-    contact: "Verify your recovery email",
-    login_code: "Verify your sign-in",
-    bind: "Verify your email",
-    change: "Confirm your email change",
-    code: "Your verification code is {code}. It expires in {minutes} minutes. Never share it.",
-    old_code: "To change your email, enter {code} as the code for your current address within 10 minutes. If you didn’t request this, secure your account.",
+    signup: "Registration code",
+    contact: "Recovery email verification code",
+    login_code: "Sign-in code",
+    bind: "Email verification code",
+    change: "Code for your current email address",
+    prompt: "Your verification code is",
+    signup_hint: "Use this to finish creating your account.",
+    contact_hint: "Confirm the address for your recovery request.",
+    login_hint: "Confirm your sign-in request.",
+    bind_hint: "Confirm the email address you’re adding to your account.",
+    change_hint: "Confirm your current address before changing your email.",
     reset: "Reset your password",
     reset_link: "Use this one-time link within 15 minutes to reset your password.",
     ignore: "If you didn’t request a reset, ignore this email.",
@@ -266,13 +310,17 @@ const EN: Text = Text {
 };
 
 const ZH_CN: Text = Text {
-    signup: "注册验证",
-    contact: "申诉邮箱验证",
-    login_code: "登录验证",
-    bind: "邮箱验证",
-    change: "更换邮箱验证",
-    code: "验证码为 {code}，{minutes} 分钟内有效。请勿将验证码转交他人。",
-    old_code: "更换邮箱的原邮箱验证码为 {code}，10 分钟内有效。若非本人操作，请保护账号。",
+    signup: "注册验证码",
+    contact: "申诉邮箱验证码",
+    login_code: "登录验证码",
+    bind: "邮箱验证码",
+    change: "原邮箱验证码",
+    prompt: "您的验证码是",
+    signup_hint: "用于完成账号注册。",
+    contact_hint: "用于确认接收申诉通知的联系邮箱。",
+    login_hint: "用于确认本次登录。",
+    bind_hint: "用于确认您要绑定的邮箱。",
+    change_hint: "用于更换邮箱时验证原邮箱。",
     reset: "重置密码",
     reset_link: "请在 15 分钟内打开以下一次性链接重置密码。",
     ignore: "若非本人操作，请忽略此邮件。",
@@ -310,13 +358,17 @@ const ZH_CN: Text = Text {
 };
 
 const ES: Text = Text {
-    signup: "Verifica tu registro",
-    contact: "Verifica el correo de recuperación",
-    login_code: "Verifica tu inicio de sesión",
-    bind: "Verifica tu correo",
-    change: "Confirma el cambio de correo",
-    code: "Tu código de verificación es {code}. Caduca en {minutes} minutos. No lo compartas.",
-    old_code: "Para cambiar tu correo, usa {code} como código de la dirección actual en los próximos 10 minutos. Si no lo solicitaste, protege tu cuenta.",
+    signup: "Código de registro",
+    contact: "Código para el correo de recuperación",
+    login_code: "Código de inicio de sesión",
+    bind: "Código de verificación de correo",
+    change: "Código para tu correo actual",
+    prompt: "Tu código de verificación es",
+    signup_hint: "Completa el registro de tu cuenta.",
+    contact_hint: "Confirma el correo de contacto para recuperar tu cuenta.",
+    login_hint: "Confirma este inicio de sesión.",
+    bind_hint: "Confirma el correo que quieres vincular a tu cuenta.",
+    change_hint: "Confirma tu dirección de correo actual antes de cambiarla.",
     reset: "Restablece tu contraseña",
     reset_link: "Abre este enlace de un solo uso en un plazo de 15 minutos para restablecer tu contraseña.",
     ignore: "Si no lo solicitaste, ignora este mensaje.",
@@ -354,13 +406,17 @@ const ES: Text = Text {
 };
 
 const ZH_TW: Text = Text {
-    signup: "註冊驗證",
-    contact: "申訴聯絡信箱驗證",
-    login_code: "登入驗證",
-    bind: "電子郵件驗證",
-    change: "變更電子郵件地址驗證",
-    code: "驗證碼為 {code}，{minutes} 分鐘內有效。請勿將驗證碼提供給他人。",
-    old_code: "變更電子郵件地址的原信箱驗證碼為 {code}，10 分鐘內有效。若非本人操作，請立即保護帳號。",
+    signup: "註冊驗證碼",
+    contact: "申訴聯絡信箱驗證碼",
+    login_code: "登入驗證碼",
+    bind: "電子郵件驗證碼",
+    change: "原信箱驗證碼",
+    prompt: "您的驗證碼是",
+    signup_hint: "用於完成帳號註冊。",
+    contact_hint: "用於確認接收申訴通知的聯絡信箱。",
+    login_hint: "用於確認這次登入。",
+    bind_hint: "用於確認您要綁定的信箱。",
+    change_hint: "用於變更信箱時驗證原信箱。",
     reset: "重設密碼",
     reset_link: "請在 15 分鐘內開啟以下一次性連結重設密碼。",
     ignore: "若非本人操作，請忽略此郵件。",
@@ -398,13 +454,17 @@ const ZH_TW: Text = Text {
 };
 
 const JA: Text = Text {
-    signup: "新規登録の確認",
-    contact: "アカウント復旧用メールアドレスの確認",
-    login_code: "ログインの確認",
-    bind: "メールアドレスの確認",
-    change: "メールアドレス変更の確認",
-    code: "確認コードは {code} です。有効期間は {minutes} 分です。他の人に教えないでください。",
-    old_code: "メールアドレスを変更するには、10 分以内に現在のアドレスの確認コード {code} を入力してください。心当たりがない場合はアカウントを保護してください。",
+    signup: "新規登録の確認コード",
+    contact: "アカウント復旧用メールアドレスの確認コード",
+    login_code: "ログインの確認コード",
+    bind: "メールアドレスの確認コード",
+    change: "変更前のメールアドレスの確認コード",
+    prompt: "確認コード",
+    signup_hint: "アカウントの登録を完了してください。",
+    contact_hint: "アカウント復旧の連絡先を確認してください。",
+    login_hint: "今回のログインを確認してください。",
+    bind_hint: "登録するメールアドレスを確認してください。",
+    change_hint: "メールアドレスの変更には現在のアドレスの確認が必要です。",
     reset: "パスワードの再設定",
     reset_link: "15 分以内に以下のリンクを開き、パスワードを再設定してください。リンクは 1 回のみ有効です。",
     ignore: "心当たりがない場合はこのメールを無視してください。",
@@ -442,13 +502,17 @@ const JA: Text = Text {
 };
 
 const KO: Text = Text {
-    signup: "회원 가입 인증",
-    contact: "계정 복구용 이메일 인증",
-    login_code: "로그인 인증",
-    bind: "이메일 인증",
-    change: "이메일 변경 확인",
-    code: "인증 코드는 {code}입니다. {minutes}분 동안 유효합니다. 다른 사람에게 알려 주지 마세요.",
-    old_code: "이메일을 변경하려면 10분 이내에 기존 이메일 인증 코드 {code}을(를) 입력하세요. 본인이 요청하지 않았다면 계정을 보호하세요.",
+    signup: "회원 가입 인증 코드",
+    contact: "계정 복구용 이메일 인증 코드",
+    login_code: "로그인 인증 코드",
+    bind: "이메일 인증 코드",
+    change: "기존 이메일 인증 코드",
+    prompt: "인증 코드",
+    signup_hint: "계정 등록을 완료해 주세요.",
+    contact_hint: "계정 복구에 사용할 연락처를 확인해 주세요.",
+    login_hint: "이번 로그인 요청을 확인해 주세요.",
+    bind_hint: "계정에 추가할 이메일 주소를 확인해 주세요.",
+    change_hint: "이메일을 변경하려면 기존 주소를 확인해 주세요.",
     reset: "비밀번호 재설정",
     reset_link: "15분 이내에 아래 일회용 링크를 열어 비밀번호를 재설정하세요.",
     ignore: "본인이 요청하지 않았다면 이 이메일을 무시하세요.",
@@ -486,13 +550,17 @@ const KO: Text = Text {
 };
 
 const FR: Text = Text {
-    signup: "Confirmez votre inscription",
-    contact: "Vérifiez votre adresse de récupération",
-    login_code: "Confirmez votre connexion",
-    bind: "Vérifiez votre adresse e-mail",
-    change: "Confirmez votre changement d’adresse e-mail",
-    code: "Votre code de vérification est {code}. Il expire dans {minutes} minutes. Ne le communiquez à personne.",
-    old_code: "Pour changer d’adresse e-mail, saisissez le code {code} de votre adresse actuelle dans les 10 minutes. Si vous n’avez rien demandé, protégez votre compte.",
+    signup: "Code d’inscription",
+    contact: "Code de vérification de l’adresse de récupération",
+    login_code: "Code de connexion",
+    bind: "Code de vérification de l’adresse e-mail",
+    change: "Code pour votre adresse e-mail actuelle",
+    prompt: "Votre code de vérification est",
+    signup_hint: "Terminez la création de votre compte.",
+    contact_hint: "Confirmez l’adresse de contact pour votre demande de récupération.",
+    login_hint: "Confirmez votre demande de connexion.",
+    bind_hint: "Confirmez l’adresse e-mail à associer à votre compte.",
+    change_hint: "Confirmez votre adresse actuelle avant de la modifier.",
     reset: "Réinitialisez votre mot de passe",
     reset_link: "Ouvrez ce lien à usage unique dans les 15 minutes pour réinitialiser votre mot de passe.",
     ignore: "Si vous n’avez pas fait cette demande, ignorez cet e-mail.",
@@ -530,13 +598,17 @@ const FR: Text = Text {
 };
 
 const DE: Text = Text {
-    signup: "Registrierung bestätigen",
-    contact: "E-Mail-Adresse für die Kontowiederherstellung bestätigen",
-    login_code: "Anmeldung bestätigen",
-    bind: "E-Mail-Adresse bestätigen",
-    change: "Änderung der E-Mail-Adresse bestätigen",
-    code: "Ihr Bestätigungscode lautet {code}. Er ist {minutes} Minuten gültig. Geben Sie ihn nicht weiter.",
-    old_code: "Um Ihre E-Mail-Adresse zu ändern, geben Sie innerhalb von 10 Minuten den Code {code} für Ihre bisherige Adresse ein. Falls Sie dies nicht angefordert haben, schützen Sie Ihr Konto.",
+    signup: "Registrierungscode",
+    contact: "Bestätigungscode für die Wiederherstellungsadresse",
+    login_code: "Anmeldecode",
+    bind: "Bestätigungscode für Ihre E-Mail-Adresse",
+    change: "Code für Ihre bisherige E-Mail-Adresse",
+    prompt: "Ihr Bestätigungscode lautet",
+    signup_hint: "Schließen Sie die Registrierung ab.",
+    contact_hint: "Bestätigen Sie die Kontaktadresse für die Kontowiederherstellung.",
+    login_hint: "Bestätigen Sie Ihre Anmeldung.",
+    bind_hint: "Bestätigen Sie die E-Mail-Adresse, die Sie Ihrem Konto hinzufügen möchten.",
+    change_hint: "Bestätigen Sie Ihre bisherige E-Mail-Adresse, bevor Sie sie ändern.",
     reset: "Passwort zurücksetzen",
     reset_link: "Öffnen Sie diesen einmalig gültigen Link innerhalb von 15 Minuten, um Ihr Passwort zurückzusetzen.",
     ignore: "Falls Sie dies nicht angefordert haben, ignorieren Sie diese E-Mail.",
@@ -574,13 +646,17 @@ const DE: Text = Text {
 };
 
 const PT: Text = Text {
-    signup: "Confirme seu cadastro",
-    contact: "Verifique o e-mail de recuperação",
-    login_code: "Confirme o acesso à sua conta",
-    bind: "Verifique seu e-mail",
-    change: "Confirme a alteração de e-mail",
-    code: "Seu código de verificação é {code}. Ele expira em {minutes} minutos. Não compartilhe esse código.",
-    old_code: "Para alterar seu e-mail, digite {code} como código do endereço atual em até 10 minutos. Se você não solicitou a alteração, proteja sua conta.",
+    signup: "Código de cadastro",
+    contact: "Código para o e-mail de recuperação",
+    login_code: "Código de acesso",
+    bind: "Código de verificação de e-mail",
+    change: "Código para seu e-mail atual",
+    prompt: "Seu código de verificação é",
+    signup_hint: "Conclua a criação da sua conta.",
+    contact_hint: "Confirme o e-mail de contato para recuperar sua conta.",
+    login_hint: "Confirme este acesso à sua conta.",
+    bind_hint: "Confirme o e-mail que você quer vincular à sua conta.",
+    change_hint: "Confirme seu endereço de e-mail atual antes de alterá-lo.",
     reset: "Redefina sua senha",
     reset_link: "Abra este link de uso único em até 15 minutos para redefinir sua senha.",
     ignore: "Se você não fez essa solicitação, ignore este e-mail.",
@@ -618,13 +694,17 @@ const PT: Text = Text {
 };
 
 const RU: Text = Text {
-    signup: "Подтверждение регистрации",
-    contact: "Подтверждение почты для восстановления доступа",
-    login_code: "Подтверждение входа",
-    bind: "Подтверждение электронной почты",
-    change: "Подтверждение смены адреса почты",
-    code: "Ваш код подтверждения — {code}. Он действует {minutes} минут. Никому его не сообщайте.",
-    old_code: "Чтобы сменить адрес почты, введите код {code} для текущего адреса в течение 10 минут. Если вы не запрашивали смену адреса, защитите аккаунт.",
+    signup: "Код регистрации",
+    contact: "Код для почты восстановления",
+    login_code: "Код для входа",
+    bind: "Код подтверждения почты",
+    change: "Код для текущего адреса почты",
+    prompt: "Ваш код подтверждения",
+    signup_hint: "Завершите регистрацию аккаунта.",
+    contact_hint: "Подтвердите контактный адрес для восстановления доступа.",
+    login_hint: "Подтвердите вход в аккаунт.",
+    bind_hint: "Подтвердите адрес почты, который вы добавляете в аккаунт.",
+    change_hint: "Подтвердите текущий адрес почты перед его изменением.",
     reset: "Сброс пароля",
     reset_link: "Чтобы сбросить пароль, перейдите по этой одноразовой ссылке в течение 15 минут.",
     ignore: "Если вы не запрашивали сброс пароля, проигнорируйте это письмо.",

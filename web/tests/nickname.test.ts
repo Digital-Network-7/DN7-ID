@@ -36,7 +36,7 @@ for(const mode of ['register','profile','admin']){
     t.mock.method(globalThis,'fetch',async()=>Response.json({user}))
     const view=mode==='register'?h(AuthFields,{mode}):mode==='profile'?
       h(ProfileEditor,{user,close:()=>{},updated:()=>{}}):
-      h(RouteContext.Provider,{value:{path:'/admin/users/30123',search:'',revision:1}},h(Admin,{user:{...user,owner:true},section:'users'}))
+      h(RouteContext.Provider,{value:{path:'/admin/users/30123',search:'',revision:1}},h(Admin,{user:{...user,system_admin:true},section:'users'}))
     const container=body.appendChild(doc.createElement('div'))
     const root=createRoot(container as unknown as HTMLElement)
     await act(async()=>root.render(h(Context.Provider,{value:{session:{user}}},view)))

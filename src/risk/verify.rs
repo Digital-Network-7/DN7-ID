@@ -88,6 +88,9 @@ pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) ->
         }
     }
     let mut proof = json!({"bind":bind(&s,&h,&dev),"action":action,"email":email,"reason":reason});
+    if action == "login" && flag(&v, "conditional") {
+        proof["conditional"] = json!(true);
+    }
     let reply = match level {
         0 => pass(&s, &h, &dev, proof, false).await?,
         1 => {
@@ -129,10 +132,18 @@ async fn pass(
     if reason != "ordinary" || action == "register" {
         event(s, h, dev, action, reason, "passed", None).await?
     }
-    Ok(
-        json!({"stage":"passed","ticket":s.ticket("human",&proof,300).await?,
-        "email_required":flag(&proof,"email"),"ttl":300}),
-    )
+    let mut reply = json!({"stage":"passed","email_required":flag(&proof,"email"),"ttl":300});
+    // An optional suggestion must never prevent a password login. Keep the
+    // same 5-minute proof even when the WebAuthn challenge expires earlier.
+    if action == "login"
+        && flag(&proof, "conditional")
+        && let Ok((options, state)) = security::login_challenge(s).await
+    {
+        proof["passkey"] = state;
+        reply["passkey"] = options;
+    }
+    reply["ticket"] = json!(s.ticket("human", &proof, 300).await?);
+    Ok(reply)
 }
 
 async fn challenge(

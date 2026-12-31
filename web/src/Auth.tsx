@@ -4,12 +4,13 @@ import {useEffect,useState,useRef, type FormEvent,type ReactNode} from 'react'
 import { ArrowRight, ArrowLeft, ShieldCheck, Check, KeyRound, UserRound, AtSign, Mail, UsersRound, LockKeyhole, Fingerprint } from 'lucide-react'
 import {api,formObject,useDN7,useAction,RequestError,type Row,type Session} from './api'
 import {allDevicesNotice,grantLabels,logoutNotice,personalScopes,safeNext,signupEmailPath,validateRegistration} from './rules'
-import {Avatar,Brand,Confirm,Field,NicknameField,formatDN7Id,OTP,QR,Notice,Submit,Loading,Verify} from './ui'
+import {Avatar,Brand,Confirm,Field,NicknameField,formatDN7Id,OTP,QR,Notice,Submit,Loading,Verify,UsernameHint} from './ui'
+import {EmailCodeForm} from './EmailCodeForm'
 
 import {HumanCheck,useVerification} from './Verify'
 import {CodeSheet} from './RecoveryCodes'
 import {checkingLogin,enteringPage,syncPage} from './launch'
-import {requirePasskey,deviceCredential} from './passkeys'
+import {conditionalCredential,requirePasskey,deviceCredential} from './passkeys'
 import {Appeal} from './Appeal'
 
 type Mode='setup'|'register'|'login'|'forgot'|'appeal'|'reset'|'mail_check'|'second'|'restore'
@@ -24,19 +25,20 @@ const titles=():Record<Mode,[string,string,string]>=>({
  second:[tr('二次验证'),tr('请完成账号的安全验证。'),tr('验证并登录')],
  restore:[tr('撤销注销申请'),tr('账号正在 15 天撤销期内。撤销后才可恢复使用。'),tr('撤销注销并登录')]
 })
-export function AuthFields({mode,remembered='',setup=false,mail=true,requiredEmail=false,lockedEmail=false}:{mode:Mode;remembered?:string;setup?:boolean;mail?:boolean;requiredEmail?:boolean;lockedEmail?:boolean}){
+export function AuthFields({mode,resetUsername,remembered='',setup=false,mail=true,requiredEmail=false,lockedEmail=false}:{mode:Mode;resetUsername?:string;remembered?:string;setup?:boolean;mail?:boolean;requiredEmail?:boolean;lockedEmail?:boolean}){
   return <>
     {mode==='setup'&&<Field label={tr("初始化凭据")} type="password" name="bootstrap" required autoComplete="off" placeholder={tr("输入 bootstrap 字段")} />}
-    {['login','forgot'].includes(mode)&&<Field label={tr("登录名")} icon={<UserRound/>} name="login" required placeholder={tr("用户名、数字 ID 或已验证邮箱")} defaultValue={remembered} autoComplete="username" maxLength={254}/>}
+    {['login','forgot'].includes(mode)&&<Field id={mode==='login'?'login-username':'forgot-username'} label={tr("登录名")} icon={<UserRound/>} name="login" required placeholder={tr("用户名、数字 ID 或已验证邮箱")} defaultValue={remembered} autoComplete={mode==='login'?'username webauthn':'username'} maxLength={254}/>}
     {mode==='register'&&<>
-      <div className="columns"><Field label={tr("用户名")} name="username" placeholder={tr("3～20 位")} autoComplete="username" maxLength={20} required/>
+      <div className="columns"><Field id="register-username" label={tr("用户名")} name="username" placeholder={tr("3～20 位")} autoComplete="username" maxLength={20} required/>
       <NicknameField/></div>
-      {mail&&<Field label={requiredEmail?tr('验证邮箱'):tr('邮箱（选填）')} required={requiredEmail} readOnly={lockedEmail} type="email" name="email" autoComplete="email" icon={<AtSign/>} placeholder={tr("可用于找回密码")}/>}
+      {mail&&<Field id="register-email" label={requiredEmail?tr('验证邮箱'):tr('邮箱（选填）')} required={requiredEmail} readOnly={lockedEmail} type="email" name="email" autoComplete="email" icon={<AtSign/>} placeholder={tr("可用于找回密码")}/>}
     </>}
-    {mode==='login'&&<Field label={tr("密码")} type="password" name="password" autoComplete="current-password" placeholder={tr("输入密码")} icon={<KeyRound/>} required/>}
+    {mode==='login'&&<Field id="login-password" label={tr("密码")} type="password" name="password" autoComplete="current-password" placeholder={tr("输入密码")} icon={<KeyRound/>} required/>}
     {(mode==='register'||mode==='reset')&&<>
-      <Field label={mode==='register'?tr('密码'):tr('新密码')} type="password" autoComplete="new-password" name="password" placeholder={tr("6～128 个字符")} required/>
-      <Field label={tr("确认密码")} type="password" autoComplete="new-password" name="confirm" placeholder={tr("再次输入密码")} required/>
+      {mode==='reset'&&<UsernameHint username={resetUsername} id="reset-username"/>}
+      <Field id={mode+'-new-password'} label={mode==='register'?tr('密码'):tr('新密码')} type="password" autoComplete="new-password" name="password" placeholder={tr("6～128 个字符")} required/>
+      <Field id={mode+'-confirm-password'} label={tr("确认密码")} type="password" autoComplete="new-password" name="confirm" placeholder={tr("再次输入密码")} required/>
     </>}
     {setup&&mode==='register'&&<OTP/>}
     {mode==='mail_check'&&<OTP name="code" label={tr("邮箱验证码")}/>}
@@ -105,14 +107,12 @@ function RequiredEmail({app,account,cancel}:{app:Row;account:ReactNode;cancel:()
     update(undefined)
     task.clear()
   }
-  function submit(e:FormEvent<HTMLFormElement>){
-    e.preventDefault()
+  function commit(values:Record<string,string>){
     if(!user)return
-    const values=formObject(e.currentTarget)
     void task.run(async()=>{
       if(!pending){
         const result=await api('account/email/start',values)
-        update(result)
+        update({...result,destination:values.email})
         toast(tr('验证码已加入发送队列'),'info')
         return
       }
@@ -128,14 +128,14 @@ function RequiredEmail({app,account,cancel}:{app:Row;account:ReactNode;cancel:()
   return <div className="stack">
     <AppIdentity app={app}/><h1>{tr("先验证邮箱")}</h1>{account}
     {!mail?<Notice>{tr("此应用要求已验证的邮箱。邮件服务暂不可用，请稍后再试，或切换至已绑定邮箱的账号。")}</Notice>:
-      <form className="stack" key={pending?'finish':'start'} onSubmit={submit}>
-        {pending?<><p>{tr("请输入邮件中的验证码，10 分钟内有效。")}</p>
-          {pending.old_required&&<OTP name="old_code" label={tr("原邮箱验证码")}/>}<OTP name="code" label={tr("邮箱验证码")}/>
-          <button type="button" className="text-btn" onClick={reset}>{tr("重新填写邮箱")}</button></>:
-          <><p>{tr("此应用需要已验证的邮箱。验证后还需由你确认是否授权。")}</p>
-          <Field name="email" type="email" required autoComplete="email" label={tr("绑定邮箱")}/>{user&&<Verify user={user}/>}</>}
+      pending?<EmailCodeForm both={!!pending.old_required} current={user?.email} destination={pending.destination}
+        busy={task.busy} error={task.error} clear={task.clear} submit={commit} label={tr('验证并继续')}>
+        <button type="button" className="text-btn" onClick={reset}>{tr("重新填写邮箱")}</button>
+      </EmailCodeForm>:<form className="stack" onSubmit={e=>{e.preventDefault();commit(formObject(e.currentTarget))}}>
+        <p>{tr("此应用需要已验证的邮箱。验证后还需由你确认是否授权。")}</p>
+        <Field id="required-email" name="email" type="email" required autoComplete="email" label={tr("绑定邮箱")}/>{user&&<Verify user={user}/>}
         <Notice>{task.error}</Notice>
-        <Submit busy={task.busy}>{pending?tr('验证并继续'):tr('发送验证码')}</Submit>
+        <Submit busy={task.busy}>{tr('发送验证码')}</Submit>
       </form>}
     <button className="ghost" type="button" disabled={task.busy} onClick={()=>{reset();cancel()}}>{tr("取消登录此应用")}</button>
   </div>
@@ -276,8 +276,19 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
   const params=new URLSearchParams(location.search)
   const target=safeNext(next??params.get('next'))
   const [heading,description,button]=titles()[mode]
-  useEffect(()=>{if(mode==='reset' && location.hash)history.replaceState(null,'',location.pathname)},[mode])
-  const change=(m:Mode)=>{action.clear();setMode(m);setMailStep(undefined);setDone('');setShowCode(false)}
+  const [resetUsername,setResetUsername]=useState<string>()
+  useEffect(()=>{
+    if(mode!=='reset')return
+    if(location.hash)history.replaceState(null,'',location.pathname)
+    if(!resetTicket||done)return
+    const controller=new AbortController()
+    // Never use the remembered login name for a reset link meant for a different account.
+    void api('auth/reset/context',{ticket:resetTicket},controller.signal).then(({username})=>{
+      if(!controller.signal.aborted&&typeof username==='string')setResetUsername(username)
+    }).catch(()=>{/* An optional autofill hint must not block password reset. */})
+    return ()=>controller.abort()
+  },[mode,resetTicket,done])
+  const change=(m:Mode)=>{cancelSuggestion();action.clear();setMode(m);setMailStep(undefined);setDone('');setShowCode(false)}
   function completed(reply:Row,proceed=false) {
     if(reply.status==='ok'){
       if(!proceed&&mode==='register'&&(reply.codes||session.mail&&!reply.user.email&&!reply.verify_email&&!reply.email_pending&&!app?.requires_email)){
@@ -304,10 +315,42 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
       setChallenge(reply);change(reply.status)
     }
   }
+  const formRef=useRef<HTMLFormElement>(null)
+  const suggestion=useRef<AbortController|null>(null)
   const signing=useRef<AbortController|null>(null)
+  const cancelSuggestion=()=>{
+    suggestion.current?.abort()
+    suggestion.current=null
+  }
   useEffect(()=>()=>signing.current?.abort(),[mode])
-  function signWithPasskey(form:HTMLFormElement){
-    if(!check.ready||signing.current)return
+  useEffect(()=>{
+    const options=check.step?.passkey
+    if(mode!=='login'||!check.ready||!check.ticket||!options)return
+    const controller=new AbortController()
+    suggestion.current=controller
+    const cancel=()=>controller.abort()
+    const timeout=setTimeout(cancel,Math.min(options.publicKey.timeout??180000,180000))
+    window.addEventListener('pagehide',cancel)
+    // The picker is passive until a credential is selected. Never block the
+    // password form, start a loading animation or consume a second ticket here.
+    void conditionalCredential(options,controller.signal).then(credential=>{
+      if(!credential||controller.signal.aborted||suggestion.current!==controller||signing.current)return
+      const form=formRef.current
+      if(!form)return
+      suggestion.current=null
+      clearTimeout(timeout)
+      signWithPasskey(form,credential)
+    })
+    return ()=>{
+      cancel()
+      window.removeEventListener('pagehide',cancel)
+      clearTimeout(timeout)
+      if(suggestion.current===controller)suggestion.current=null
+    }
+  },[mode,check.step,check.ready,check.ticket])
+  function signWithPasskey(form:HTMLFormElement,selected?:PublicKeyCredentialJSON){
+    if(!check.ready||signing.current||action.busy)return
+    cancelSuggestion()
     const remember=(form.elements.namedItem('remember') as HTMLInputElement|null)?.checked??false
     void action.run(async()=>{
       requirePasskey('get')
@@ -315,14 +358,20 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
       signing.current=controller
       const {signal}=controller
       try{
-        const start=await api('auth/passkey/start',{remember,human_ticket:check.ticket},signal)
-        const credential=await deviceCredential('get',start.options,signal)
+        let data:Row
+        if(selected){
+          data={human_ticket:check.ticket,credential:selected,remember}
+        }else{
+          const start=await api('auth/passkey/start',{remember,human_ticket:check.ticket},signal)
+          const credential=await deviceCredential('get',start.options,signal)
+          data={ticket:start.ticket,credential}
+        }
         if(signal.aborted)return
         const finish=checkingLogin()
-        try{completed(await api('auth/passkey/finish',{ticket:start.ticket,credential},signal))}finally{finish()}
+        try{completed(await api('auth/passkey/finish',data,signal))}finally{finish()}
       }catch(error){
         if(!signal.aborted){void check.reset();throw error}
-      }finally{signing.current=null}
+      }finally{if(signing.current===controller)signing.current=null}
     })
   }
   function verifyEmail(button:HTMLButtonElement){
@@ -338,7 +387,8 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
   }
   function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault()
-    if(verifyAction&&!check.ready||needsMail&&!mailStep)return
+    if(signing.current||action.busy||verifyAction&&!check.ready||needsMail&&!mailStep)return
+    cancelSuggestion()
     const values=formObject(e.currentTarget)
     const data={...values,remember:!!values.remember,accepted:!!values.accepted,human_ticket:check.ticket,email_ticket:mailStep}
     void action.run(async()=>{
@@ -396,9 +446,9 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
     <div className="auth-inner"><div className="intro">
       {app&&<AppIdentity app={app}/>}
       <h1>{heading}</h1><p>{app&&mode==='login'?tr('完成验证后继续前往 ')+app.name:description}</p></div>
-    <form key={mode} className="stack" onSubmit={submit}>
+    <form ref={formRef} id={mode+'-form'} key={mode} className="stack" onSubmit={submit}>
       {setup&&mode==='register'&&<QR data={setup}/>}
-      <AuthFields mode={mode} setup={!!setup} mail={session.mail} requiredEmail={needsMail} lockedEmail={!!mailStep} remembered={session.hint||''}/>
+      <AuthFields mode={mode} resetUsername={resetUsername} setup={!!setup} mail={session.mail} requiredEmail={needsMail} lockedEmail={!!mailStep} remembered={session.hint||''}/>
       {verifyAction&&<HumanCheck check={check}/>}
       {needsMail&&!session.mail&&<Notice>{tr("当前需要邮箱验证，邮件服务暂不可用，请联系系统管理员。")}</Notice>}
       {needsMail&&session.mail&&(mailStep?<div className="stack mail-check">
@@ -426,7 +476,7 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
         mode!=='setup'&&<a href={setup?'/':'/?next='+encodeURIComponent(target)}><ArrowLeft size={14}/> {setup?tr('重新初始化'):tr('返回登录')}</a>}
       {['forgot','second','mail_check'].includes(mode)&&<a href="/appeal">{tr("账号申诉")}</a>}
     </div>
-    {cancel&&<><Notice>{cancelError}</Notice><button type="button" className="ghost full" disabled={action.busy} onClick={cancel}>{tr("取消登录此应用")}</button></>}
+    {cancel&&<><Notice>{cancelError}</Notice><button type="button" className="ghost full" disabled={action.busy} onClick={()=>{cancelSuggestion();cancel()}}>{tr("取消登录此应用")}</button></>}
     <div className="secure-note"><LockKeyhole size={13}/> {tr("DN7 ID 安全认证")}</div>
     </div>
   </Shell>

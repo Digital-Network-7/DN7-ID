@@ -98,7 +98,7 @@ services:
       REDIS_URL_FILE: /run/secrets/redis-url
       SMTP_PASSWORD_FILE: /run/secrets/smtp-password
       DN7_BLOCKLIST: /run/secrets/blocklist
-      DN7_OWNER_FILE: /maintenance/owner-recovery.json
+      DN7_SYSTEM_ADMIN_FILE: /maintenance/system-admin-recovery.json
     secrets: [identity, database-url, redis-url, smtp-password, blocklist]
     depends_on:
       migrate: { condition: service_completed_successfully }

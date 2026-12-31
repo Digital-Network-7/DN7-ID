@@ -3,7 +3,8 @@ import {RegistrationMark} from './ui'
 import {Fragment, memo, useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode} from 'react'
 import { ArrowRight, AtSign, CalendarDays, ChevronRight, Fingerprint, History, KeyRound, LayoutGrid, Laptop, Mail, MonitorSmartphone, Pencil, Search, ShieldAlert, ShieldCheck, Smartphone, Tablet, Trash2, UserRound } from 'lucide-react'
 import {api, date, formObject, message, RequestError, type Items, type Row, type User, useAction, useData, useDN7} from './api'
-import {AppTypes, Clip, Confirm, Dialog, Field, NicknameField, formatDN7Id, Loading, Notice, OTP, Pager, QR, Setting, Spinner, Submit} from './ui'
+import {AppTypes, Clip, Confirm, Dialog, Field, NicknameField, formatDN7Id, Loading, Notice, OTP, Pager, QR, Setting, Spinner, Submit, UsernameHint} from './ui'
+import {EmailCodeForm} from './EmailCodeForm'
 import {allDevicesNotice,profileNotice,grantLabels,safeNext,signupReturn,type AppType} from './rules'
 import {historyPath, historyReducer, initialHistory, watchHistoryEnd} from './history'
 import {useRoute} from './router'
@@ -174,8 +175,7 @@ function Security({user:u}:{user:User}){
  const action=useAction()
  const {verify,verification}=useStepUp()
  function open(d:string,data:Row={}){set(d);setStep(data);action.clear()}
- function submit(e:FormEvent<HTMLFormElement>){
-   e.preventDefault(); const values=formObject(e.currentTarget)
+ function commit(values:Record<string,string>){
    void action.run(async()=>{
       let reply:Row|undefined
       if(dialog==='email/start'||dialog==='totp/start'){
@@ -183,7 +183,7 @@ function Security({user:u}:{user:User}){
         if(!proof)return
         const res=await api('account/'+dialog,dialog==='email/start'?{email:values.email,...proof}:proof)
         if(dialog==='email/start')toast(tr('验证码已加入发送队列'),'info')
-        open(dialog.replace('start','finish'),res);return
+        open(dialog.replace('start','finish'),dialog==='email/start'?{...res,destination:values.email}:res);return
       }else if(dialog.endsWith('/finish')){
         try{
           reply=await api('account/'+dialog,{...values,ticket:step.ticket})
@@ -241,7 +241,7 @@ function Security({user:u}:{user:User}){
    <div className="card">
      <Setting title={tr("验证器")} icon={<Fingerprint/>} description={u.totp_enabled?tr('使用验证器的动态验证码'):tr('通过验证器应用生成 6 位验证码')}
        go={()=>open('totp/start')} action={u.totp_enabled?tr('更换'):tr('设置')}
-       onRemove={u.totp_enabled&&!u.owner&&!u.operator?()=>open('remove',{id:'totp'}):undefined}/>
+       onRemove={u.totp_enabled&&!u.system_admin&&!u.operator?()=>open('remove',{id:'totp'}):undefined}/>
      <Passkeys key={String(u.totp_enabled)+'-'+String(!!codes)} user={u}/>
      {u.totp_enabled&&<RecoverySetting key={codes?'new':'saved'}/>}
    </div>
@@ -258,25 +258,27 @@ function Security({user:u}:{user:User}){
      <p>{tr("原密码仍然有效。")}{session.mail&&u.email?tr('退出后请立即通过已验证邮箱重置密码。'):tr('请在可信设备上重新登录并修改密码。无法登录时，请提交账号申诉。')}</p>
    </Confirm>}
    {dialog&&dialog!=='compromised'&&<Dialog title={title[dialog]} close={()=>{if(!action.busy)open('')}}>
-     <form className="stack" key={dialog} onSubmit={submit} inert={action.busy}>
+     {dialog==='email/finish'?<EmailCodeForm both={!!step.old_required} current={u.email} destination={step.destination}
+       submit={commit} label={tr('验证并保存')} busy={action.busy} error={action.error} clear={action.clear}>
+       <button type="button" className="text-btn" disabled={action.busy} onClick={()=>{clearEmailStep();open('email/start')}}>{tr("重新获取验证码")}</button>{later}
+     </EmailCodeForm>:<form className="stack" key={dialog} onSubmit={e=>{e.preventDefault();commit(formObject(e.currentTarget))}} inert={action.busy}>
        {dialog==='username'&&<>
-         <Field label={tr("新用户名")} name="username" required minLength={3} maxLength={20} hint={tr("每 30 天可修改一次。旧名立即停用，并为你保留 90 天。")}/>
+         <Field id="change-username" label={tr("新用户名")} name="username" autoComplete="off" required minLength={3} maxLength={20} hint={tr("每 30 天可修改一次。旧名立即停用，并为你保留 90 天。")}/>
          <p className="callout">{tr("新用户名会用于登录 DN7 ID 和识别你在内部应用中的账号。授权网站无法读取用户名。")}</p>
        </>}
-       {dialog==='email/start'&&<Field label={tr("新邮箱")} name="email" type="email" required autoComplete="email" hint={u.email?tr('需要同时验证原邮箱与新邮箱。'):tr('验证后即可通过邮箱登录。')}/>}
-       {dialog==='email/finish'&&<><p>{tr("请输入邮件中的验证码，10 分钟内有效。")}</p>{step.old_required&&<OTP name="old_code" label={tr("原邮箱验证码")}/>}<OTP name="code" label={tr("新邮箱验证码")}/></>}
-       {dialog==='email/finish'&&<><button type="button" className="text-btn" disabled={action.busy} onClick={()=>{clearEmailStep();open('email/start')}}>{tr("重新获取验证码")}</button>{later}</>}
+       {dialog==='email/start'&&<Field id="change-email" label={tr("新邮箱")} name="email" type="email" required autoComplete="email" hint={u.email?tr('需要同时验证原邮箱与新邮箱。'):tr('验证后即可通过邮箱登录。')}/>}
        {dialog==='totp/start'&&<p>{tr('使用验证器应用扫描二维码并输入动态验证码。')}</p>}
        {dialog==='totp/finish'&&<><QR data={step}/><OTP/></>}
        {dialog==='remove'&&<p>{tr("请确认移除")} {step.label||tr('验证器')}{tr("。移除后无法再用该方式登录。")}</p>}
        {dialog==='password'&&<>
-         <Field label={tr("新密码")} type="password" name="new_password" autoComplete="new-password" required/>
-         <Field label={tr("确认新密码")} type="password" name="confirm" autoComplete="new-password" required/>
+         <UsernameHint username={u.username} id="change-password-username"/>
+         <Field id="change-password-new" label={tr("新密码")} type="password" name="new_password" autoComplete="new-password" required/>
+         <Field id="change-password-confirm" label={tr("确认新密码")} type="password" name="confirm" autoComplete="new-password" required/>
          <small>{tr(allDevicesNotice)}{tr("此前的授权选择会保留。")}</small>
        </>}
        <Notice>{action.error}</Notice>
        <Submit busy={action.busy} kind={dialog==='remove'?'danger':'primary'}>{dialog.endsWith('start')?tr('下一步'):dialog==='remove'?tr('确认移除'):dialog.endsWith('finish')?tr('验证并保存'):tr('确认保存')}</Submit>
-     </form>
+     </form>}
    </Dialog>}
    {verification}
  </div>
@@ -417,7 +419,7 @@ function Delete({user:u}:{user:User}){
  <div className="card padded stack">
    <p>{tr("提交后，")}{tr(allDevicesNotice)}{tr("你有 15 天时间重新验证身份并撤销申请，期间账号暂停使用。")}</p>
    <p>{tr("期满后账号资料会被清理。内部应用会收到注销通知，授权应用由管理员跟进处理。数字 ID 永不回收，原用户名保留 90 天。邮箱解除绑定后可重新注册。")}</p>
-   {u.owner||u.operator?<Notice>{tr("请先解除管理员身份")}</Notice>:
+   {u.system_admin||u.operator?<Notice>{tr("请先解除管理员身份")}</Notice>:
    <form className="stack" onSubmit={e=>{e.preventDefault()
      void action.run(async()=>{
        const proof=await verify('delete')

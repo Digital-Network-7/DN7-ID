@@ -1,16 +1,16 @@
 use super::*;
 
-async fn register(owner: &mut Browser, pool: &PgPool, name: &str, internal: bool) -> Value {
+async fn register(system_admin: &mut Browser, pool: &PgPool, name: &str, internal: bool) -> Value {
     let mut form = json!({
         "name":name,"product":"DN7","app_type":if internal {"internal"} else {"authorized"},
         "home":"https://app.example.org/","callbacks":["https://app.example.org/login"],
         "enabled":true,"policy":"any",
-        "groups":[roles::administrator(owner).await["id"],roles::create(owner,name).await["id"]]
+        "groups":[roles::administrator(system_admin).await["id"],roles::create(system_admin,name).await["id"]]
     });
     if internal {
         form["webhook"] = json!("https://app.example.org/events");
     }
-    form["id"] = owner.post("admin/apps", form.clone(), 200).await["id"].clone();
+    form["id"] = system_admin.post("admin/apps", form.clone(), 200).await["id"].clone();
     sqlx::query("INSERT INTO grants(client_id,user_id) VALUES($1,10001)")
         .bind(form["id"].as_str().unwrap())
         .execute(pool)
@@ -19,10 +19,13 @@ async fn register(owner: &mut Browser, pool: &PgPool, name: &str, internal: bool
     form
 }
 
-async fn save(owner: &mut Browser, form: &Value) {
+async fn save(system_admin: &mut Browser, form: &Value) {
     let mut data = form.clone();
-    data["preview"] = owner.post("admin/apps/preview", form.clone(), 200).await["preview"].clone();
-    owner.post("admin/apps", data, 200).await;
+    data["preview"] = system_admin
+        .post("admin/apps/preview", form.clone(), 200)
+        .await["preview"]
+        .clone();
+    system_admin.post("admin/apps", data, 200).await;
 }
 
 async fn events(pool: &PgPool) -> Vec<Value> {
@@ -47,9 +50,9 @@ async fn role_versions(pool: &PgPool, id: &str) -> Vec<String> {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn unrelated_edits_and_equivalent_groups_preserve_access() {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
+    let mut system_admin = f.system_admin().await;
     let pool = &f.state.pool;
-    let mut form = register(&mut owner, pool, "tools", true).await;
+    let mut form = register(&mut system_admin, pool, "tools", true).await;
     let id = form["id"].as_str().unwrap().to_owned();
     let initial = role_versions(pool, &id).await;
     sqlx::query("WITH linked AS (
@@ -58,20 +61,20 @@ async fn unrelated_edits_and_equivalent_groups_preserve_access() {
             SELECT 'fixture',sid,$1,'{}',now()+interval '1 hour' FROM linked")
         .bind(&id).execute(pool).await.unwrap();
 
-    save(&mut owner, &form).await;
+    save(&mut system_admin, &form).await;
     form["groups"] = json!([form["groups"][1], form["groups"][0], form["groups"][1]]);
     form["name"] = json!("工具箱");
     form["icon"] = json!("https://app.example.org/icon.png");
     form["description"] = json!("更新工具说明");
     form["webhook"] = json!("https://app.example.org/new-events");
-    save(&mut owner, &form).await;
+    save(&mut system_admin, &form).await;
     let counts = "SELECT (SELECT count(*) FROM access_tokens),(SELECT count(*) FROM app_sessions)";
     let before = sqlx::query_as::<_, (i64, i64)>(counts)
         .fetch_one(pool)
         .await
         .unwrap();
     form["callbacks"] = json!(["https://app.example.org/new-login"]);
-    save(&mut owner, &form).await;
+    save(&mut system_admin, &form).await;
     let after = sqlx::query_as::<_, (i64, i64)>(counts)
         .fetch_one(pool)
         .await
@@ -90,12 +93,12 @@ async fn unrelated_edits_and_equivalent_groups_preserve_access() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn only_platform_changes_notify_current_internal_grants() {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
+    let mut system_admin = f.system_admin().await;
     let pool = &f.state.pool;
-    let mut form = register(&mut owner, pool, "tools", true).await;
+    let mut form = register(&mut system_admin, pool, "tools", true).await;
     let id = form["id"].clone();
-    let _other = register(&mut owner, pool, "other", true).await;
-    let mut authorized = register(&mut owner, pool, "public", false).await;
+    let _other = register(&mut system_admin, pool, "other", true).await;
+    let mut authorized = register(&mut system_admin, pool, "public", false).await;
     let revoked = f
         .browser()
         .post("auth/register", registration("RevokedUser"), 200)
@@ -108,16 +111,16 @@ async fn only_platform_changes_notify_current_internal_grants() {
         .unwrap();
 
     form["policy"] = json!("all");
-    save(&mut owner, &form).await;
+    save(&mut system_admin, &form).await;
     form["groups"] = json!([form["groups"][0]]);
-    save(&mut owner, &form).await;
+    save(&mut system_admin, &form).await;
     form["enabled"] = json!(false);
-    save(&mut owner, &form).await;
-    save(&mut owner, &form).await;
+    save(&mut system_admin, &form).await;
+    save(&mut system_admin, &form).await;
     form["enabled"] = json!(true);
-    save(&mut owner, &form).await;
+    save(&mut system_admin, &form).await;
     authorized["policy"] = json!("open");
-    save(&mut owner, &authorized).await;
+    save(&mut system_admin, &authorized).await;
     let notices = events(pool).await;
     f.close().await;
     assert_eq!(
@@ -130,12 +133,12 @@ async fn only_platform_changes_notify_current_internal_grants() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn pause_and_resume_notify_once_per_transition() {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
+    let mut system_admin = f.system_admin().await;
     let pool = &f.state.pool;
-    let form = register(&mut owner, pool, "tools", true).await;
+    let form = register(&mut system_admin, pool, "tools", true).await;
     let id = &form["id"];
     for action in ["pause", "pause", "resume", "resume"] {
-        owner
+        system_admin
             .post("admin/apps/change", json!({"id":id,"action":action}), 200)
             .await;
     }

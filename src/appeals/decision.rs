@@ -50,7 +50,7 @@ pub(super) async fn list(
       ORDER BY (state='disputed') DESC,(state='pending') DESC,created_at DESC,id DESC LIMIT $4 OFFSET $3")
       .bind(&p.view).bind(p.q.trim()).bind(batch.offset()).bind(batch.limit())
       .bind(after.map(|k|k.0)).bind(after.map(|k|k.1)).bind(after.map(|k|k.2)).bind(after.map(|k|k.3))
-      .bind(me.id).bind(me.owner)
+      .bind(me.id).bind(me.system_admin)
       .fetch_all(&s.pool).await?;
     let mut result = batch.response(rows)?;
     result.0["unlocked_until"] = json!(expires(&s, &me).await?);
@@ -97,7 +97,7 @@ pub(super) async fn view(
         "SELECT to_jsonb(a)-'link_tag'-'revision' FROM appeals a WHERE id=$1 AND user_id IS DISTINCT FROM $2
         AND ($3 OR (user_id IS NOT NULL AND NOT dn7_protected(user_id)))",
     )
-    .bind(id).bind(me.id).bind(me.owner)
+    .bind(id).bind(me.id).bind(me.system_admin)
     .fetch_one(&s.pool)
     .await?;
     let mut others = sqlx::query_scalar::<_, Value>(
@@ -107,10 +107,10 @@ pub(super) async fn view(
     )
     .bind(data["user_id"].as_i64())
     .bind(id)
-    .bind(me.owner)
+    .bind(me.system_admin)
     .fetch_all(&s.pool)
     .await?;
-    if !me.owner {
+    if !me.system_admin {
         redact(&mut data);
         others.iter_mut().for_each(redact);
     }
@@ -215,7 +215,7 @@ pub(super) async fn decide(
         .await?;
     s.lock_staff(&mut tx, &me).await?;
     if uid == Some(me.id)
-        || (!me.owner
+        || (!me.system_admin
             && (uid.is_none()
                 || sqlx::query_scalar::<_, bool>("SELECT dn7_protected($1)")
                     .bind(uid)

@@ -8,7 +8,7 @@ use sqlx::Row;
 
 pub async fn fresh(s: &State, _h: &HeaderMap, me: &Viewer, v: &Value) -> Result<()> {
     s.rate("sensitive", &me.id.to_string(), 20, 300).await?;
-    credentials(s, me, v, true, me.totp_enabled || me.owner).await
+    credentials(s, me, v, true, me.totp_enabled || me.system_admin).await
 }
 
 pub(super) async fn credentials(
@@ -147,7 +147,7 @@ async fn password(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
 }
 async fn delete(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    if me.owner || me.operator {
+    if me.system_admin || me.operator {
         return Err(conflict("请先解除管理员身份"));
     }
     if !flag(&v, "confirm") {
@@ -497,7 +497,7 @@ pub(super) async fn upload_as(
     };
     let mut tx = s.pool.begin().await?;
     if let Some((me, address, reason)) = actor {
-        if !me.owner {
+        if !me.system_admin {
             return Err(denied());
         }
         let target = admin::lock_target(s, &mut tx, me, id).await?;

@@ -9,7 +9,7 @@ pub struct Viewer {
     pub id: i64,
     pub username: String,
     pub nickname: String,
-    pub owner: bool,
+    pub system_admin: bool,
     pub operator: bool,
     pub operator_until: Option<DateTime<Utc>>,
     pub email: Option<String>,
@@ -99,7 +99,7 @@ impl State {
         let mut cache = self.redis.clone();
         let exists = cache.exists::<_, bool>(self.key("active", sid));
         let user=sqlx::query_as::<_,Viewer>(
-            "SELECT u.id,u.username,u.nickname,u.owner,op.user_id IS NOT NULL AS operator,op.expires_at AS operator_until,u.email,u.avatar,u.totp IS NOT NULL AS totp_enabled,
+            "SELECT u.id,u.username,u.nickname,u.system_admin,op.user_id IS NOT NULL AS operator,op.expires_at AS operator_until,u.email,u.avatar,u.totp IS NOT NULL AS totp_enabled,
              (SELECT count(*) FROM passkeys k WHERE k.user_id=u.id) AS passkeys,u.created_at,u.renamed_at,
              u.last_language,s.device,s.remembered,s.ref AS current,s.sid,u.auth_version,
              s.authenticated_at,s.proof_epoch,s.proof_context,s.proof_restricted,
@@ -127,14 +127,14 @@ impl State {
     }
     pub(crate) async fn admin(&self, h: &HeaderMap) -> Result<Viewer> {
         let who = self.viewer(h).await?;
-        if !who.owner || !who.totp_enabled {
+        if !who.system_admin || !who.totp_enabled {
             return Err(denied());
         }
         Ok(who)
     }
     pub(crate) async fn staff(&self, h: &HeaderMap) -> Result<Viewer> {
         let me = self.viewer(h).await?;
-        if !me.totp_enabled || !(me.owner || me.operator) {
+        if !me.totp_enabled || !(me.system_admin || me.operator) {
             return Err(denied());
         }
         Ok(me)
@@ -153,15 +153,15 @@ impl State {
             .await?;
         let ok: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM users u JOIN sessions s ON s.user_id=u.id
-            WHERE u.id=$1 AND u.owner=$2 AND s.sid=$3 AND u.auth_version=$4 AND u.totp IS NOT NULL
-            AND (u.owner OR EXISTS(SELECT FROM memberships m JOIN roles r ON r.id=m.role_id
+            WHERE u.id=$1 AND u.system_admin=$2 AND s.sid=$3 AND u.auth_version=$4 AND u.totp IS NOT NULL
+            AND (u.system_admin OR EXISTS(SELECT FROM memberships m JOIN roles r ON r.id=m.role_id
                   WHERE m.user_id=u.id AND r.builtin AND r.name='DN7-ID 管理员'
                     AND (m.expires_at IS NULL OR m.expires_at>statement_timestamp())))
             AND u.deleting_at IS NULL AND u.removed_at IS NULL
             AND (u.banned_until IS NULL OR u.banned_until<=statement_timestamp()) AND s.expires_at>statement_timestamp())",
         )
         .bind(me.id)
-        .bind(me.owner)
+        .bind(me.system_admin)
         .bind(&me.sid)
         .bind(me.auth_version)
         .fetch_one(&mut **tx)

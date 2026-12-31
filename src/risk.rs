@@ -171,7 +171,7 @@ async fn events(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<J
         'reason',reason,'result',result,'until',until_at,'released',released_at,'short',left(device,8))
         FROM risk_events WHERE ($1='' OR result=$1) AND ($3 OR action='register' OR reason='cooldown')
         ORDER BY at DESC,id DESC LIMIT 31 OFFSET $2")
-        .bind(&p.view).bind(p.offset()).bind(me.owner).fetch_all(&s.pool).await?;
+        .bind(&p.view).bind(p.offset()).bind(me.system_admin).fetch_all(&s.pool).await?;
     Ok(page(data, &p))
 }
 async fn release(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
@@ -190,7 +190,7 @@ async fn release(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<J
     let dev: String = row.get("device");
     let why: &str = row.get("reason");
     if why == "quota" {
-        if !me.owner {
+        if !me.system_admin {
             return Err(denied());
         }
         sqlx::query("INSERT INTO risk_exceptions VALUES($1,now()+interval '24 hours',$2)

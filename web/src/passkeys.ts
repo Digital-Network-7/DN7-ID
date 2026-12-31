@@ -19,6 +19,23 @@ export function requirePasskey(intent:Intent){
   }
 }
 
+// Detection must not delay the security check or cause a modal dialog.
+export function canSuggestPasskey(){
+  try{
+    requirePasskey('get')
+    return typeof PublicKeyCredential.isConditionalMediationAvailable==='function'
+  }catch{return false}
+}
+
+export async function conditionalCredential(options:{publicKey:PublicKeyCredentialRequestOptionsJSON},signal:AbortSignal){
+  try{
+    if(!canSuggestPasskey()||!await PublicKeyCredential.isConditionalMediationAvailable()||signal.aborted)return
+    const result=await navigator.credentials.get({mediation:'conditional',signal,
+      publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey)})
+    if(!signal.aborted&&result instanceof PublicKeyCredential)return result.toJSON()
+  }catch{/* Dismissed or unsupported suggestions leave both explicit methods available. */}
+}
+
 // Never include platform exception messages in the UI or telemetry.
 export async function deviceCredential(intent:Intent, options:Options, signal:AbortSignal){
   requirePasskey(intent)

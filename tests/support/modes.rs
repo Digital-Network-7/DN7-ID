@@ -9,11 +9,11 @@ fn app_config(name: &str) -> Value {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn registration_modes_default_to_authorized_and_lock_the_sector() {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
+    let mut system_admin = f.system_admin().await;
     let mut site = app_config("library");
     site["required_scopes"] = json!(["profile", "email", "email"]);
-    let result = owner.post("admin/apps", site.clone(), 200).await;
-    let first = owner.get("admin/apps", 200).await["items"][0].clone();
+    let result = system_admin.post("admin/apps", site.clone(), 200).await;
+    let first = system_admin.get("admin/apps", 200).await["items"][0].clone();
     assert_eq!(first["app_type"], "authorized");
     assert_eq!(first["required_scopes"], json!(["email", "profile"]));
     assert_eq!(first["sector"], "library.example.org");
@@ -22,15 +22,17 @@ async fn registration_modes_default_to_authorized_and_lock_the_sector() {
     let mut changed = first.clone();
     changed["app_type"] = json!("internal");
     changed["required_scopes"] = json!([]);
-    owner.post("admin/apps/preview", changed, 409).await;
+    system_admin.post("admin/apps/preview", changed, 409).await;
     let mut renamed = first.clone();
     renamed["callbacks"] = json!(["https://elsewhere.example.org/auth"]);
-    owner.post("admin/apps/preview", renamed, 409).await;
+    system_admin.post("admin/apps/preview", renamed, 409).await;
     let mut update = first;
     update["description"] = json!("更新说明");
-    let preview = owner.post("admin/apps/preview", update.clone(), 200).await;
+    let preview = system_admin
+        .post("admin/apps/preview", update.clone(), 200)
+        .await;
     update["preview"] = preview["preview"].clone();
-    owner.post("admin/apps", update, 200).await;
+    system_admin.post("admin/apps", update, 200).await;
     for (key, bad) in [
         ("app_type", json!("other")),
         ("required_scopes", json!(["groups"])),
@@ -46,16 +48,16 @@ async fn registration_modes_default_to_authorized_and_lock_the_sector() {
     ] {
         let mut invalid = app_config("invalid");
         invalid[key] = bad;
-        owner.post("admin/apps", invalid, 400).await;
+        system_admin.post("admin/apps", invalid, 400).await;
     }
     let mut own = app_config("home");
     own["app_type"] = json!("internal");
     own["required_scopes"] = json!(["email"]);
-    owner.post("admin/apps", own.clone(), 400).await;
+    system_admin.post("admin/apps", own.clone(), 400).await;
     own["required_scopes"] = json!([]);
     own["logout_callbacks"] = json!(["https://home.example.org/logout"]);
-    owner.post("admin/apps", own, 200).await;
-    let list = owner.get("admin/apps", 200).await;
+    system_admin.post("admin/apps", own, 200).await;
+    let list = system_admin.get("admin/apps", 200).await;
     assert_eq!(list["items"].as_array().unwrap().len(), 2);
     assert_eq!(list["items"][0]["app_type"], "internal");
     f.close().await;
@@ -74,6 +76,7 @@ async fn registration_modes_preserve_legacy_credentials_and_grants() {
     for m in migrations.iter().filter(|m| m.version <= 10) {
         sqlx::raw_sql(&m.sql).execute(&mut *tx).await.unwrap();
     }
+    // Version 10 still uses the original column. The upgrade exercises its rename.
     sqlx::raw_sql("INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner,totp)
        VALUES(10001,'LegacyUser','旧用户','fixture','1','1',true,'fixture');
        INSERT INTO clients(id,product,name,environment,secret_hash,previous_hash,home,callbacks,policy,enabled)
@@ -85,7 +88,7 @@ async fn registration_modes_preserve_legacy_credentials_and_grants() {
         sqlx::raw_sql(&m.sql).execute(&mut *tx).await.unwrap();
     }
     let snapshot:Value=sqlx::query_scalar("SELECT jsonb_build_object('type',to_jsonb(c)->'app_type','existing',
-           (c.secret_hash='original' AND c.previous_hash='previous' AND c.enabled AND g.user_id=10001))
+           (c.secret_hash='original' AND c.previous_hash='previous' AND c.enabled AND g.user_id=10001 AND (SELECT system_admin FROM users WHERE id=g.user_id)))
            FROM clients c JOIN grants g ON c.id=g.client_id WHERE c.id='legacy'")
        .fetch_one(&mut *tx).await.unwrap();
     tx.rollback().await.unwrap();
@@ -109,14 +112,14 @@ struct Site {
 }
 
 impl Site {
-    async fn register(owner: &mut Browser, form: Value) -> Self {
+    async fn register(system_admin: &mut Browser, form: Value) -> Self {
         let endpoint = if form["app_type"] == "internal" {
             "/oauth"
         } else {
             "/oidc"
         };
         let callback = form["callbacks"][0].as_str().unwrap().to_owned();
-        let data = owner.post("admin/apps", form, 200).await;
+        let data = system_admin.post("admin/apps", form, 200).await;
         let id = data["id"].as_str().unwrap().to_owned();
         let basic = STANDARD.encode(format!("{}:{}", id, data["secret"].as_str().unwrap()));
         Self {
@@ -319,12 +322,12 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
     assert_eq!(count().await.unwrap(), before);
     assert_internal_groups(&f, &drive, &token, json!([])).await;
 
-    let owner_code = drive.approve(&mut admin, "openid", None).await;
-    let owner = drive.exchange(&f, &owner_code, 200).await;
+    let system_admin_code = drive.approve(&mut admin, "openid", None).await;
+    let system_admin = drive.exchange(&f, &system_admin_code, 200).await;
     assert_internal_groups(
         &f,
         &drive,
-        &owner,
+        &system_admin,
         json!([{"id":system["id"],"name":"系统管理员"}]),
     )
     .await;
@@ -333,7 +336,10 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
         .execute(&f.state.pool)
         .await
         .unwrap();
-    assert_eq!(drive.inspect(&f, &owner).await, json!({"active":false}));
+    assert_eq!(
+        drive.inspect(&f, &system_admin).await,
+        json!({"active":false})
+    );
     f.close().await;
 }
 
@@ -457,7 +463,7 @@ async fn live_groups_events_only_reach_current_internal_grants() {
 
 async fn sites() -> (Instance, Browser, Browser, Site, Site) {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut first = app_config("internal");
     first["app_type"] = json!("internal");
     let own = Site::register(&mut admin, first).await;
@@ -1285,10 +1291,13 @@ async fn online_authorization_same_sector_stable_subject_separate_approvals() {
     f.close().await;
 }
 
-pub(super) async fn persistent_identity_for_backup(f: &Instance, owner: &mut Browser) -> String {
-    let site = Site::register(owner, app_config("reader")).await;
+pub(super) async fn persistent_identity_for_backup(
+    f: &Instance,
+    system_admin: &mut Browser,
+) -> String {
+    let site = Site::register(system_admin, app_config("reader")).await;
     let code = site
-        .approve(owner, "openid profile email", Some(&["profile"]))
+        .approve(system_admin, "openid profile email", Some(&["profile"]))
         .await;
     let token = site.exchange(f, &code, 200).await;
     let sub = claims(&token)["sub"].as_str().unwrap().to_owned();

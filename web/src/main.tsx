@@ -55,7 +55,7 @@ function Page(){
   const admin=path==='/admin'||path.startsWith('/admin/')
   if(!user)return <Auth next={admin||path.startsWith('/account')?path+search:undefined}/>
   if(admin) {
-    const section=adminView(path,user.owner,user.operator)
+    const section=adminView(path,user.system_admin,user.operator)
     return section==='denied'?<div className="center-state"><ShieldX size={42}/><h1>{tr("无法进入管理后台")}</h1><p>{tr("当前账号没有管理权限，其他应用不受影响。")}</p><a href="/account/" className="primary">{tr("返回账号中心")}</a></div>:<Admin section={section} user={user}/>
   }
   return <div className="account-page">
@@ -163,7 +163,7 @@ function Root(){
         if(prev&&!s.user){
           lastCheck.current=-Infinity
           if(s.forced)location.replace('/')
-          else if(prev.owner||prev.operator)update(s)
+          else if(prev.system_admin||prev.operator)update(s)
           else setStale(previous=>previous??'idle')
           return
         }
@@ -175,7 +175,7 @@ function Root(){
     window.addEventListener('languagechange',localeChange)
     window.addEventListener('focus',localeChange)
     const onRestore=(e:PageTransitionEvent)=>{if(e.persisted)syncPage()}
-    const expired=()=>{lastCheck.current=-Infinity;setStale('action');if(latest.current?.user?.owner||latest.current?.user?.operator)void refresh()}
+    const expired=()=>{lastCheck.current=-Infinity;setStale('action');if(latest.current?.user?.system_admin||latest.current?.user?.operator)void refresh()}
     const recheck=()=>{lastCheck.current=-Infinity;void refresh()}
     const timer=setInterval(sync,sessionInterval)
     window.addEventListener('pageshow',onRestore)
@@ -201,13 +201,13 @@ function Root(){
   </div>:pending()
   const phase=loadingMessage(session,page.path)
   const user=session.user
-  const identity=user?[user.id,user.current,user.owner,user.operator].join('-'):'guest'
+  const identity=user?[user.id,user.current,user.system_admin,user.operator].join('-'):'guest'
   return <Context.Provider value={{session,refresh,toast,broadcast,signOut}}>
     <RouteContext.Provider value={page}>
       <Suspense fallback={pending()}>
         {page.failed?<div className="center-state"><Brand/><Loading error={tr("暂时无法确认登录状态，请重试")} retry={retry}/></div>:
           <Page key={identity}/>}
-        <PageReady message={phase} revision={page.revision} failed={page.failed||!user||page.path.startsWith('/admin')&&adminView(page.path,user.owner,user.operator)==='denied'}/>
+        <PageReady message={phase} revision={page.revision} failed={page.failed||!user||page.path.startsWith('/admin')&&adminView(page.path,user.system_admin,user.operator)==='denied'}/>
       </Suspense>
     </RouteContext.Provider>
     {confirm&&<Confirm title={tr("退出登录？")} label={tr("退出登录")} busy={action.busy} error={action.error} close={()=>setConfirm(false)} accept={()=>action.run(async()=>{

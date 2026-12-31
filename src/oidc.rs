@@ -247,13 +247,13 @@ async fn verify_client_row(
 }
 
 // Read the system flag and effective memberships from the same snapshot.
-fn set_identity_claims(data: &mut Value, groups: Value, owner: bool) {
-    data["is_system_admin"] = json!(owner);
+fn set_identity_claims(data: &mut Value, groups: Value, system_admin: bool) {
+    data["is_system_admin"] = json!(system_admin);
     data["groups"] = groups;
 }
 
 struct Access {
-    owner: bool,
+    system_admin: bool,
     client: Client,
     me: Viewer,
     scopes: Vec<String>,
@@ -287,7 +287,7 @@ impl Access {
                 data["picture"] = json!(u.avatar);
                 data["email_verified"] = json!(u.email.is_some());
                 data["mfa_enabled"] = json!(u.totp_enabled);
-                set_identity_claims(&mut data, self.groups.take(), self.owner);
+                set_identity_claims(&mut data, self.groups.take(), self.system_admin);
             }
             AppType::Authorized => {
                 if self.has("profile") {
@@ -322,7 +322,7 @@ async fn access(
     userinfo: bool,
 ) -> Result<Access> {
     let row = sqlx::query(
-        "SELECT t.client_id,t.sid,t.family,c.version,u.owner,admission.required,admission.matched,
+        "SELECT t.client_id,t.sid,t.family,c.version,u.system_admin,admission.required,admission.matched,
        CASE WHEN $4 AND c.app_type='internal' THEN dn7_effective_groups(se.user_id) END AS groups,
        CASE WHEN c.app_type='internal' THEN se.user_id::text ELSE p.subject::text END AS subject,
        ARRAY(SELECT scope FROM unnest(t.scopes) AS scope
@@ -368,7 +368,7 @@ async fn access(
         ));
     }
     Ok(Access {
-        owner: row.try_get("owner")?,
+        system_admin: row.try_get("system_admin")?,
         client,
         me,
         groups: if userinfo && mode == AppType::Internal {
@@ -488,7 +488,11 @@ async fn introspect(
         "iss":mode.issuer(&s.cfg),"scope":a.scopes.join(" "),"token_type":"Bearer"});
     if mode == AppType::Internal {
         result["sid"] = json!(a.reference);
-        set_identity_claims(&mut result, row.try_get("groups")?, row.try_get("owner")?);
+        set_identity_claims(
+            &mut result,
+            row.try_get("groups")?,
+            row.try_get("system_admin")?,
+        );
     }
     Ok(Json(result))
 }

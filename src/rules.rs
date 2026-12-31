@@ -8,6 +8,8 @@ pub fn valid_username(name: &str) -> bool {
         && !matches!(
             n.as_str(),
             "admin"
+                | "system_admin"
+                | "systemadmin"
                 | "administrator"
                 | "administrators"
                 | "superadmin"

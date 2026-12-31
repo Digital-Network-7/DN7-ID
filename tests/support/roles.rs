@@ -70,7 +70,7 @@ async fn upgrade_removes_only_original_unused_groups() {
     .unwrap();
     assert!(uuid_only);
 
-    // An overlapping manual deadline must not resurface when the owner steps down.
+    // An overlapping manual deadline must not resurface when a system administrator is removed.
     sqlx::raw_sql(
         "UPDATE memberships SET manual=true,manual_expires_at=now()+interval '2 hours';
          INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner,totp)
@@ -133,6 +133,37 @@ async fn upgrade_removes_only_original_unused_groups() {
     .await
     .unwrap();
     assert!(kept);
+    for migration in migrations.iter().filter(|m| m.version > 26) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    let protected: bool = sqlx::query_scalar(
+        "SELECT (SELECT system_admin AND dn7_protected(id) FROM users WHERE id=10555)
+         AND (SELECT NOT system_admin AND NOT dn7_protected(id) FROM users WHERE id=10001)
+         AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='users'::regclass
+                        AND attname='owner' AND NOT attisdropped)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(protected);
+    sqlx::raw_sql(
+        "UPDATE users SET system_admin=true WHERE id=10001;
+         UPDATE users SET system_admin=false WHERE id=10555;",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let members: Vec<i64> = sqlx::query_scalar(
+        "SELECT m.user_id FROM memberships m JOIN roles r ON r.id=m.role_id
+         WHERE r.builtin AND r.name='系统管理员' AND m.expires_at IS NULL",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(members, [10001]);
     tx.rollback().await.unwrap();
     f.close().await;
 }
@@ -141,7 +172,7 @@ async fn upgrade_removes_only_original_unused_groups() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn uuid_groups_are_server_assigned_and_have_no_editable_alias() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let before = admin.get("admin/groups", 200).await;
     assert_eq!(before["items"].as_array().unwrap().len(), 2);
     assert_eq!(before["items"][0]["name"], "系统管理员");
@@ -208,7 +239,7 @@ async fn uuid_groups_are_server_assigned_and_have_no_editable_alias() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn overview_only_shows_the_latest_non_login_event() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     sqlx::query("INSERT INTO audit(action) VALUES('test.earlier'),('test.latest'),('login')")
         .execute(&f.state.pool)
         .await
@@ -219,8 +250,8 @@ async fn overview_only_shows_the_latest_non_login_event() {
     f.close().await;
 }
 
-pub(super) async fn administrator(owner: &mut Browser) -> Value {
-    owner.get("admin/groups", 200).await["items"]
+pub(super) async fn administrator(system_admin: &mut Browser) -> Value {
+    system_admin.get("admin/groups", 200).await["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -229,27 +260,29 @@ pub(super) async fn administrator(owner: &mut Browser) -> Value {
         .clone()
 }
 
-pub(super) async fn create(owner: &mut Browser, name: &str) -> Value {
-    owner.post("admin/groups", json!({"name":name}), 200).await
+pub(super) async fn create(system_admin: &mut Browser, name: &str) -> Value {
+    system_admin
+        .post("admin/groups", json!({"name":name}), 200)
+        .await
 }
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn the_last_system_admin_is_protected_and_can_still_manage_custom_roles() {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
-    let admin = administrator(&mut owner).await;
+    let mut system_admin = f.system_admin().await;
+    let admin = administrator(&mut system_admin).await;
     let id = &admin["id"];
     let path = format!("admin/groups/{}", id.as_str().unwrap());
     assert_eq!(admin["builtin"], true);
-    owner
+    system_admin
         .post("admin/groups", json!({"id":id,"name":"新名称"}), 409)
         .await;
-    owner
+    system_admin
         .post("admin/groups/delete", json!({"id":id}), 409)
         .await;
     assert_eq!(admin["members"], 1);
-    let initial = owner.get(&path, 200).await;
+    let initial = system_admin.get(&path, 200).await;
     assert_eq!(initial["items"][0]["id"], 10001);
     let current = &initial["items"][0];
     assert_eq!(current["locked"], true);
@@ -261,7 +294,7 @@ async fn the_last_system_admin_is_protected_and_can_still_manage_custom_roles() 
     for sql in [
         "DELETE FROM memberships WHERE user_id=10001",
         "UPDATE memberships SET expires_at=now()+interval '1 hour' WHERE user_id=10001",
-        "UPDATE users SET owner=false WHERE id=10001",
+        "UPDATE users SET system_admin=false WHERE id=10001",
         "UPDATE users SET banned_until=now()+interval '1 hour' WHERE id=10001",
         "UPDATE users SET removed_at=now() WHERE id=10001",
         "UPDATE users SET totp=NULL WHERE id=10001",
@@ -273,38 +306,38 @@ async fn the_last_system_admin_is_protected_and_can_still_manage_custom_roles() 
             "{sql}"
         );
     }
-    assert_eq!(owner.get(&path, 200).await, initial);
-    let developer = create(&mut owner, "开发人员").await;
+    assert_eq!(system_admin.get(&path, 200).await, initial);
+    let developer = create(&mut system_admin, "开发人员").await;
     let expiry = chrono::Utc::now() + chrono::Duration::hours(1);
-    owner
+    system_admin
         .post(
             "admin/groups/member",
             json!({"id":developer["id"],"user_id":10001,"expires_at":expiry}),
             200,
         )
         .await;
-    let other = owner
+    let other = system_admin
         .get(
             &format!("admin/groups/{}", developer["id"].as_str().unwrap()),
             200,
         )
         .await;
     assert_eq!(other["items"][0]["locked"], false);
-    owner
+    system_admin
         .post(
             "admin/groups/member",
             json!({"id":developer["id"],"user_id":10001,"remove":true}),
             200,
         )
         .await;
-    owner
+    system_admin
         .post(
             "admin/groups",
             json!({"id":developer["id"],"name":"工程师"}),
             200,
         )
         .await;
-    owner
+    system_admin
         .post("admin/groups/delete", json!({"id":developer["id"]}), 200)
         .await;
     sqlx::migrate!("./migrations")
@@ -312,7 +345,7 @@ async fn the_last_system_admin_is_protected_and_can_still_manage_custom_roles() 
         .await
         .unwrap();
     assert_eq!(
-        owner.get("admin/groups", 200).await["items"]
+        system_admin.get("admin/groups", 200).await["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -323,10 +356,10 @@ async fn the_last_system_admin_is_protected_and_can_still_manage_custom_roles() 
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn simultaneous_admin_removal_leaves_one_owner_and_both_keep_custom_roles() {
+async fn simultaneous_admin_removal_leaves_one_system_admin_and_both_keep_custom_roles() {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
-    let custom = create(&mut owner, "项目成员").await;
+    let mut system_admin = f.system_admin().await;
+    let custom = create(&mut system_admin, "项目成员").await;
     let mut person = f.browser();
     let uid = person
         .post("auth/register", registration("OtherUser"), 200)
@@ -339,7 +372,7 @@ async fn simultaneous_admin_removal_leaves_one_owner_and_both_keep_custom_roles(
         .execute(&f.state.pool)
         .await
         .unwrap();
-    let app=owner.post("admin/apps",json!({"app_type":"internal","product":"DN7","name":"管理员工具",
+    let app=system_admin.post("admin/apps",json!({"app_type":"internal","product":"DN7","name":"管理员工具",
         "enabled":true,"policy":"open","home":"https://app.example.org/","callbacks":["https://app.example.org/end"]}),200).await;
     let cid = app["id"].as_str().unwrap();
     sqlx::query("INSERT INTO grants(user_id,client_id) VALUES(10001,$1),($2,$1)")
@@ -348,14 +381,14 @@ async fn simultaneous_admin_removal_leaves_one_owner_and_both_keep_custom_roles(
         .execute(&f.state.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET owner=true,totp='fixture' WHERE id=$1")
+    sqlx::query("UPDATE users SET system_admin=true,totp='fixture' WHERE id=$1")
         .bind(uid)
         .execute(&f.state.pool)
         .await
         .unwrap();
 
     let leave = |id: i64| {
-        sqlx::query("UPDATE users SET owner=false WHERE id=$1")
+        sqlx::query("UPDATE users SET system_admin=false WHERE id=$1")
             .bind(id)
             .execute(&f.state.pool)
     };
@@ -365,9 +398,9 @@ async fn simultaneous_admin_removal_leaves_one_owner_and_both_keep_custom_roles(
     let blocked = a.err().or(b.err()).unwrap();
     assert!(blocked.as_database_error().unwrap().is_check_violation());
     let status:bool=sqlx::query_scalar(
-        "SELECT (SELECT count(*)=1 FROM users WHERE owner) AND
+        "SELECT (SELECT count(*)=1 FROM users WHERE system_admin) AND
             (SELECT count(*)=1 FROM memberships m JOIN roles r ON r.id=m.role_id
-                JOIN users u ON u.id=m.user_id WHERE r.builtin AND u.owner)
+                JOIN users u ON u.id=m.user_id WHERE r.builtin AND u.system_admin)
             AND (SELECT count(*)=2 FROM memberships m JOIN roles r ON r.id=m.role_id WHERE NOT r.builtin)")
         .fetch_one(&f.state.pool).await.unwrap();
     assert!(status);
@@ -457,7 +490,7 @@ async fn upgrade_keeps_links_skips_custom_roles_and_stops_on_reserved_names() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn both_builtin_grants_require_renewed_verification_and_clear_recovery_state() {
     let f = Instance::start().await;
-    let (mut admin, otp) = f.enrolled_owner().await;
+    let (mut admin, otp) = f.enrolled_system_admin().await;
     let mut user = f.browser();
     let uid = user
         .post("auth/register", registration("StaffReady"), 200)
@@ -501,7 +534,7 @@ async fn both_builtin_grants_require_renewed_verification_and_clear_recovery_sta
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn operator_revocation_keeps_ordinary_session_and_disallows_admin_views() {
     let f = Instance::start().await;
-    let (mut admin, otp) = f.enrolled_owner().await;
+    let (mut admin, otp) = f.enrolled_system_admin().await;
     let mut user = f.browser();
     let uid = user
         .post("auth/register", registration("StaffDaily"), 200)

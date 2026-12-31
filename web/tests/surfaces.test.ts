@@ -15,12 +15,14 @@ test('setup and registration forms distinguish first deployment from normal acco
   assert.match(page('login'),/Nina/)
   assert.match(page('login'),/current-password/)
 })
-test('only the administrator sees the management entry',async()=>{
+test('the management entry follows current roles, independently of account ID',async()=>{
  const {UserMenu}=await server.ssrLoadModule('/src/ui.tsx')
- const render=(owner:boolean)=>renderToStaticMarkup(createElement(UserMenu,{user:{id:10001,username:'member',nickname:'小鱼',owner},logout:()=>{}}))
- assert.doesNotMatch(render(false),/管理后台/)
- assert.match(render(true),/管理后台/)
- assert.match(render(false),/退出登录/)
+ const render=(id:number,system_admin:boolean,operator=false)=>renderToStaticMarkup(
+   createElement(UserMenu,{user:{id,username:'member',nickname:'小鱼',system_admin,operator},logout:()=>{}}))
+ assert.doesNotMatch(render(10001,false),/管理后台/)
+ assert.match(render(10231,true),/管理后台/)
+ assert.match(render(13123,false,true),/管理后台/)
+ assert.match(render(10001,false),/退出登录/)
 })
 test('consent distinguishes site identity, required information and optional decisions',async()=>{
  const {Consent}=await server.ssrLoadModule('/src/Auth.tsx')
@@ -118,7 +120,7 @@ test('only optional permissions can be withdrawn separately, internal associatio
  assert.match(partner,/必需/)
  assert.match(partner,/撤销全部授权/)
  assert.equal((partner.match(/撤销此项/g)||[]).length,1)
- assert.doesNotMatch(partner,/身份组|二次验证|站主|管理员/)
+ assert.doesNotMatch(partner,/身份组|二次验证|站[主长]|管理员/)
 })
 
 test('device list distinguishes remote sessions and labels the current browser',async()=>{
@@ -149,9 +151,9 @@ test('all account and management sections produce accessible navigation without 
  const {Context}=await server.ssrLoadModule('/src/api.ts')
  const {default:Account}=await server.ssrLoadModule('/src/Account.tsx')
  const {default:Admin}=await server.ssrLoadModule('/src/Admin.tsx')
- const account={id:10101,username:'reader',nickname:'山海',created_at:'2026-01-01T09:00:00+08:00',owner:false,totp_enabled:false,keys:0}
- const render=(page:typeof Account,section:string,owner:boolean)=>{
-    const user={...account,owner}
+ const account={id:10101,username:'reader',nickname:'山海',created_at:'2026-01-01T09:00:00+08:00',system_admin:false,totp_enabled:false,keys:0}
+ const render=(page:typeof Account,section:string,system_admin:boolean)=>{
+    const user={...account,system_admin}
     const value={session:{user,mail:false,version:'1'},signOut:()=>{},broadcast:()=>{}}
     return renderToStaticMarkup(createElement(Context.Provider,{value},createElement(page,{user,section})))
  }
@@ -198,7 +200,7 @@ test('account overview and menu keep the same dynamic DN7-ID label',async()=>{
  const {UserMenu}=await server.ssrLoadModule('/src/ui.tsx')
  const {Context}=await server.ssrLoadModule('/src/api.ts')
  for(const id of [10001,9876543210]){
-   const user={id,username:'reader',nickname:'小雨',owner:id===10001,keys:0,totp_enabled:true}
+   const user={id,username:'reader',nickname:'小雨',system_admin:false,keys:0,totp_enabled:true}
    const menu=renderToStaticMarkup(createElement(UserMenu,{user,logout:()=>{}}))
    const overview=renderToStaticMarkup(createElement(Context.Provider,{value:{session:{user},toast:()=>{}}},createElement(Account,{user,section:'overview'})))
    for(const markup of [menu,overview]){
@@ -248,8 +250,8 @@ test('profile combines both previous account links, username settings precede em
 test('two-factor actions match the password row while removal stays separate and protected',async()=>{
  const {default:Account}=await server.ssrLoadModule('/src/Account.tsx')
  const {Context}=await server.ssrLoadModule('/src/api.ts')
- const render=(owner:boolean,totp_enabled:boolean,keys:number)=>{
-   const user={id:owner?10001:10101,username:'Seabird',nickname:'小雨',passkeys:keys,totp_enabled,owner}
+ const render=(system_admin:boolean,totp_enabled:boolean,keys:number)=>{
+   const user={id:10101,username:'Seabird',nickname:'小雨',passkeys:keys,totp_enabled,system_admin}
    const page=renderToStaticMarkup(createElement(Context.Provider,{value:{session:{user,mail:true}}},createElement(Account,{user,section:'security'})))
    assert.doesNotMatch(page,/<h2>二次验证<\/h2>|<small>(?:未开启|已开启)<\/small>/)
    const section=page.split('<strong>登录密码</strong>')[1].split('账号被盗')[0]
@@ -259,9 +261,9 @@ test('two-factor actions match the password row while removal stays separate and
      /<strong>通行密钥<\/strong>.*?class="actions">添加<\/div><svg[^>]*class="[^"]*\barrow\b/)
    return section
  }
- const owner=render(true,true,0)
- assert.doesNotMatch(owner,/移除/)
- assert.match(owner,/<strong>验证器<\/strong>.*?class="actions">更换<\/div><svg[^>]*class="[^"]*\barrow\b/)
+ const adminSection=render(true,true,0)
+ assert.doesNotMatch(adminSection,/移除/)
+ assert.match(adminSection,/<strong>验证器<\/strong>.*?class="actions">更换<\/div><svg[^>]*class="[^"]*\barrow\b/)
  const off=render(false,false,0)
  assert.doesNotMatch(off,/恢复码/)
  assert.match(off,/class="actions">设置<\/div><svg[^>]*class="[^"]*\barrow\b/)
@@ -405,7 +407,7 @@ test('language changes apply only to UI labels and do not translate user or prot
  const {Context}=await server.ssrLoadModule('/src/api.ts')
  const {default:Account}=await server.ssrLoadModule('/src/Account.tsx')
  const {Auth,Consent}=await server.ssrLoadModule('/src/Auth.tsx')
- const profile={nickname:'账号安全',username:'example',created_at:'2026-01-01T21:36:00Z',id:10001,owner:true,totp_enabled:true,passkeys:2}
+ const profile={nickname:'账号安全',username:'example',created_at:'2026-01-01T21:36:00Z',id:10001,system_admin:true,totp_enabled:true,passkeys:2}
  const site={name:'账号安全',domain:'example.org',app_type:'authorized'}
  const doc={documentElement:{lang:''},title:'',querySelector:()=>null}
  Object.assign(globalThis,{document:doc,location:new URL('http://localhost:17170/')})

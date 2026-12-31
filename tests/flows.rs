@@ -1,8 +1,8 @@
 use dn7_id::{Config, State, app};
 include!("support/local.rs");
 impl Instance {
-    async fn owner(&self) -> Browser {
-        self.enrolled_owner().await.0
+    async fn system_admin(&self) -> Browser {
+        self.enrolled_system_admin().await.0
     }
     async fn start() -> Self {
         Self::configured(|_| {}).await
@@ -17,7 +17,7 @@ async fn account_lifecycle() {
     person
         .post("auth/register", registration("FirstOne"), 403)
         .await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     admin.get("admin/overview", 200).await;
     let user = person
         .post("auth/register", registration("NorthernSky"), 200)
@@ -116,7 +116,7 @@ async fn account_lifecycle() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn account_security() {
     let f = Instance::start().await;
-    let _admin = f.owner().await;
+    let _admin = f.system_admin().await;
     let mut user = f.browser();
     let result = user
         .post("auth/register", registration("Feather21"), 200)
@@ -227,7 +227,7 @@ async fn private_app_grant_and_revocation() {
     };
     use sha2::{Digest, Sha256};
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut employee = f.browser();
     let uid = employee
         .post("auth/register", registration("Employee1"), 200)
@@ -548,7 +548,7 @@ async fn private_app_grant_and_revocation() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn administration() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut person = f.browser();
     let uid = person
         .post("auth/register", registration("TestSunrise"), 200)
@@ -657,7 +657,7 @@ async fn administration() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn pending_deletion_is_final_only_after_grace() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut person = f.browser();
     let id = person
         .post("auth/register", registration("ToRemove"), 200)
@@ -730,7 +730,7 @@ async fn pending_deletion_is_final_only_after_grace() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn recovery_request_is_private_and_appeals_are_logged() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut user = f.browser();
     let r = user
         .post("auth/forgot", json!({"login":"NoEmailUser"}), 200)
@@ -753,7 +753,7 @@ async fn recovery_request_is_private_and_appeals_are_logged() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn routine_service_contract() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut user = f.browser();
     assert_eq!(
         user.call("GET", "/healthz", Value::Null, 200).await["status"],
@@ -863,7 +863,7 @@ fn local_run(f: &Instance, folder: &std::path::Path, action: &str) -> std::proce
         .env("DN7_BACKUP_RECIPIENT", folder.join("backup.pub"))
         .env("DN7_BACKUP_DIR", folder.join("first"))
         .env("DN7_BACKUP_REPLICA", folder.join("replica"))
-        .env("DN7_OWNER_FILE", folder.join("recovery.json"))
+        .env("DN7_SYSTEM_ADMIN_FILE", folder.join("recovery.json"))
         .stdin(std::process::Stdio::null());
     cmd
 }
@@ -879,9 +879,9 @@ fn case_dir() -> std::path::PathBuf {
 #[ignore = "requires isolated local PostgreSQL, Redis and PostgreSQL client tools"]
 async fn encrypted_backup_and_empty_database_restore() {
     let f = Instance::start().await;
-    let mut owner = f.owner().await;
-    oidc_contract::active_grant_for_backup(&f, &mut owner).await;
-    let subject = modes::persistent_identity_for_backup(&f, &mut owner).await;
+    let mut system_admin = f.system_admin().await;
+    oidc_contract::active_grant_for_backup(&f, &mut system_admin).await;
+    let subject = modes::persistent_identity_for_backup(&f, &mut system_admin).await;
     let dir = case_dir();
     let run = |name| local_run(&f, &dir, name);
     let response = run("backup-keygen").output().unwrap();
@@ -925,11 +925,11 @@ async fn encrypted_backup_and_empty_database_restore() {
     assert!(restore().status.success(), "empty database restoration");
     let target = PgPool::connect(url.as_str()).await.unwrap();
     assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE owner")
+        sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE system_admin")
             .fetch_one(&target)
             .await
             .unwrap(),
-        "OwnerDemo"
+        "AdminDemo"
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -961,7 +961,7 @@ async fn encrypted_backup_and_empty_database_restore() {
         .execute(&f.root)
         .await
         .unwrap();
-    assert_eq!(owner.get("session", 200).await["user"]["id"], 10001);
+    assert_eq!(system_admin.get("session", 200).await["user"]["id"], 10001);
     f.close().await;
 }
 
@@ -1103,10 +1103,14 @@ async fn binary_http_and_operator_recovery() {
             .unwrap()["user"]["id"],
         10001
     );
-    let op = run("owner-recovery").output().unwrap();
-    assert!(op.status.success(), "owner recovery begin");
+    let op = run("system-admin-recovery").output().unwrap();
+    assert!(op.status.success(), "system_admin recovery begin");
     assert!(
-        !run("owner-recovery").output().unwrap().status.success(),
+        !run("system-admin-recovery")
+            .output()
+            .unwrap()
+            .status
+            .success(),
         "no recovery file overwrite"
     );
     let local: Value =
@@ -1115,7 +1119,7 @@ async fn binary_http_and_operator_recovery() {
         .unwrap()
         .generate_current()
         .unwrap();
-    let mut confirm = run("owner-confirm")
+    let mut confirm = run("system-admin-confirm")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1159,7 +1163,7 @@ async fn binary_http_and_operator_recovery() {
         .await
         .unwrap();
     assert_eq!(result["status"], "second");
-    let seen=sqlx::query_scalar::<_,i64>("SELECT count(*) FROM audit WHERE action IN ('maintenance.owner_requested','security.recovered') AND user_id=10001").fetch_one(&f.state.pool).await.unwrap();
+    let seen=sqlx::query_scalar::<_,i64>("SELECT count(*) FROM audit WHERE action IN ('maintenance.system_admin_requested','security.recovered') AND user_id=10001").fetch_one(&f.state.pool).await.unwrap();
     assert_eq!(seen, 2);
     drop(child);
     std::fs::remove_file(dir.join("keys.json")).unwrap();
@@ -1319,7 +1323,7 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
     runtime_cfg.local = false;
     runtime_cfg.namespace = db.clone();
     let service_runtime = State::connect(runtime_cfg).await.unwrap();
-    // Exercise the complete startup path and the owner's membership triggers
+    // Exercise the complete startup path and the system administrator's membership triggers
     // through the constrained role, with isolated credentials and no mail transport.
     let mut operator = Browser::new(app(service_runtime.clone()));
     let challenge = operator
@@ -1338,7 +1342,10 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
     data["otp"] = json!(otp);
     let registered = operator.post("auth/register", data, 200).await;
     assert_eq!(registered["user"]["id"], 10001);
-    assert_eq!(operator.get("session", 200).await["user"]["owner"], true);
+    assert_eq!(
+        operator.get("session", 200).await["user"]["system_admin"],
+        true
+    );
     operator.post("auth/logout", json!({}), 200).await;
     dn7_id::jobs::clean(&service_runtime).await.unwrap();
     service_runtime.pool.close().await;
@@ -1381,7 +1388,7 @@ async fn initial_sql_runtime_role_and_readonly_replica() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn parallel_registration_and_independent_browser_sessions() {
     let f = Instance::start().await;
-    let _ = f.owner().await;
+    let _ = f.system_admin().await;
     let mut desktop = f.browser();
     let mut two = f.browser();
     let mut three = f.browser();
@@ -1448,7 +1455,7 @@ async fn parallel_registration_and_independent_browser_sessions() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn system_admin_membership_requires_totp_and_retains_other_roles() {
     let f = Instance::start().await;
-    let (mut admin, original) = f.enrolled_owner().await;
+    let (mut admin, original) = f.enrolled_system_admin().await;
     let mut colleague = f.browser();
     let uid = colleague
         .post("auth/register", registration("OrchidDesk"), 200)
@@ -1493,7 +1500,10 @@ async fn system_admin_membership_requires_totp_and_retains_other_roles() {
     }
     colleague.post("admin/groups/member",json!({"id":admins["id"],"user_id":10001,"remove":true,
         "reason":"调整职责","password":PASSWORD,"otp":passkey_tests::fresh_otp(&f,uid,&incoming).await}),200).await;
-    assert_eq!(admin.get("session", 200).await["user"]["owner"], false);
+    assert_eq!(
+        admin.get("session", 200).await["user"]["system_admin"],
+        false
+    );
     admin.get("admin/overview", 403).await;
     let list = colleague.get(&path, 200).await;
     assert_eq!(list["items"][0]["id"], uid);
@@ -1520,7 +1530,7 @@ async fn system_admin_membership_requires_totp_and_retains_other_roles() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn operator_role_needs_totp_and_expires_on_time() {
     let f = Instance::start().await;
-    let (mut admin, otp) = f.enrolled_owner().await;
+    let (mut admin, otp) = f.enrolled_system_admin().await;
     let mut user = f.browser();
     let uid = user
         .post("auth/register", registration("TempAdmin"), 200)
@@ -1538,7 +1548,7 @@ async fn operator_role_needs_totp_and_expires_on_time() {
     assert!(user.get("session", 200).await["user"].is_null());
     let status = || {
         sqlx::query_as::<_, (bool, bool, bool)>(
-            "SELECT owner,dn7_protected(id),dn7_operator(id) FROM users WHERE id=$1",
+            "SELECT system_admin,dn7_protected(id),dn7_operator(id) FROM users WHERE id=$1",
         )
         .bind(uid)
         .fetch_one(&f.state.pool)
@@ -1560,11 +1570,11 @@ async fn operator_role_needs_totp_and_expires_on_time() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn maintenance_recovery_requires_explicit_selection_if_multiple_owners() {
+async fn maintenance_recovery_requires_explicit_selection_if_multiple_system_admins() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     sqlx::query(
-        "INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner,totp)
+        "INSERT INTO users(id,username,nickname,password_hash,terms,privacy,system_admin,totp)
        VALUES(10555,'other','other','fixture','1','1',true,'fixture')",
     )
     .execute(&f.state.pool)
@@ -1578,10 +1588,10 @@ async fn maintenance_recovery_requires_explicit_selection_if_multiple_owners() {
             .status
             .success()
     );
-    let run = || local_run(&f, &folder, "owner-recovery");
+    let run = || local_run(&f, &folder, "system-admin-recovery");
     assert!(
         !run()
-            .env_remove("DN7_OWNER_ID")
+            .env_remove("DN7_SYSTEM_ADMIN_ID")
             .output()
             .unwrap()
             .status
@@ -1589,7 +1599,7 @@ async fn maintenance_recovery_requires_explicit_selection_if_multiple_owners() {
     );
     assert!(
         !run()
-            .env("DN7_OWNER_ID", "12345")
+            .env("DN7_SYSTEM_ADMIN_ID", "12345")
             .output()
             .unwrap()
             .status
@@ -1597,7 +1607,7 @@ async fn maintenance_recovery_requires_explicit_selection_if_multiple_owners() {
     );
     assert!(
         run()
-            .env("DN7_OWNER_ID", "10555")
+            .env("DN7_SYSTEM_ADMIN_ID", "10555")
             .output()
             .unwrap()
             .status
@@ -1702,7 +1712,7 @@ async fn app_login(
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn two_independent_applications_share_identity_and_browser_logout() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut desktop = f.browser();
     let mut mobile = f.browser();
     mobile.device = "Android Mobile";
@@ -1829,7 +1839,7 @@ async fn two_independent_applications_share_identity_and_browser_logout() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn password_and_preserved_name_boundaries() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut user = f.browser();
     for (length, expected) in [(5, 400), (129, 400), (6, 200)] {
         let mut r = registration("SilverLight");
@@ -1948,7 +1958,10 @@ mod passkey_tests {
                     200,
                 )
                 .await;
-            let mut options = start["options"].clone();
+            let assertion = self.sign(start["options"].clone(), uv);
+            json!({"ticket":start["ticket"],"credential":assertion,"skip_second":true,"id":10001})
+        }
+        fn sign(&mut self, mut options: Value, uv: bool) -> Value {
             assert!(options["mediation"].is_null());
             assert_eq!(options["publicKey"]["userVerification"], "required");
             assert_eq!(options["publicKey"]["allowCredentials"], json!([]));
@@ -1966,12 +1979,102 @@ mod passkey_tests {
                     .unwrap()
             );
             assertion["response"]["userHandle"] = self.handle.clone();
-            json!({"ticket":start["ticket"],"credential":assertion,"skip_second":true,"id":10001})
+            assertion
         }
         async fn login(&mut self, b: &mut Browser) -> Value {
             let assertion = self.assertion(b).await;
             b.post("auth/passkey/finish", assertion, 200).await
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local PostgreSQL and Redis"]
+    async fn conditional_login_reuses_the_browser_check_without_reserving_a_login() {
+        let f = Instance::start().await;
+        let _system = f.system_admin().await;
+        let mut person = f.browser();
+        let account = person
+            .post("auth/register", registration("KeyFormDemo"), 200)
+            .await;
+        let mut key = Device::add(&mut person, "同步密钥", json!({"password":PASSWORD})).await;
+        let mut browser = f.browser();
+        let request = json!({"action":"login","conditional":true});
+        let check = browser
+            .post("auth/verify/start", request.clone(), 200)
+            .await;
+        assert_eq!(check["stage"], "passed");
+        let options = &check["passkey"];
+        assert_eq!(options["publicKey"]["userVerification"], "required");
+        assert_eq!(options["publicKey"]["timeout"], 180000);
+        assert!(options["state"].is_null());
+        assert!(options["generation"].is_null());
+        let credential = key.sign(options.clone(), true);
+        let result = browser
+            .post(
+                "auth/passkey/finish",
+                json!({
+                    "human_ticket": check["ticket"],"credential":credential,"remember":true
+                }),
+                200,
+            )
+            .await;
+        assert_eq!(result["user"]["id"], account["user"]["id"]);
+        assert_eq!(result["user"]["remembered"], true);
+        assert!(!browser.cookies["dn7_hint"].is_empty());
+
+        let mut regular = f.browser();
+        let challenge = regular
+            .post("auth/verify/start", request.clone(), 200)
+            .await;
+        regular.post("auth/login",json!({"login":"KeyFormDemo","password":PASSWORD,"human_ticket":challenge["ticket"]}),200).await;
+        let mut manual = f.browser();
+        let challenge = manual.post("auth/verify/start", request.clone(), 200).await;
+        let ceremony = manual
+            .post(
+                "auth/passkey/start",
+                json!({"human_ticket":challenge["ticket"]}),
+                200,
+            )
+            .await;
+        assert_ne!(
+            ceremony["options"]["publicKey"]["challenge"],
+            challenge["passkey"]["publicKey"]["challenge"]
+        );
+        let credential = key.sign(ceremony["options"].clone(), true);
+        manual
+            .post(
+                "auth/passkey/finish",
+                json!({"ticket":ceremony["ticket"],"credential":credential}),
+                200,
+            )
+            .await;
+
+        let mut second = f.browser();
+        enrol(&mut person).await;
+        let check = second.post("auth/verify/start", request, 200).await;
+        let credential = key.sign(check["passkey"].clone(), true);
+        let second_step = second
+            .post(
+                "auth/passkey/finish",
+                json!({"human_ticket":check["ticket"],"credential":credential}),
+                200,
+            )
+            .await;
+        assert_eq!(second_step["status"], "second");
+        let mut other = f.browser();
+        let normal = other
+            .post("auth/verify/start", json!({"action":"login"}), 200)
+            .await;
+        assert!(normal.get("passkey").is_none());
+        let forgot = other
+            .post(
+                "auth/verify/start",
+                json!({"action":"forgot","conditional":true}),
+                200,
+            )
+            .await;
+        assert!(forgot.get("passkey").is_none());
+        f.close().await;
     }
 
     pub(super) async fn fresh_otp(f: &Instance, id: i64, otp: &totp_rs::TOTP) -> String {
@@ -2021,7 +2124,7 @@ mod passkey_tests {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         use sha2::{Digest, Sha256};
         let f = Instance::start().await;
-        let _admin = f.owner().await;
+        let _admin = f.system_admin().await;
         let mut person = f.browser();
         let user = person
             .post("auth/register", registration("BrowserKey"), 200)
@@ -2087,7 +2190,7 @@ mod passkey_tests {
     #[ignore = "requires isolated local PostgreSQL and Redis"]
     async fn passkey_second_step_consumes_only_the_winning_recovery_code() {
         let f = Instance::start().await;
-        let _owner = f.owner().await;
+        let _system_admin = f.system_admin().await;
         let mut person = f.browser();
         person
             .post("auth/register", registration("SnowyMorning"), 200)
@@ -2138,7 +2241,7 @@ mod passkey_tests {
     #[ignore = "requires isolated local PostgreSQL and Redis"]
     async fn passkey_second_step_stops_at_the_attempt_limit() {
         let f = Instance::start().await;
-        let _owner = f.owner().await;
+        let _system_admin = f.system_admin().await;
         let mut person = f.browser();
         person
             .post("auth/register", registration("CherryDay"), 200)
@@ -2179,7 +2282,7 @@ mod passkey_tests {
     #[ignore = "requires isolated local PostgreSQL and Redis"]
     async fn passkey_capacity_and_permanent_deletion() {
         let f = Instance::start().await;
-        let _owner = f.owner().await;
+        let _system_admin = f.system_admin().await;
         let mut person = f.browser();
         let u = person
             .post("auth/register", registration("ForestTen"), 200)
@@ -2236,30 +2339,33 @@ mod passkey_tests {
     #[ignore = "requires isolated local PostgreSQL and Redis"]
     async fn passkey_admin_grant_requires_totp_and_resets_only_the_target_exemption() {
         let f = Instance::start().await;
-        let (mut owner, original) = f.enrolled_owner().await;
+        let (mut system_admin, original) = f.enrolled_system_admin().await;
         let mut first = Device::add(
-            &mut owner,
-            "站主",
+            &mut system_admin,
+            "系统管理员",
             json!({"password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
         )
         .await;
-        enable(&f, &mut owner, 10001, &first, &original).await;
-        assert_eq!(first.login(&mut f.browser()).await["user"]["owner"], true);
-        owner
+        enable(&f, &mut system_admin, 10001, &first, &original).await;
+        assert_eq!(
+            first.login(&mut f.browser()).await["user"]["system_admin"],
+            true
+        );
+        system_admin
             .post(
                 "account/factors/remove",
                 json!({"id":"totp","password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
                 409,
             )
             .await;
-        let group = roles::administrator(&mut owner).await;
+        let group = roles::administrator(&mut system_admin).await;
         let mut successor = f.browser();
         let user = successor
             .post("auth/register", registration("SeasideSun"), 200)
             .await;
         let uid = user["user"]["id"].as_i64().unwrap();
         let mut second = Device::add(&mut successor, "接任人", json!({"password":PASSWORD})).await;
-        owner
+        system_admin
             .post(
                 "admin/groups/member",
                 json!({"id":group["id"],"user_id":uid,"reason":"添加管理员",
@@ -2269,7 +2375,7 @@ mod passkey_tests {
             .await;
         let (incoming, _) = enrol(&mut successor).await;
         enable(&f, &mut successor, uid, &second, &incoming).await;
-        owner
+        system_admin
             .post(
                 "admin/groups/member",
                 json!({"id":group["id"],"user_id":uid,"reason":"添加管理员",
@@ -2277,7 +2383,10 @@ mod passkey_tests {
                 200,
             )
             .await;
-        assert_eq!(first.login(&mut f.browser()).await["user"]["owner"], true);
+        assert_eq!(
+            first.login(&mut f.browser()).await["user"]["system_admin"],
+            true
+        );
         assert_eq!(second.login(&mut successor).await["status"], "second");
         let reset: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE NOT skip_second")
             .fetch_one(&f.state.pool)
@@ -2291,7 +2400,7 @@ mod passkey_tests {
     #[ignore = "requires isolated local PostgreSQL and Redis"]
     async fn passkey_survives_password_change_and_totp_removal_without_future_exemption() {
         let f = Instance::start().await;
-        let _owner = f.owner().await;
+        let _system_admin = f.system_admin().await;
         let mut person = f.browser();
         let user = person
             .post("auth/register", registration("SoundTree"), 200)
@@ -2337,7 +2446,7 @@ mod passkey_tests {
     #[ignore = "requires isolated local PostgreSQL and Redis"]
     async fn passkey_login_requires_an_unused_browser_challenge_and_matching_handle() {
         let f = Instance::start().await;
-        let mut owner = f.owner().await;
+        let mut system_admin = f.system_admin().await;
         let mut account = f.browser();
         let u = account
             .post("auth/register", registration("SkyKeyUser"), 200)
@@ -2347,7 +2456,7 @@ mod passkey_tests {
         assert_eq!(account.get("session", 200).await["user"]["passkeys"], 1);
         assert_eq!(account.get("account/codes", 200).await["enabled"], false);
         assert_eq!(
-            owner.get(&format!("admin/users/{id}"), 200).await["user"]["mfa"],
+            system_admin.get(&format!("admin/users/{id}"), 200).await["user"]["mfa"],
             false
         );
         account
@@ -2399,7 +2508,7 @@ mod passkey_tests {
         same_browser
             .post("auth/passkey/finish", assertion, 400)
             .await;
-        let (client, access) = app_login(&f, &mut owner, &mut b, "keydesk").await;
+        let (client, access) = app_login(&f, &mut system_admin, &mut b, "keydesk").await;
         let info = protocol(
             &f.router,
             "/oauth/userinfo",
@@ -2446,7 +2555,7 @@ mod passkey_tests {
     #[ignore = "requires isolated local PostgreSQL and Redis"]
     async fn passkey_exemption_is_per_credential_and_revokes_only_skipped_sessions() {
         let f = Instance::start().await;
-        let mut admin = f.owner().await;
+        let mut admin = f.system_admin().await;
         let mut person = f.browser();
         let user = person
             .post("auth/register", registration("TwoPasskeys"), 200)
@@ -2623,7 +2732,7 @@ mod passkey_tests {
 
     #[tokio::test]
     #[ignore = "requires isolated local PostgreSQL and Redis"]
-    async fn passkey_migration_refuses_legacy_credentials_or_an_owner_without_totp() {
+    async fn passkey_migration_refuses_legacy_credentials_or_a_system_admin_without_totp() {
         let f = Instance::start().await;
         let mut tx = f.state.pool.begin().await.unwrap();
         sqlx::raw_sql("CREATE SCHEMA old_keys; SET LOCAL search_path TO old_keys;")
@@ -2685,7 +2794,7 @@ mod passkey_tests {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn confirmed_security_incident_ends_every_device_and_records_a_notice() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut desktop = f.browser();
     let mut mobile = f.browser();
     mobile.device = "iPhone Mobile Safari";
@@ -2737,7 +2846,7 @@ async fn confirmed_security_incident_ends_every_device_and_records_a_notice() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn device_lists_only_count_live_online_records() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut user = f.browser();
     let account = user
         .post("auth/register", registration("SignalLine"), 200)
@@ -2761,7 +2870,7 @@ async fn device_lists_only_count_live_online_records() {
 async fn application_key_rotation_preserves_the_session_and_only_activity_counts() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut person = f.browser();
     let mut signup = registration("BrookSide");
     signup["remember"] = json!(false);
@@ -2849,7 +2958,7 @@ async fn application_key_rotation_preserves_the_session_and_only_activity_counts
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn internal_signup_returns_an_authorization_code_without_exposing_identity() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut person = f.browser();
     let group = admin
         .post("admin/groups", json!({"name":"发布人"}), 200)

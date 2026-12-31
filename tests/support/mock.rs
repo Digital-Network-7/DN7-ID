@@ -66,14 +66,17 @@ async fn anonymous_samples_keep_data_public_and_separate() {
         assert!(site.get(flag).is_none());
     }
     assert!(internal.get("email").is_none());
-    let mut owner = f.owner().await;
+    let mut system_admin = f.system_admin().await;
     let count = "SELECT (SELECT count(*) FROM audit)+(SELECT count(*) FROM sessions)+(SELECT count(*) FROM grants)+(SELECT count(*) FROM access_tokens)+(SELECT count(*) FROM clients)";
     let before: i64 = sqlx::query_scalar(count)
         .fetch_one(&f.state.pool)
         .await
         .unwrap();
-    assert_eq!(owner.get("mock", 200).await, sample);
-    assert_eq!(owner.get("mock?app_type=internal", 200).await, internal);
+    assert_eq!(system_admin.get("mock", 200).await, sample);
+    assert_eq!(
+        system_admin.get("mock?app_type=internal", 200).await,
+        internal
+    );
     for mode in ["internal", "authorized"] {
         let get = |name: &str| format!("?app_type={mode}&endpoint={name}");
         let result = request(&f, &get("token"), 200).await;

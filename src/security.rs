@@ -112,7 +112,7 @@ async fn remove_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resu
     if field(&v, "id") != "totp" || !me.totp_enabled {
         return Err(bad("验证器未开启"));
     }
-    if me.owner || me.operator {
+    if me.system_admin || me.operator {
         return Err(conflict("管理员必须保留验证器"));
     }
     stepup::require(&s, &h, &me, &v, stepup::Action::TotpRemove, "").await?;
@@ -364,32 +364,65 @@ async fn remove(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     Ok(Json(json!({"ok":true,"signed_out":current==Some(key)})))
 }
 
-async fn login_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    auth::login_gate(&s, &h, &v).await?;
+const LOGIN_CHALLENGE_SECONDS: u64 = 180;
+
+// The caller chooses the browser mediation mode. Only public options leave
+// the server; the verification state travels inside a sealed one-use ticket.
+pub(super) async fn login_challenge(s: &State) -> Result<(Value, Value)> {
     let (mut options, state) = s
         .webauthn
         .start_discoverable_authentication()
         .map_err(|_| busy())?;
-    // This ceremony is explicit: only a button click should open the chooser.
     options.mediation = None;
-    options.public_key.timeout = Some(180000);
+    options.public_key.timeout = Some((LOGIN_CHALLENGE_SECONDS * 1000) as u32);
     let generation: i64 = sqlx::query_scalar("SELECT nextval('passkey_generation')")
         .fetch_one(&s.pool)
         .await?;
-    let ticket=s.ticket("passkey-login",&json!({
-        "bind":risk::binding(&s,&h)?,"remember":flag(&v,"remember"),"state":state,"generation":generation
-    }),180).await?;
+    let expires = chrono::Utc::now().timestamp() + LOGIN_CHALLENGE_SECONDS as i64;
+    Ok((
+        json!(options),
+        json!({"state":state,"generation":generation,"expires":expires}),
+    ))
+}
+
+async fn login_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    auth::login_gate(&s, &h, &v).await?;
+    let (options, mut data) = login_challenge(&s).await?;
+    data["bind"] = json!(risk::binding(&s, &h)?);
+    data["remember"] = json!(flag(&v, "remember"));
+    let ticket = s
+        .ticket("passkey-login", &data, LOGIN_CHALLENGE_SECONDS)
+        .await?;
     Ok(Json(json!({"ticket":ticket,"options":options})))
 }
 
 async fn login_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
-    auth::guest(&s, &h).await?;
-    let data = s.take("passkey-login", field(&v, "ticket")).await?;
-    let bind = risk::binding(&s, &h).map_err(|_| denied())?;
-    if field(&data, "bind") != bind {
-        return Err(denied());
-    }
-    let state: DiscoverableAuthentication = serde_json::from_value(data["state"].clone())?;
+    let (mut data, remember, bind) = if v.get("human_ticket").is_some() {
+        if v.get("ticket").is_some() {
+            return Err(invalid_ticket());
+        }
+        // AutoFill waits without spending a login attempt. Only a selection
+        // enters the same login gate used for an explicit sign-in.
+        let mut proof = auth::login_gate(&s, &h, &v).await?;
+        let data = proof["passkey"].take();
+        if data["expires"]
+            .as_i64()
+            .is_none_or(|end| end <= chrono::Utc::now().timestamp())
+        {
+            return Err(invalid_ticket());
+        }
+        (data, flag(&v, "remember"), field(&proof, "bind").to_owned())
+    } else {
+        auth::guest(&s, &h).await?;
+        let data = s.take("passkey-login", field(&v, "ticket")).await?;
+        let bind = risk::binding(&s, &h).map_err(|_| denied())?;
+        if field(&data, "bind") != bind {
+            return Err(denied());
+        }
+        let remember = flag(&data, "remember");
+        (data, remember, bind)
+    };
+    let state: DiscoverableAuthentication = serde_json::from_value(data["state"].take())?;
     let response: PublicKeyCredential =
         serde_json::from_value(v["credential"].clone()).map_err(|_| login_failed())?;
     if response.type_ != "public-key" {
@@ -433,7 +466,7 @@ async fn login_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
         auth::Login {
             id,
             ver,
-            remember: flag(&data, "remember"),
+            remember,
             bind,
             login: None,
             passkey: Some(key_id),

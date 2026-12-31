@@ -30,7 +30,9 @@ fn every_template_has_a_localized_responsive_alternative() {
             assert!(html.contains(&format!("lang=\"{lang}\"")));
             assert!(html.contains("prefers-color-scheme: dark") && html.contains("viewport"));
             assert!(html.contains("DN7 ID") && html.contains("</html>") && html.len() < 18000);
-            assert!(!html.contains("<img") && !html.contains("<script") && !html.contains("url("));
+            assert_eq!(html.matches("<img ").count(), 1);
+            assert!(html.contains(r#"src="cid:dn7-id-logo@id.dn7.cn""#));
+            assert!(!html.contains("<script") && !html.contains("url("));
             assert!(!html.contains("{minutes}") && !html.contains("{code}"));
             match message {
                 Signup(_) | Contact(_) | LoginCode(_) | Bind(_) | Change(_) => {
@@ -85,10 +87,107 @@ fn preview_uses_a_fictitious_code_and_has_no_actions() {
     assert!(!html.contains("href="));
     assert!(html.contains(labels(lang).preview));
     assert!(html.contains("306821"));
+    let live = sample.html(lang);
+    assert_eq!(summary(&html), summary(&live));
+    assert_eq!(
+        html.split_once("306821").unwrap().0,
+        live.split_once("306821").unwrap().0
+    );
+    assert!(html.find("306821").unwrap() < html.find(labels(lang).preview).unwrap());
     if std::env::var_os("DN7_PRINT_MAIL_SAMPLE").is_some() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let (subject, body) = sample.render(lang);
+        let data = serde_json::json!({
+            "to":"recipient@example.invalid", "subject":subject,
+            "body":format!("{body}\n\n{}",labels(lang).preview)
+        });
+        let message =
+            crate::mail::compose_message("mail@example.invalid", &data, Some(html.clone()))
+                .unwrap();
         println!(
             "DN7_SAMPLE={}",
-            serde_json::json!({"subject":"DN7 ID · 登录验证邮件样式预览（测试）","html":html})
+            serde_json::json!({"subject":subject,"html":html,"mime":STANDARD.encode(message.formatted())})
         );
     }
+}
+
+fn summary(html: &str) -> &str {
+    html.split_once("mso-hide:all\">")
+        .unwrap()
+        .1
+        .split_once("&zwnj;")
+        .unwrap()
+        .0
+}
+
+#[test]
+fn localized_codes_are_adjacent_to_the_prompt_and_absent_from_the_inbox_preview() {
+    for (lang, keyword) in [
+        ("zh-CN", "验证码"),
+        ("zh-TW", "驗證碼"),
+        ("en", "code"),
+        ("ja", "確認コード"),
+        ("ko", "인증 코드"),
+        ("fr", "code"),
+        ("de", "code"),
+        ("es", "código"),
+        ("pt", "código"),
+        ("ru", "код"),
+    ] {
+        let mut titles = std::collections::HashSet::new();
+        let mut summaries = std::collections::HashSet::new();
+        let digits = "004821";
+        for mail in [
+            Signup(digits),
+            Contact(digits),
+            LoginCode(digits),
+            Bind(digits),
+            Change(digits),
+        ] {
+            let (subject, plain) = mail.render(lang);
+            let html = mail.html(lang);
+            let preview = summary(&html);
+            assert!(subject.to_lowercase().contains(keyword), "{subject}");
+            assert!(!subject.contains(digits));
+            assert!(
+                !preview.is_empty() && !preview.contains(|c: char| c.is_ascii_digit()),
+                "{preview}"
+            );
+            assert!(titles.insert(subject));
+            assert!(summaries.insert(preview.to_string()));
+            let (intro, _) = plain.split_once(digits).unwrap();
+            assert!(
+                intro.to_lowercase().contains(keyword) && intro.ends_with(' '),
+                "{plain}"
+            );
+            assert!(!intro.contains(|c: char| c.is_ascii_digit()));
+            assert_eq!(plain.matches(digits).count(), 1);
+            assert_eq!(html.matches(digits).count(), 1);
+            // Read the same paragraph a mail client receives, ignoring the typography.
+            let paragraph = html
+                .split("</p>")
+                .find(|part| part.contains(digits))
+                .unwrap()
+                .rsplit_once("<p ")
+                .unwrap()
+                .1
+                .split_once('>')
+                .unwrap()
+                .1;
+            let visible: String = paragraph
+                .split('<')
+                .map(|s| s.split_once('>').map_or(s, |(_, v)| v))
+                .collect();
+            assert_eq!(visible, format!("{}{digits}", super::html::escape(intro)));
+        }
+    }
+}
+
+#[test]
+fn chinese_login_is_identifiable_without_opening_the_message() {
+    let mail = LoginCode("123456");
+    let (subject, plain) = mail.render("zh-CN");
+    assert_eq!(subject, "DN7 ID 登录验证码");
+    assert!(plain.starts_with("您的验证码是 123456"));
+    assert!(summary(&mail.html("zh-CN")).contains("登录"));
 }

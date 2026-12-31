@@ -9,7 +9,7 @@ async fn start(b: &mut Browser, action: &str) -> Value {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn verify_action_and_quota() {
     let f = Instance::start().await;
-    let mut admin = f.owner().await;
+    let mut admin = f.system_admin().await;
     let mut b = f.browser();
     let proof = start(&mut b, "forgot").await;
     assert_eq!(proof["stage"], "passed");
@@ -82,7 +82,7 @@ async fn verify_action_and_quota() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn codes_once_and_history() {
     let f = Instance::start().await;
-    let _ = f.owner().await;
+    let _ = f.system_admin().await;
     let mut b = f.browser();
     let user = b
         .post("auth/register", registration("OrchidBird"), 200)
@@ -138,7 +138,7 @@ async fn codes_once_and_history() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn retiring_a_password_bounds_and_clears_history() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut b = f.browser();
     let id = b
         .post("auth/register", registration("HillIsland"), 200)
@@ -202,23 +202,23 @@ async fn retiring_a_password_bounds_and_clears_history() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn risk_controls_enforce_thresholds_and_release_cooldown() {
     let f = Instance::start().await;
-    let (mut owner, otp) = f.enrolled_owner().await;
+    let (mut system_admin, otp) = f.enrolled_system_admin().await;
     let policy =
         json!({"limit":3,"days":30,"click":2,"puzzle":4,"block":7,"retries":2,"methods":["slide"]});
     let mut invalid = policy.clone();
     invalid["block"] = json!(2);
-    owner
+    system_admin
         .post("admin/risk", json!({"policy":invalid}), 400)
         .await;
     let auth = otp.generate(chrono::Utc::now().timestamp() as u64 + 30);
-    owner
+    system_admin
         .post(
             "admin/risk",
             json!({"password":PASSWORD,"otp":auth,"policy":policy}),
             200,
         )
         .await;
-    assert_eq!(owner.get("admin/risk", 200).await["policy"], policy);
+    assert_eq!(system_admin.get("admin/risk", 200).await["policy"], policy);
     let mut b = f.browser();
     assert_eq!(start(&mut b, "login").await["stage"], "passed");
     let click = start(&mut b, "login").await;
@@ -255,16 +255,20 @@ async fn risk_controls_enforce_thresholds_and_release_cooldown() {
         .post("auth/verify/start", json!({"action":"login"}), 429)
         .await;
     assert_eq!(cooldown["error"], "environment");
-    let events = owner.get("admin/risk/events?view=blocked", 200).await;
+    let events = system_admin
+        .get("admin/risk/events?view=blocked", 200)
+        .await;
     let id = &events["items"][0]["id"];
     assert_eq!(events["items"][0]["reason"], "cooldown");
-    owner
+    system_admin
         .post("admin/risk/release", json!({"id":id,"reason":"测试"}), 200)
         .await;
     assert_eq!(start(&mut b, "login").await["method"], "slide");
     b.post("auth/verify/start", json!({"action":"login"}), 429)
         .await;
-    let events = owner.get("admin/risk/events?view=blocked", 200).await;
+    let events = system_admin
+        .get("admin/risk/events?view=blocked", 200)
+        .await;
     assert_eq!(events["items"][0]["reason"], "network");
     f.close().await;
 }
@@ -272,7 +276,7 @@ async fn risk_controls_enforce_thresholds_and_release_cooldown() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn regenerating_codes_replaces_the_entire_set() {
     let f = Instance::start().await;
-    let _owner = f.owner().await;
+    let _system_admin = f.system_admin().await;
     let mut b = f.browser();
     b.post("auth/register", registration("Somerset"), 200).await;
     let setup = b

@@ -7,6 +7,8 @@ fn username_preserves_case_but_reserves_numbers_and_official_names() {
         "0001",
         "root",
         "AdMiN",
+        "System_Admin",
+        "systemadmin",
         "DN7",
         "official",
         "123456789123456789012",

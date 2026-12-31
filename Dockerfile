@@ -13,6 +13,7 @@ COPY config/ config/
 COPY migrations/ migrations/
 COPY deploy/ deploy/
 COPY src/ src/
+COPY web/public/icon-192.png web/public/icon-192.png
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     cargo build --locked --release --bin dn7-id && install -m 0755 target/release/dn7-id /dn7-id

@@ -19,7 +19,7 @@ pub fn unavailable() -> Error {
     Error(
         StatusCode::SERVICE_UNAVAILABLE,
         "mail_unavailable",
-        "暂未配置邮件服务，请联系站主管理员",
+        "邮件服务尚未配置，请联系系统管理员。",
     )
 }
 pub(crate) async fn login_code(
@@ -145,21 +145,41 @@ pub(crate) fn envelope(to: &str, language: &str, template: Template<'_>) -> Valu
 }
 
 pub(crate) fn compose(from: &str, data: &Value) -> anyhow::Result<Message> {
-    use lettre::message::{MultiPart, SinglePart};
     use serde::Deserialize;
 
+    // Older queued envelopes only have a plain-text body.
+    let html = Template::deserialize(&data["template"])
+        .ok()
+        .map(|template| template.html(field(data, "language")));
+    compose_message(from, data, html)
+}
+
+pub(crate) fn compose_message(
+    from: &str,
+    data: &Value,
+    html: Option<String>,
+) -> anyhow::Result<Message> {
+    use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart, header::ContentType};
+
+    let mut sender = from.parse::<Mailbox>()?;
+    sender.name = Some("DN7-ID Security Center".into());
     let builder = Message::builder()
-        .from(from.parse()?)
+        .from(sender)
         .to(field(data, "to").parse()?)
         .subject(field(data, "subject"));
-    let plain = field(data, "body").to_owned();
-    // A pre-upgrade envelope has no layout metadata. Its plain text still works.
-    if let Ok(template) = Template::deserialize(&data["template"]) {
-        let html = template.html(field(data, "language"));
-        Ok(builder.multipart(MultiPart::alternative_plain_html(plain, html))?)
-    } else {
-        Ok(builder.singlepart(SinglePart::plain(plain))?)
-    }
+    let plain = SinglePart::plain(field(data, "body").to_owned());
+    let Some(html) = html else {
+        return Ok(builder.singlepart(plain)?);
+    };
+    // Related resources belong to the HTML alternative only. No remote image fetch.
+    let logo = Attachment::new_inline(locale::email::LOGO_CID.into()).body(
+        include_bytes!("../web/public/icon-192.png").to_vec(),
+        ContentType::parse("image/png")?,
+    );
+    let rich = MultiPart::related()
+        .singlepart(SinglePart::html(html))
+        .singlepart(logo);
+    Ok(builder.multipart(MultiPart::alternative().singlepart(plain).multipart(rich))?)
 }
 
 pub async fn send(
@@ -335,19 +355,41 @@ async fn forgot(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     }
     Ok(Json(json!({"ok":true,"mail":s.cfg.smtp.is_some()})))
 }
-async fn reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    s.rate("reset", ip(&h), 20, 600).await?;
-    let t = required(&v, "ticket", 90)?;
-    let expired = || bad("密码重置链接已失效，请重新申请。");
-    let data = s.lookup("recover", t, false).await?.ok_or_else(expired)?;
+fn reset_expired() -> Error {
+    bad("密码重置链接已失效，请重新申请。")
+}
+async fn reset_account(s: &State, t: &str) -> Result<(Value, i64, i64, String)> {
+    let data = s
+        .lookup("recover", t, false)
+        .await?
+        .ok_or_else(reset_expired)?;
     let id = number(&data, "id")?;
     let ver = number(&data, "version")?;
     let username=sqlx::query_scalar::<_,String>("SELECT username FROM users WHERE id=$1 AND auth_version=$2 AND removed_at IS NULL AND deleting_at IS NULL")
-        .bind(id).bind(ver).fetch_optional(&s.pool).await?.ok_or_else(expired)?;
+        .bind(id).bind(ver).fetch_optional(&s.pool).await?.ok_or_else(reset_expired)?;
+    Ok((data, id, ver, username))
+}
+
+// A hint helps password managers update the right account. Only a valid
+// reset link sent to an already verified address may identify that account.
+async fn reset_context(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    s.rate("reset-context", ip(&h), 20, 600).await?;
+    let (data, _, _, username) = reset_account(&s, required(&v, "ticket", 90)?).await?;
+    if data["contact"].is_string() {
+        return Ok(Json(json!({})));
+    }
+    Ok(Json(json!({"username": username})))
+}
+async fn reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+    s.rate("reset", ip(&h), 20, 600).await?;
+    let t = required(&v, "ticket", 90)?;
+    let (data, id, ver, username) = reset_account(&s, t).await?;
     let ph = s
         .password_hash(auth::password(&v)?, &username, Some(network(&h)))
         .await?;
-    s.lookup("recover", t, true).await?.ok_or_else(expired)?;
+    s.lookup("recover", t, true)
+        .await?
+        .ok_or_else(reset_expired)?;
     if data["contact"].is_string() {
         appeals::recover(&s, &h, &data, t, &ph).await?;
         return Ok(Json(json!({"ok":true,"recovered":true})));
@@ -381,6 +423,7 @@ async fn admin_reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resu
 pub fn routes() -> Router<State> {
     Router::new()
         .route("/auth/forgot", post(forgot))
+        .route("/auth/reset/context", post(reset_context))
         .route("/auth/reset", post(reset))
         .route("/account/email/start", post(email_start))
         .route("/account/email/finish", post(email_finish))

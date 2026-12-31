@@ -6,7 +6,7 @@ import {useToasts,type ToastKind} from './Toasts'
 
 export type User = {
   id: number; username: string; nickname: string; email: string | null
-  avatar: string | null; owner: boolean; operator: boolean; operator_until?: string|null; totp_enabled: boolean; passkeys: number
+  avatar: string | null; system_admin: boolean; operator: boolean; operator_until?: string|null; totp_enabled: boolean; passkeys: number
   created_at: string; renamed_at?: string; remembered: boolean; device: string; current: string
 }
 export type Session = {

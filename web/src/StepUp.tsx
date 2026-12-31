@@ -1,9 +1,9 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react'
 import {ChevronRight,Fingerprint,KeyRound,LockKeyhole} from 'lucide-react'
-import {api,formObject,RequestError,useAction} from './api'
+import {api,formObject,RequestError,useAction,useDN7} from './api'
 import {tr,UserFeedback} from './locale.ts'
 import {deviceCredential,requirePasskey} from './passkeys'
-import {Dialog,Field,Notice,OTP,Submit} from './ui'
+import {Dialog,Field,Notice,OTP,Submit,UsernameHint} from './ui'
 import './step-up.css'
 
 type Action='username'|'email'|'totp'|'totp_remove'|'password'|'passkey_add'|'passkey_remove'|'passkey_enable'|'codes'|'delete'
@@ -62,6 +62,7 @@ async function passkey(request:Challenge['request'],signal:AbortSignal){
 function StepUp({request,methods,signal,done}:Challenge){
   const [method,select]=useState<Method|undefined>(methods[0])
   const [passwordError,setPasswordError]=useState(false)
+  const {session}=useDN7()
   const task=useAction()
   const labels={passkey:tr('使用通行密钥验证'),password:tr('当前密码'),password_otp:tr('密码和动态验证码'),otp:tr('动态验证码')}
   function submit(e:FormEvent<HTMLFormElement>){
@@ -84,10 +85,11 @@ function StepUp({request,methods,signal,done}:Challenge){
   return <Dialog title={tr('确认是你本人')} close={()=>done(null)}>
     {method?<form className="stack step-up" onSubmit={submit}>
       {(method==='password'||method==='password_otp')&&
-        <Field label={tr('当前密码')} type="password" name="password" icon={<KeyRound/>} autoComplete="current-password"
-          aria-invalid={passwordError||undefined} required/>}
+        <><UsernameHint username={session.user?.username} id="step-up-username"/>
+        <Field id="step-up-password" label={tr('当前密码')} type="password" name="password" icon={<KeyRound/>} autoComplete="current-password"
+          aria-invalid={passwordError||undefined} required/></>}
       {passwordError&&<Notice>{task.error}</Notice>}
-      {(method==='otp'||method==='password_otp')&&<OTP/>}
+      {(method==='otp'||method==='password_otp')&&<OTP id="step-up-otp"/>}
       {!passwordError&&<Notice>{task.error}</Notice>}
       <Submit busy={task.busy}>{method==='passkey'?<><Fingerprint/>{labels.passkey}</>:tr('验证并继续')}</Submit>
       {methods.length>1&&<button className="text-btn" type="button" disabled={task.busy}

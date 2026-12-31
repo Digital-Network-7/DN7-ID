@@ -191,7 +191,7 @@ pub(crate) async fn recover(
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE users SET password_hash=$1,email=$2,totp=NULL,totp_counter=-1,auth_version=auth_version+1
-        WHERE id=$3 AND auth_version=$4 AND NOT owner AND removed_at IS NULL AND deleting_at IS NULL RETURNING id")
+        WHERE id=$3 AND auth_version=$4 AND NOT system_admin AND removed_at IS NULL AND deleting_at IS NULL RETURNING id")
         .bind(ph).bind(contact).bind(uid).bind(version).fetch_one(&mut *tx).await?;
     history::clear_secrets(&mut tx, uid).await?;
     sqlx::query("DELETE FROM passkeys WHERE user_id=$1")

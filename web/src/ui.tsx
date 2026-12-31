@@ -33,7 +33,7 @@ export function UserMenu({user,logout}:{user:User;logout:()=>void}){
     <div className="dropdown">
       <div className="user-label"><strong>{user.nickname}</strong><small>{formatDN7Id(user.id)}</small></div>
       <a href="/account/"><UserRound/>{tr("账号中心")}</a>
-      {(user.owner||user.operator)&&<a href="/admin/"><ShieldCheck/>{tr("管理后台")}</a>}
+      {(user.system_admin||user.operator)&&<a href="/admin/"><ShieldCheck/>{tr("管理后台")}</a>}
       <button className="negative" onClick={logout}><LogOut/>{tr("退出登录")}</button>
     </div></details>
 }
@@ -47,12 +47,27 @@ export function Loading({error,retry}:{error?:string;retry?:()=>void}){
   useInitialWait(!error)
   return <div className="empty">{error?<><Notice>{error}</Notice>{retry&&<button className="secondary" onClick={retry}>{tr("重新加载")}</button>}</>:<Spinner/>}</div>
 }
-export function Field({label,hint,icon,...props}:InputHTMLAttributes<HTMLInputElement>&{label:string;hint?:string;icon?:ReactNode}){
-  const id=useId()
+const ignoreManager={'data-1p-ignore':'true','data-bwignore':'true','data-lpignore':'true',autoComplete:'off'}
+const exactInput={autoCapitalize:'none',autoCorrect:'off',spellCheck:false}
+// Password rules guide generators. HTML maxlength would count UTF-16 units instead of characters.
+const generationRules={passwordrules:'minlength: 6; maxlength: 128;'}
+
+export function Field({label,hint,icon,id:providedId,...props}:InputHTMLAttributes<HTMLInputElement>&{label:string;hint?:string;icon?:ReactNode}){
+  const generatedId=useId()
   const [show,setShow]=useState(false)
+  const password=props.type==='password'
+  const secret=/^(?:bootstrap|recovery_code|retired\d+)$/.test(props.name??'')
+  const id=providedId??(secret?'dn7-'+props.name:generatedId)
+  const exact=password||secret||props.type==='email'||props.name==='login'||props.name==='username'||props.autoComplete==='one-time-code'
+  const control=<div className="input-wrap">{icon}
+    <input {...(exact&&exactInput)} {...props} id={id} type={show?'text':props.type}
+      {...(secret&&ignoreManager)} {...(props.autoComplete==='new-password'&&generationRules)}/>
+  </div>
   return <div className="field"><label htmlFor={id}>{label}</label>
-    <div className="input-wrap">{icon}<input {...props} id={id} type={show?'text':props.type}/>
-    {props.type==='password'&&<button type="button" className="eye" aria-label={show?tr('隐藏密码'):tr('显示密码')} onClick={()=>setShow(!show)}>{show?<EyeOff/>:<Eye/>}</button>}</div>
+    {password?<div className="password-control">{control}
+      <button type="button" className="eye" aria-label={show?tr('隐藏密码'):tr('显示密码')} aria-controls={id}
+        onClick={()=>setShow(!show)}>{show?<EyeOff/>:<Eye/>}</button>
+    </div>:control}
     {hint&&<small>{hint}</small>}
   </div>
 }
@@ -66,13 +81,41 @@ export function ActionReason({onChange}:{onChange?:(value:string)=>void}){
   return <Field label={tr('操作原因')} name="reason" required maxLength={200} pattern=".*\S.*"
     onChange={e=>onChange?.(e.currentTarget.value)} autoComplete="off"/>
 }
-export function OTP({name='otp',label=tr('动态验证码'),optional=false}:{name?:string;label?:string;optional?:boolean}){
-  return <Field label={label} name={name} icon={<Fingerprint/>} autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" placeholder={tr("输入 6 位验证码")} maxLength={6} required={!optional}/>
+function codeDigits(raw:string){
+  if(/^[0-9]{0,6}$/.test(raw))return raw
+  // Accept only delimited digits. Never extract a substring from prose or a longer number.
+  const value=raw.length<=32?raw.trim():''
+  return /^[0-9](?:[\s‐‑–—−－-]*[0-9]){0,5}$/u.test(value)?value.replace(/[^0-9]/g,''):''
+}
+function normalizeCode(input:HTMLInputElement){
+  const digits=codeDigits(input.value)
+  if(input.value!==digits)input.value=digits
+}
+export function OTP({name='otp',id='dn7-'+name,label=tr('动态验证码'),optional=false}:{name?:string;id?:string;label?:string;optional?:boolean}){
+  // A six-character maxlength would truncate formatted codes before the input event.
+  return <Field label={label} name={name} id={id} icon={<Fingerprint/>} autoComplete="one-time-code"
+    inputMode="numeric" pattern="[0-9]{6}" placeholder={tr("输入 6 位验证码")} required={!optional}
+    onPaste={e=>{
+      // Let native paste handle undo and input events. A complete code replaces a partial entry.
+      if(e.currentTarget.value&&codeDigits(e.clipboardData?.getData('text/plain')??'').length===6)e.currentTarget.select()
+    }}
+    onBeforeInput={e=>{
+      const input=e.currentTarget
+      if(e.nativeEvent.isComposing||e.data?.length!==1)return
+      if(!/[0-9]/.test(e.data)||(input.value.length>=6&&input.selectionStart===input.selectionEnd))e.preventDefault()
+    }}
+    onInput={e=>{if(!(e.nativeEvent as InputEvent).isComposing)normalizeCode(e.currentTarget)}}
+    onCompositionEnd={e=>normalizeCode(e.currentTarget)}/>
+}
+// A missing name keeps this credential hint out of FormData and the operation payload.
+export function UsernameHint({username,id='account-username'}:{username?:string;id?:string}){
+  return username?<input type="text" id={id} autoComplete="username" value={username} hidden readOnly/>:null
 }
 export function Verify({user}:{user:User}){
   return <div className="verify">
-    <Field label={tr("当前密码")} type="password" name="password" icon={<KeyRound/>} autoComplete="current-password" required/>
-    {user.totp_enabled&&<OTP/>}
+    <UsernameHint username={user.username} id="verify-username"/>
+    <Field label={tr("当前密码")} type="password" id="verify-current-password" name="password" icon={<KeyRound/>} autoComplete="current-password" required/>
+    {user.totp_enabled&&<OTP id="verify-otp"/>}
   </div>
 }
 export function Submit({busy=false,children,kind='primary',disabled=false}:{busy?:boolean;children:ReactNode;kind?:string;disabled?:boolean}){

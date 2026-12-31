@@ -15,7 +15,7 @@ const {Setting}=await server.ssrLoadModule('/src/ui.tsx')
 const origin='https://id.dn7.cn'
 function render(path:string){
   const route=readRoute(new URL(path,origin))
-  const user={id:10123,username:'sample',nickname:'测试账号',created_at:'2026-01-01',totp_enabled:false,keys:0,owner:true}
+  const user={id:10123,username:'sample',nickname:'测试账号',created_at:'2026-01-01',totp_enabled:false,keys:0,system_admin:true}
   const app={session:{user,mail:true},signOut:()=>{},broadcast:()=>{},toast:()=>{}}
   const component=route.path.startsWith('/admin')?Admin:Account
   return renderToStaticMarkup(h(Context.Provider,{value:app},h(RouteContext.Provider,{value:{...route,revision:1}},

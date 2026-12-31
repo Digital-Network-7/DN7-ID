@@ -54,13 +54,13 @@ export function Initializer(){
 const logoutCode=`const routes = {
   start: '/auth/dn7/start',
   complete: '/auth/dn7/complete',
+  logoutTag: appSession.logout_tag,
   onLocalLogout: () => clearPrivateView()
 }
 
 async function signOut() {
-  // 只在用户确认后调用，应用可使用自己的确认框
-  if (!await confirmSignOut()) return
-  const result = await DN7ID.logout({ ...routes, confirmed: true })
+  // 在打开弹窗前固定原会话，回调须明确返回 true
+  const result = await DN7ID.logout({ ...routes, confirm: confirmSignOut })
   if (result.status === 'pending') return showRetry(result.message)
   if (result.status === 'session_changed') return showLoginButton()
   if (result.status === 'complete') return showSignedOut()
@@ -72,12 +72,15 @@ export function SignoutGuide(){
   return <>
     <p>静默登录、ID 小窗、自定义登录和顶层登录产生的正式内部应用会话都可使用。用户在本应用确认一次即可，页面无需打开 iframe 或跳转。仅结束发起登录的浏览器会话，保留其他设备、记住的登录名和独立 API 密钥。</p>
     <Example title="应用确认 · 自定义全域退出" value={logoutCode}/>
-    <p>上例的界面函数由应用实现。也可调用 <code>client.logout({'{confirmed: true}'})</code> 或表单实例的同名方法。传入 <code>confirm</code> 回调时须明确返回 true。单独的 <code>DN7ID.create().logout()</code> 仍使用官方确认小窗。</p>
+    <p>渲染已登录页面时，把 <code>Stored::logout_tag()</code> 作为 <code>appSession.logout_tag</code> 交给页面。独立实现时为每次新登录生成一个随机 UUID v4，刷新令牌时保留。退出请求把原标记放在 <code>logout_tag</code> 中。应用必须先验证来源、CSRF 和本地会话，再比对标记。标记不匹配时返回 session_changed，保留新登录。禁止用标记查找会话或授权。</p>
+    <p>上例的界面函数由应用实现。也可调用 <code>client.logout({'{logoutTag, confirmed: true}'})</code> 或表单实例的同名方法。传入 <code>confirm</code> 回调时须明确返回 true。单独的 <code>DN7ID.create().logout()</code> 仍使用官方确认小窗。</p>
     <Definitions rows={[
       ['complete','已退出或原会话早已结束。后端返回 status=complete 和 reason=signed_out 或 already_ended。'],
       ['session_changed','浏览器已切换账号。后端返回 status=complete 和 reason=session_changed。只清理原业务会话，保留新登录。'],
       ['pending','暂未确认全域退出。保持业务会话暂停，禁止自动登录。允许用户重试或主动选择官方确认页。'],
-      ['local_only','调试凭据只退出当前应用。onLocalLogout 还应通知本地后端清理会话，不能发起 ID 全域退出。'],
+      ['local_only','调试凭据只退出当前应用。必须由 onLocalLogout 通知本地后端清理会话。失败时抛出错误或返回 false。'],
+      ['configuration_required','正式应用需提供 logoutTag 和本地接口，调试环境需提供退出回调。'],
+      ['sdk_required','若返回此 reason，先刷新页面更新 SDK。待确认的退出仍需手动重试。'],
       ['cancelled','用户取消或操作已被更新的会话取代。保留最新的登录状态。']
     ]}/>
     <p>同源标签页同步状态。可用 <code>subscribe</code> 配合 <code>getSnapshot</code> 更新界面。用户主动重新登录时使用 <code>client.login()</code> 或 <code>form.init('login', true)</code>。跨域应用通过退出通知和下一次鉴权同步。</p>
@@ -112,10 +115,10 @@ export function RustInstall(){
     <Example title="Rust · 登录和实时准入片段" value={rust}/>
     <details className="doc-more"><summary>会话存储、事件处理与后端能力</summary>
       <Definitions rows={[
-        ['Store','按 revision 原子替换。managed 合并同会话的并发刷新。使用 suspend_logout 和 complete_logout 暂停并清理原会话，用户主动重试时才传 retry=true。'],
+        ['Store','按 revision 原子替换。managed 合并同会话的并发刷新。调用 suspend_logout(&store, key, logout_tag, retry) 暂停原会话，complete_logout 核销回执。主动重试传 retry=true。'],
         ['鉴权与资料','introspect 核验应用和用户。request 提供 profile、contact、nickname、avatar、account_link。修改资料前需用户明确确认。'],
         ['身份组与同步','groups 获取目录，access 核验离线准入，watch 查询观察票据。权限按 UUID 匹配。服务异常时暂拒依赖该判断的操作，保留已有数据。'],
-        ['通知','Webhook::verify 验原始正文。events 补拉，process_event 通过 Inbox 持久去重后确认。backchannel 校验退出令牌，按 jti 去重并只更新匹配 sid。'],
+        ['通知','Webhook::verify 验原始正文。events 补拉，profile.updated 对应 ProfileUpdated。process_event 通过 Inbox 持久去重后确认。backchannel 校验退出令牌，按 jti 去重并只更新匹配 sid。'],
         ['Axum','在应用中间件先提取自己的会话，再调用 axum::authorize，将 Authenticated 放在本次请求扩展中。未插入身份时提取器拒绝请求。']
       ]}/>
       <p>Rust 1.90 或更新版本。<a href="https://github.com/Digital-Network-7/DN7-ID/tree/main/sdk/rust">查看库源代码</a> · <a href="https://github.com/Digital-Network-7/DN7-ID/blob/main/sdk/contract/tests/service.rs">完整联调示例</a></p>

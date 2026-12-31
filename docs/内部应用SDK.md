@@ -16,7 +16,7 @@
 - `DN7ID.init({start,complete,container})` 创建统一客户端，支持 `silent()`、`login()`、`register()`、`logout()`、`officialLogout()`、`retryLogout()`、`close()` 和 `destroy()`。container 用于官方小窗。`subscribe` 配合 `getSnapshot` 观察本应用的状态变化。
 - `DN7ID.create` 专门提供小窗与静默确认，`DN7ID.custom` 绑定应用提供的表单和官方 DN7 Verify。SDK 通过系统语言提供提示。宿主可用 `DN7ID.error(error)` 将异常转换成 reason 与 message。
 - 复制 [CI 检查脚本](../sdk/check-browser.mjs) 到内部应用，用 `node check-browser.mjs index.html src` 检查浏览器代码。检查覆盖官方脚本引用、直接调用私有认证端点、前端存放应用密钥等常见集成错误。静态检查不承担鉴权。浏览器中的 SDK 版本和协议标记可被复制，服务端会独立检查应用凭据、用途、精确来源、请求时效和会话归属。
-- 浏览器只持久记录“待重试”或“已换号”提示，不存身份、回执、访问令牌或刷新令牌。同源标签页使用 BroadcastChannel 和存储事件。请将应用会话实际状态保存在服务端，第三方 Cookie 不可用时可由用户主动选择官方确认。
+- 浏览器只持久记录“待重试”或“已换号”提示。待重试提示包含独立随机的退出标记，不含账号、会话键、回执或令牌。同源标签页使用 BroadcastChannel 和存储事件。请将应用会话实际状态保存在服务端，第三方 Cookie 不可用时可由用户主动选择官方确认。
 
 ### 可选 Rust SDK
 
@@ -42,7 +42,7 @@ dn7-id-sdk = { registry = "dn7", version = "=0.1.11", features = ["axum"] }
 | 资料与目录 | 在该请求上调用 `profile`、`nickname`、`avatar`、`contact`、`account_link`。账号中心返回时一次性校验 `PendingReturn::finish`。全量目录用 `groups`，离线应用准入用 `access`。 |
 | 存储与刷新 | 实现 `Store` 的 load 与原子 replace。使用 `managed` 获取最新凭据后继续鉴权。刷新前记录租约，成功后按版本交换。响应丢失时禁止重复消费旧刷新令牌。错误 Uncertain 表示刷新结果不明，需重新登录。 |
 | 观察、撤销、退出 | `watch` 仅返回是否变化。`revoke` 撤销访问令牌。官方流程使用 `logout_confirmation` 或 `end_session` 并核对回调 state。自定义退出使用 `suspend_logout`、`complete_logout`。 |
-| Webhook 与补拉 | 签名使用 `Webhook::verify` 和请求原始字节。`events` 补拉，`process_event` 调用应用的 Inbox 事务处理后回执。也可独立调用 `acknowledge`。注销事件须提供真实清理结果。 |
+| Webhook 与补拉 | 签名使用 `Webhook::verify` 和请求原始字节。`events` 补拉，`profile.updated` 对应 ProfileUpdated，`process_event` 调用应用的 Inbox 事务处理后回执。也可独立调用 `acknowledge`。注销事件须提供真实清理结果。 |
 | 后端退出通知 | `backchannel` 核验退出 JWT 并调用 Inbox，按 jti 幂等消费，只撤销对应 sid。 |
 | 可选 Axum 提取器 | 中间件从本站 HttpOnly Cookie 解析本地会话键，执行 `axum::authorize`，成功后把 Authenticated 放进当前请求扩展。 |
 
@@ -56,6 +56,7 @@ Session、Stored、Pending 和 PendingLogout 仅供应用后端加密保存。�
 const routes = {
   start: '/auth/dn7/start',
   complete: '/auth/dn7/complete',
+  logoutTag: appSession.logout_tag,
   onLocalLogout: () => clearPrivateView()
 }
 async function logout() {
@@ -70,13 +71,15 @@ async function logout() {
 const retry = () => DN7ID.retryLogout(routes)
 ```
 
+在渲染已登录页面时，应用后端把 `Stored::logout_tag()` 作为 `appSession.logout_tag` 传给页面。独立实现时每次建立应用会话都要重新生成随机 UUID v4，刷新令牌时保持不变。标记只用来比较，严禁用它查询会话或代替登录、来源和 CSRF 校验。用户换号时重新初始化页面实例。重试使用第一次点击时的标记。
+
 示例中的界面函数由应用提供。弹窗应说明“将退出此浏览器中的 DN7 ID 和全部内部应用。授权应用可能仍保持登录，其他设备不受影响。”回调返回 true 才会执行。应用已明确取得确认时可改传 `confirmed:true`。不再弹出 ID 确认页或要求另一次身份验证。也可调用统一客户端或自定义表单的 `logout` 和 `retryLogout`。小窗实例 `DN7ID.create(...).logout()` 保留官方确认。
 
-1. 当前页先取消未完成的登录和观察，清理隐私界面。应用后端收到 `{action:"logout",ui:"custom",retry}` 后核验来源和 CSRF，原子暂停原会话，阻断后续访问。用 Basic 和表单调用 `/api/v1/app/browser`，提交 action=logout、ui=custom、redirect_uri、token。可附上同一应用的 id_token_hint 来确认旧会话已结束，不能靠它单独结束活跃会话。
+1. 当前页先取消未完成的登录和观察，清理隐私界面。应用后端收到 `{action:"logout",ui:"custom",logout_tag,retry}` 后核验来源和 CSRF，经本站安全 Cookie 确定会话，再调用 `client.suspend_logout(&store, key, logout_tag, retry)`。标记不匹配时返回 `{"status":"session_changed"}`，不改新会话。匹配时原子暂停原会话，阻断后续访问。用 Basic 和表单调用 `/api/v1/app/browser`，提交 action=logout、ui=custom、redirect_uri、token。可附上同一应用的 id_token_hint 来确认旧会话已结束，不能靠它单独结束活跃会话。
 2. 后端返回 ID 下发的描述，包含 `origin`、`action`、`ui`、`debug=false`、`request`、`expires_in=60`。SDK 自动携带 ID 专属 Cookie 访问 `/api/v1/auth/direct/logout`。此接口仅返回 60 秒的一次性回执。延迟的退出响应不会改写新登录的 Cookie。
 3. 业务后端通过 `/api/v1/app/browser/result` 兑换并核对用途。`signed_out` 和 `already_ended` 均为 ended=true。`session_changed` 为 ended=false，须保留新登录。后端向页面返回 `{"status":"complete","reason":"signed_out"}`，按实际结果替换 reason。仅在原会话版本仍然匹配时落库，重试或迟到结果不得清理新会话。
 4. 结果不确定时返回 `pending`，禁止自动重新登录。网络中断前若请求尚未到达业务服务器，应立即隐藏前端数据，恢复网络后由用户主动重试。服务器对已完成尝试保留短时幂等记录。只有原尝试能续办。用户可改走官方确认，禁止自动二次弹窗。用户主动重新登录时用 `client.login()` 或 `form.init('login', true)`，分配新会话键。
-5. `session_changed` 只退出旧应用会话，等待手动登录。调试环境 `local_only` 由 onLocalLogout 通知业务后端清理调试会话。授权应用只处理本站退出。
+5. `session_changed` 只退出旧应用会话，等待手动登录。调试环境必须实现 onLocalLogout 通知业务后端清理调试会话，清理失败时抛出错误或返回 false。仅在成功后返回 `local_only`。授权应用只处理本站退出。
 
 ## 选择接入方式
 

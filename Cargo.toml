@@ -31,7 +31,7 @@ hmac = "0.12"
 subtle = "2"
 aes-gcm = "0.10"
 openssl = "0.10"
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
 totp-rs = { version = "5", features = ["qr"] }
 webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation", "conditional-ui"] }
 lettre = { version = "0.11", default-features = false, features = ["builder","smtp-transport","tokio1-rustls-tls","hostname"] }

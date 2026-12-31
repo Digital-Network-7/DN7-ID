@@ -183,6 +183,13 @@ jobs:
           set -euo pipefail
           digest=$(find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
           test "$digest" = "$UI_DIGEST"
+          for manifest in Cargo.toml sdk/rust/Cargo.toml; do
+            crates=$(cargo tree --quiet --locked --manifest-path "$manifest" --edges normal --prefix none --format '{p} {f}')
+            if grep -qE '^rsa v[0-9]' <<< "$crates" || ! grep -qE '^jsonwebtoken v[^ ]+ .*aws_lc_rs' <<< "$crates"; then
+              echo "Unexpected JWT provider in $manifest" >&2
+              exit 1
+            fi
+          done
           cargo test --locked --features embedded-ui
           if [[ "$ARCH" == x86_64 ]]; then
             cargo test --locked --all-features --manifest-path sdk/rust/Cargo.toml

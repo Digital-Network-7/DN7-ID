@@ -204,6 +204,9 @@ async fn credentials(s: &State, h: &HeaderMap, f: &FormData) -> Result<(String, 
     Ok((id, secret))
 }
 
+pub(crate) async fn service_credentials(s: &State, h: &HeaderMap) -> Result<(String, String)> {
+    credentials(s, h, &FormData::default()).await
+}
 async fn authenticate(s: &State, h: &HeaderMap, f: &FormData) -> Result<Client> {
     let c = authenticate_for(s, h, f, AppType::Internal).await?;
     if c.debug_parent.is_some() {
@@ -544,7 +547,7 @@ async fn app_access(S(s): S<State>, h: HeaderMap, Path(uid): Path<i64>) -> Resul
                AND u.removed_at IS NULL AND u.deleting_at IS NULL
                AND (u.banned_until IS NULL OR u.banned_until<=now())
          ) AS allowed FROM clients c
-         WHERE c.id=$1 AND c.enabled AND c.app_type='internal' AND c.debug_parent IS NULL",
+         WHERE c.id=$1 AND c.enabled AND c.login_enabled AND c.app_type='internal' AND c.debug_parent IS NULL",
     )
     .bind(id)
     .bind(uid)
@@ -613,7 +616,9 @@ async fn app_preflight(
 
 // The directory is application metadata, independent of any user's grants.
 async fn app_groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
-    authenticate(&s, &h, &FormData::default()).await?;
+    let (id, secret) = service_credentials(&s, &h).await?;
+    let row=sqlx::query("SELECT secret_hash,previous_hash,previous_until FROM clients WHERE id=$1 AND enabled AND app_type='internal' AND debug_parent IS NULL AND NOT builtin").bind(&id).fetch_optional(&s.pool).await?;
+    verify_client_row(&s, &h, row, &secret).await?;
     let items = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('id',id,'name',name) FROM roles ORDER BY builtin DESC,(name='系统管理员') DESC,id",
     )

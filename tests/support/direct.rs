@@ -1,7 +1,7 @@
 use super::*;
 
 async fn app(admin: &mut Browser) -> Site {
-    Site::register(admin,json!({"app_type":"internal","product":"DN7","name":"Drive",
+    Site::register(admin,json!({"app_type":"internal","service_key":"drive","name":"Drive",
        "home":ORIGIN_APP,"callbacks":[format!("{ORIGIN_APP}/return"),"https://drive.dn7.cn:8443/done","https://other.example.org/done"],"enabled":true})).await
 }
 

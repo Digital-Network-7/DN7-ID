@@ -365,7 +365,7 @@ async fn grants(
             GROUP BY coalesce(c.debug_parent,c.id)
             ORDER BY updated DESC,app LIMIT 31 OFFSET $2
         )
-        SELECT jsonb_build_object('id',c.id,'name',c.name,'product',c.product,
+        SELECT jsonb_build_object('id',c.id,'name',c.name,
             'app_type',c.app_type,'description',c.description,'home',c.home,
             'approved',coalesce(g.approved,'{}'::text[]),'required_scopes',c.required_scopes,
             'since',l.since,'active',c.enabled AND l.usable)

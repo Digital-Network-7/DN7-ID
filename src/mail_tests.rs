@@ -577,12 +577,12 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         .await;
     assert_eq!(result["status"], "second");
     assert_eq!(result["otp"], true);
-    sqlx::raw_sql("INSERT INTO clients(id,product,name,secret_hash,home,callbacks,policy,enabled,app_type,sector) VALUES
+    sqlx::raw_sql("INSERT INTO clients(id,service_key,name,secret_hash,home,callbacks,policy,enabled,app_type,sector) VALUES
        ('local-app','test','Test One','fixture','https://example.invalid',ARRAY['https://example.invalid/return'],'open',true,'internal',NULL),
-       ('partner','test','Test Two','fixture','https://partner.invalid',ARRAY['https://partner.invalid/return'],'open',true,'authorized','partner.invalid'),
-       ('private','test','With restricted access','fixture','https://internal.invalid',ARRAY['https://internal.invalid/return'],'any',false,'authorized','internal.invalid');
-       INSERT INTO clients(id,product,name,secret_hash,home,callbacks,policy,enabled,app_type,debug_parent,debug_secret,debug_until) VALUES
-       ('debug-child','test','Test One','fixture','https://localhost',ARRAY['https://localhost/return'],'open',true,'internal','local-app','encrypted fixture',now()+interval '30 days');")
+       ('partner',NULL,'Test Two','fixture','https://partner.invalid',ARRAY['https://partner.invalid/return'],'open',true,'authorized','partner.invalid'),
+       ('private',NULL,'With restricted access','fixture','https://internal.invalid',ARRAY['https://internal.invalid/return'],'any',false,'authorized','internal.invalid');
+       INSERT INTO clients(id,service_key,name,secret_hash,home,callbacks,policy,enabled,app_type,debug_parent,debug_secret,debug_until) VALUES
+       ('debug-child',NULL,'Test One','fixture','https://localhost',ARRAY['https://localhost/return'],'open',true,'internal','local-app','encrypted fixture',now()+interval '30 days');")
         .execute(&f.state.pool).await.unwrap();
     sqlx::query("INSERT INTO grants(user_id,client_id) VALUES($1,'debug-child'),($1,'partner')")
         .bind(uid)

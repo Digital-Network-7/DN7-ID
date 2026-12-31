@@ -84,13 +84,13 @@ async fn browser_internal_login_and_confirmed_logout() {
     let mut user = f.system_admin().await;
     let site = Site::register(
         &mut user,
-        json!({"app_type":"internal","product":"DN7","name":"Drive","home":ORIGIN_APP,"icon":"https://cdn.dn7.cn/drive.png",
+        json!({"app_type":"internal","service_key":"drive","name":"Drive","home":ORIGIN_APP,"icon":"https://cdn.dn7.cn/drive.png",
       "callbacks":[format!("{ORIGIN_APP}/return")],"enabled":true}),
     )
     .await;
     let other = Site::register(
         &mut user,
-        json!({"app_type":"internal","product":"DN7","name":"Other","home":ORIGIN_APP,
+        json!({"app_type":"internal","service_key":"other","name":"Other","home":ORIGIN_APP,
       "callbacks":[format!("{ORIGIN_APP}/other")],"enabled":true}),
     )
     .await;

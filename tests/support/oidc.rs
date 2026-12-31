@@ -21,7 +21,7 @@ impl RelyingParty {
         let a = system_admin
             .post(
                 "admin/apps",
-                json!({"app_type":"internal","product":"测试","name":"One","policy":"open","enabled":true,
+                json!({"app_type":"internal","service_key":"one","name":"One","policy":"open","enabled":true,
             "home":"https://one.example.org/","callbacks":[CALLBACK],"logout_callbacks":[END],
             "backchannel_logout_uri":"https://one.example.org/events/logout"}),
                 200,

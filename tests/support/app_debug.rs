@@ -79,7 +79,15 @@ async fn internal_debug_credentials_are_separate_and_expire() {
         callback: callback.into(),
     };
     let list = admin.get("admin/apps", 200).await;
-    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["builtin"] == false)
+            .count(),
+        2
+    );
     assert!(!list.to_string().contains(secret));
     let revealed = admin
         .post(

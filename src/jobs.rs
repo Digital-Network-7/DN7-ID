@@ -298,7 +298,7 @@ async fn report(
     let (at, id) = batch.after.unzip();
     if p.view == "manual" {
         let items=sqlx::query_as("SELECT jsonb_build_object('id',id,'client_id',payload::jsonb->>'client_id',
-            'name',payload::jsonb->>'name','product',payload::jsonb->>'product','subject',payload::jsonb->>'subject',
+            'name',payload::jsonb->>'name','subject',payload::jsonb->>'subject',
             'at',created_at,'state',state,'kind',kind,'result',cleanup_result), (created_at,id) FROM outbox
             WHERE kind='account.removed' AND client_id IS NULL AND state IN ('waiting','failed')
             AND ($3::timestamptz IS NULL OR (created_at,id) > ($3,$4))

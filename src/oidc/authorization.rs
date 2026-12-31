@@ -347,7 +347,7 @@ async fn process(
         Ok(json!({"status":"denied","redirect":q.callback("error",reason,&issuer)?}))
     };
     let uri = Url::parse(&q.redirect_uri).map_err(|_| invalid_ticket())?;
-    let mut info = json!({"name":c.name,"product":c.product,"icon":c.icon,"description":c.description,
+    let mut info = json!({"name":c.name,"icon":c.icon,"description":c.description,
         "accent":c.accent,"app_type":c.app_type,"domain":uri.host_str(),
         "requires_email":c.required_scopes.iter().any(|v|v=="email")});
     if c.debug_parent.is_some() {

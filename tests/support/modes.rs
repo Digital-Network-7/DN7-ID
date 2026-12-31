@@ -1,7 +1,7 @@
 use super::*;
 
 fn app_config(name: &str) -> Value {
-    json!({"product":"站点接入测试","name":name,"home":format!("https://{name}.example.org/"),
+    json!({"name":name,"home":format!("https://{name}.example.org/"),
         "callbacks":[format!("https://{name}.example.org/return")],"policy":"open","enabled":true})
 }
 
@@ -21,6 +21,7 @@ async fn registration_modes_default_to_authorized_and_lock_the_sector() {
     assert_eq!(first["id"], result["id"]);
     let mut changed = first.clone();
     changed["app_type"] = json!("internal");
+    changed["service_key"] = changed["name"].clone();
     changed["required_scopes"] = json!([]);
     system_admin.post("admin/apps/preview", changed, 409).await;
     let mut renamed = first.clone();
@@ -52,13 +53,14 @@ async fn registration_modes_default_to_authorized_and_lock_the_sector() {
     }
     let mut own = app_config("home");
     own["app_type"] = json!("internal");
+    own["service_key"] = own["name"].clone();
     own["required_scopes"] = json!(["email"]);
     system_admin.post("admin/apps", own.clone(), 400).await;
     own["required_scopes"] = json!([]);
     own["logout_callbacks"] = json!(["https://home.example.org/logout"]);
     system_admin.post("admin/apps", own, 200).await;
     let list = system_admin.get("admin/apps", 200).await;
-    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert_eq!(list["items"].as_array().unwrap().len(), 3);
     assert_eq!(list["items"][0]["app_type"], "internal");
     f.close().await;
 }
@@ -241,6 +243,7 @@ impl Site {
 pub(super) async fn runtime_role_oidc(admin: &mut Browser) {
     let mut form = app_config("distribution");
     form["app_type"] = json!("internal");
+    form["service_key"] = form["name"].clone();
     let site = Site::register(admin, form).await;
     let callback = "https://localhost:8443/admin/oidc/callback";
     let credentials = admin
@@ -471,6 +474,7 @@ async fn internal_apps_keep_access_when_legacy_groups_change() {
         let mut form = app_config(policy);
         form["policy"] = json!(policy);
         form["app_type"] = json!("internal");
+        form["service_key"] = form["name"].clone();
         form["groups"] = json!([tester["id"]]);
         let app = Site::register(&mut admin, form).await;
         let code = app.approve(&mut user, "openid", None).await;
@@ -515,12 +519,14 @@ async fn live_groups_events_only_reach_current_internal_grants() {
         .unwrap();
     let mut form = app_config("hook");
     form["app_type"] = json!("internal");
+    form["service_key"] = form["name"].clone();
     form["webhook"] = json!("https://hook.example.org/events");
     let hook = Site::register(&mut admin, form).await;
     let mut retired = app_config("retired");
     retired["app_type"] = json!("internal");
+    retired["service_key"] = retired["name"].clone();
     let retired = Site::register(&mut admin, retired).await;
-    sqlx::query("INSERT INTO grants(user_id,client_id,revoked_at) SELECT $1,id,CASE WHEN id=$2 THEN now() END FROM clients")
+    sqlx::query("INSERT INTO grants(user_id,client_id,revoked_at) SELECT $1,id,CASE WHEN id=$2 THEN now() END FROM clients WHERE login_enabled")
         .bind(uid).bind(&retired.id).execute(&f.state.pool).await.unwrap();
     let group = roles::create(&mut admin, "开发人员").await;
     let changed = json!({"id":group["id"],"name":"开发团队"});
@@ -571,6 +577,7 @@ async fn sites() -> (Instance, Browser, Browser, Site, Site) {
     let mut admin = f.system_admin().await;
     let mut first = app_config("internal");
     first["app_type"] = json!("internal");
+    first["service_key"] = first["name"].clone();
     let own = Site::register(&mut admin, first).await;
     let site = Site::register(&mut admin, app_config("forum")).await;
     let mut user = f.browser();
@@ -1200,11 +1207,20 @@ async fn removed_migration_parameter_does_not_create_a_client() {
     admin.post("admin/apps/preview", target.clone(), 400).await;
     target["enabled"] = json!(false);
     target["app_type"] = json!("internal");
+    target["service_key"] = target["name"].clone();
     admin.post("admin/apps", target.clone(), 400).await;
     target["app_type"] = json!("authorized");
     admin.post("admin/apps", target, 400).await;
     let apps = admin.get("admin/apps", 200).await;
-    assert_eq!(apps["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        apps["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["builtin"] == false)
+            .count(),
+        2
+    );
     for app in apps["items"].as_array().unwrap() {
         assert!(app.get("environment").is_none());
         assert!(app.get("secret").is_none());
@@ -1575,19 +1591,23 @@ async fn group_events_ignore_legacy_rules_and_handle_expiration() {
     let two = roles::create(&mut admin, "内测用户").await["id"].clone();
     let mut config = app_config("any");
     config["app_type"] = json!("internal");
+    config["service_key"] = config["name"].clone();
     config["groups"] = json!([one, two]);
     config["policy"] = json!("any");
     let any = Site::register(&mut admin, config).await;
     let mut config = app_config("all");
     config["app_type"] = json!("internal");
+    config["service_key"] = config["name"].clone();
     config["groups"] = json!([one, two]);
     config["policy"] = json!("all");
     let all = Site::register(&mut admin, config).await;
-    sqlx::query("INSERT INTO grants(user_id,client_id) SELECT $1,id FROM clients")
-        .bind(uid)
-        .execute(&f.state.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO grants(user_id,client_id) SELECT $1,id FROM clients WHERE login_enabled",
+    )
+    .bind(uid)
+    .execute(&f.state.pool)
+    .await
+    .unwrap();
     let group = vec!["groups.changed"];
     for (id, remove) in [
         (&one, false),

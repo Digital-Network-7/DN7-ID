@@ -11,7 +11,7 @@ impl App {
         let app = system_admin
             .post(
                 "admin/apps",
-                json!({"product":"离线准入","name":name,"app_type":mode,"policy":"open",
+                json!({"service_key":if mode=="internal"{name}else{""},"name":name,"app_type":mode,"policy":"open",
                     "enabled":true,"home":format!("https://{name}.example.org/"),
                     "callbacks":[format!("https://{name}.example.org/return")]}),
                 200,

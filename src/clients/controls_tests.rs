@@ -6,13 +6,21 @@ fn obsolete_registration_fields_do_not_survive_into_previews() {
     let form: ClientForm = serde_json::from_value(input).unwrap();
     let serialized = serde_json::to_value(form).unwrap();
     assert!(serialized.get("environment").is_none());
+    assert!(serialized.get("product").is_none());
     assert!(serialized.get("migration_from").is_none());
 }
 
 fn form(mode: &str) -> ClientForm {
     ClientForm {
         name: "Console".into(),
-        product: "DN7".into(),
+        service: service::Settings {
+            service_key: if mode == "internal" {
+                "console".into()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        },
         app_type: mode.into(),
         home: "https://dist.example.org/".into(),
         callbacks: vec!["https://dist.example.org/return".into()],

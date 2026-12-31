@@ -372,7 +372,7 @@ async fn simultaneous_admin_removal_leaves_one_system_admin_and_both_keep_custom
         .execute(&f.state.pool)
         .await
         .unwrap();
-    let app=system_admin.post("admin/apps",json!({"app_type":"internal","product":"DN7","name":"管理员工具",
+    let app=system_admin.post("admin/apps",json!({"app_type":"internal","service_key":"roles","name":"管理员工具",
         "enabled":true,"policy":"open","home":"https://app.example.org/","callbacks":["https://app.example.org/end"]}),200).await;
     let cid = app["id"].as_str().unwrap();
     sqlx::query("INSERT INTO grants(user_id,client_id) VALUES(10001,$1),($2,$1)")

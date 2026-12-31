@@ -20,7 +20,7 @@ async fn sensitive_operations_have_a_separate_fixed_session_window() {
     person.post("admin/verify", json!({}), 403).await;
     let group = roles::create(&mut admin, "编辑").await;
     let member = json!({"id":group["id"],"user_id":id});
-    let app = json!({"app_type":"internal","product":"DN7","name":"Console",
+    let app = json!({"app_type":"internal","service_key":"console","name":"Console",
         "home":"https://app.example.org/","callbacks":["https://app.example.org/login"],
         "enabled":true,"policy":"open"});
     let reveal = json!({"id":id,"kind":"email"});
@@ -53,7 +53,10 @@ async fn sensitive_operations_have_a_separate_fixed_session_window() {
         let err = admin.post(path, body, 401).await;
         assert_eq!(err["error"], "admin_verification_required");
     }
-    assert_eq!(admin.get("admin/apps", 200).await["items"], json!([]));
+    assert_eq!(
+        admin.get("admin/apps", 200).await["items"][0]["builtin"],
+        true
+    );
     admin
         .post("admin/verify", json!({"password":PASSWORD}), 401)
         .await;

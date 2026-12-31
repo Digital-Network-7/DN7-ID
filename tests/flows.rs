@@ -241,7 +241,7 @@ async fn private_app_grant_and_revocation() {
     let group = roles::create(&mut admin, "运营组").await;
     let gid = group["id"].as_str().unwrap();
     let redirect = "https://dist.example.org/callback";
-    let spec = json!({"app_type":"internal","product":"分发服务","name":"管理端","environment":"production","policy":"any","groups":[gid],"enabled":true,"home":"https://dist.example.org/","callbacks":[redirect]});
+    let spec = json!({"app_type":"internal","service_key":"dist","name":"管理端","environment":"production","policy":"any","groups":[gid],"enabled":true,"home":"https://dist.example.org/","callbacks":[redirect]});
     let client = admin.post("admin/apps", spec.clone(), 200).await;
     let cid = client["id"].as_str().unwrap();
     let secret = client["secret"].as_str().unwrap();
@@ -581,7 +581,7 @@ async fn administration() {
         person.get("session", 200).await["user"]["nickname"],
         "新名字"
     );
-    let mut f1 = json!({"name":"站点","product":"下载","environment":"production","enabled":true,"policy":"open","home":"https://example.org","callbacks":["https://example.org/sso"]});
+    let mut f1 = json!({"name":"站点","environment":"production","enabled":true,"policy":"open","home":"https://example.org","callbacks":["https://example.org/sso"]});
     let c = admin.post("admin/apps", f1.clone(), 200).await;
     f1["id"] = c["id"].clone();
     f1["enabled"] = json!(false);
@@ -668,7 +668,7 @@ async fn pending_deletion_is_final_only_after_grace() {
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let client=admin.post("admin/apps",json!({"app_type":"internal","name":"销户回执","product":"文档","home":"https://notes.example.org/","callbacks":["https://notes.example.org/cb"],"policy":"open","enabled":true}),200).await;
+    let client=admin.post("admin/apps",json!({"app_type":"internal","name":"销户回执","service_key":"notes","home":"https://notes.example.org/","callbacks":["https://notes.example.org/cb"],"policy":"open","enabled":true}),200).await;
     let client_id = client["id"].as_str().unwrap();
     sqlx::query("INSERT INTO grants(user_id,client_id) VALUES($1,$2)")
         .bind(id)
@@ -1593,7 +1593,7 @@ async fn app_login(
     let app = admin
         .post(
             "admin/apps",
-            json!({"app_type":"internal","product":"DN7","name":name,"policy":"open","enabled":true,
+            json!({"app_type":"internal","service_key":name,"name":name,"policy":"open","enabled":true,
       "home":home,"callbacks":[callback],"logout_callbacks":[format!("{home}logged-out")]}),
             200,
         )
@@ -3003,7 +3003,7 @@ async fn internal_signup_returns_an_authorization_code_without_exposing_identity
         .post("admin/groups", json!({"name":"发布人"}), 200)
         .await;
     let callback = "https://portal.example.org/return";
-    let mut config = json!({"app_type":"internal","product":"DN7","name":"发布平台","policy":"any","groups":[group["id"]],"enabled":true,
+    let mut config = json!({"app_type":"internal","service_key":"publishing","name":"发布平台","policy":"any","groups":[group["id"]],"enabled":true,
         "home":"https://portal.example.org/","callbacks":[callback],"accent":"violet"});
     let client = admin.post("admin/apps", config.clone(), 200).await;
     let request = serde_urlencoded::to_string([
@@ -3101,3 +3101,6 @@ mod client_changes;
 
 #[path = "support/sdk_registry.rs"]
 mod sdk_registry;
+
+#[path = "support/applications.rs"]
+mod applications;

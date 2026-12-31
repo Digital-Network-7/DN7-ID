@@ -2,7 +2,7 @@ use super::*;
 
 async fn register(system_admin: &mut Browser, pool: &PgPool, name: &str, internal: bool) -> Value {
     let mut form = json!({
-        "name":name,"product":"DN7","app_type":if internal {"internal"} else {"authorized"},
+        "name":name,"service_key":if internal {name} else {""},"app_type":if internal {"internal"} else {"authorized"},
         "home":"https://app.example.org/","callbacks":["https://app.example.org/login"],
         "enabled":true,"policy":"any",
         "groups":[roles::administrator(system_admin).await["id"],roles::create(system_admin,name).await["id"]]

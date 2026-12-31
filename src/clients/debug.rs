@@ -120,9 +120,9 @@ async fn create(
     let id = format!("dn7_dev_{}", Uuid::new_v4().simple());
     let secret = opaque();
     sqlx::query(
-        "INSERT INTO clients(id,product,name,icon,accent,description,app_type,policy,
+        "INSERT INTO clients(id,name,icon,accent,description,app_type,policy,
                              home,callbacks,enabled,secret_hash,debug_parent,debug_until,debug_secret)
-         SELECT $2,product,name,icon,accent,description,'internal','open',
+         SELECT $2,name,icon,accent,description,'internal','open',
                 $3,$4,true,$5,id,now()+interval '30 days',$6
            FROM clients WHERE id=$1 AND app_type='internal' AND debug_parent IS NULL
          RETURNING id",
@@ -231,7 +231,7 @@ pub(super) async fn manage(
     s.lock_staff(&mut tx, &admin).await?;
     // Lock the parent before reading or creating the unique child. Never
     // accept the child ID itself as a management target.
-    sqlx::query("SELECT id FROM clients WHERE id=$1 AND app_type='internal' AND debug_parent IS NULL FOR UPDATE")
+    sqlx::query("SELECT id FROM clients WHERE id=$1 AND app_type='internal' AND NOT builtin AND debug_parent IS NULL FOR UPDATE")
         .bind(&id).fetch_optional(&mut *tx).await?.ok_or_else(denied)?;
     let current = sqlx::query_as::<_, Existing>(
         "SELECT id,callbacks,debug_until<=clock_timestamp() AS expired

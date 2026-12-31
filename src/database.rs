@@ -24,7 +24,15 @@ async fn upgrade(pool: &PgPool) -> Result<()> {
             "migration 0021 would open restricted internal applications. Check application-side access controls, then set DN7_CONFIRM_INTERNAL_ADMISSION=application-enforced for this migration only"
         );
     }
-    SCHEMA.run(pool).await?;
+    // Use one pinned owner connection. Only the new migration consumes this
+    // deployment-specific allowlist. No host names or secrets are compiled in.
+    let mut connection = pool.acquire().await?;
+    let application_keys = std::env::var("DN7_APPLICATION_KEYS").unwrap_or_else(|_| "{}".into());
+    sqlx::query("SELECT set_config('dn7.application_keys',$1,false)")
+        .bind(application_keys)
+        .execute(&mut *connection)
+        .await?;
+    SCHEMA.run(&mut *connection).await?;
     Ok(())
 }
 

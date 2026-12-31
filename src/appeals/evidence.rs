@@ -255,7 +255,7 @@ pub(super) async fn choices(s: &State, id: Option<i64>, verified: bool) -> Resul
            OR EXISTS(SELECT FROM audit WHERE user_id=$1 AND action='authorization'
                      AND target IN (c.id,d.id)) AS used
          FROM clients c LEFT JOIN clients d ON d.debug_parent=c.id
-         WHERE c.debug_parent IS NULL",
+         WHERE c.debug_parent IS NULL AND NOT c.builtin AND c.login_enabled",
     )
     .bind(id.unwrap_or(-1))
     .fetch_all(&s.pool)

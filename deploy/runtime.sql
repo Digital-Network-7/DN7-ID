@@ -18,7 +18,7 @@ BEGIN
     END LOOP;
 END
 $acl$;
-GRANT SELECT ON public._sqlx_migrations, public.live_clients, public.audit TO dn7_runtime;
+GRANT SELECT ON public.application_registry, public._sqlx_migrations, public.live_clients, public.audit TO dn7_runtime;
 GRANT INSERT(user_id,action,target,ip,detail) ON public.audit TO dn7_runtime;
 GRANT SELECT,INSERT,UPDATE,DELETE ON
     public.users, public.names, public.sessions, public.appeals, public.roles,

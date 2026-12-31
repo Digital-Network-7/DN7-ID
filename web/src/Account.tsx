@@ -1,3 +1,4 @@
+import { Delegations } from './Delegations'
 import {language,labels as uiLabels,snapshot,tr,UserFeedback} from './locale.ts'
 import {RegistrationMark} from './ui'
 import {Fragment, memo, useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode} from 'react'
@@ -318,7 +319,7 @@ export function Association({app,revoke}:{app:Row;revoke:(scope:string)=>void}){
  const internal=app.app_type==='internal'
  const approved:string[]=app.approved.filter((k:string)=>Object.hasOwn(grantLabels,k))
  return <div className="card association">
-   <Setting icon={<LayoutGrid/>} title={app.product+' · '+app.name} description={tr('关联于 ')+date(app.since,true)}
+   <Setting icon={<LayoutGrid/>} title={app.name} description={tr('关联于 ')+date(app.since,true)}
      action={<span className={'badge '+(app.active?'success':'')}>{app.active?tr('已关联'):tr('已暂停')}</span>}/>
    {internal?<Setting title={tr("基础账号信息")} description={tr("数字 ID、用户名、昵称、头像、邮箱验证状态、二次验证状态、全部有效身份组，以及是否为系统管理员")} action={tr("统一提供")}/>:
     <Setting title={tr("站点标识")} description={tr("用于识别本网站的账号")} action={tr("登录必需")}/>}
@@ -344,6 +345,7 @@ function Grants(){
     <div className="card empty"><LayoutGrid/>{type==='internal'?tr('暂无关联的内部应用'):tr('暂无已授权的应用')}</div>:
     data.items.map(app=><Association key={app.id} app={app} revoke={scope=>{action.clear();set({scope,client_id:app.id,name:app.name})}}/>)}
   <Pager page={page} more={data?.more} set={setPage}/>
+  {type==='internal'&&<Delegations/>}
   {target&&<Confirm title={whole?tr('撤销此应用的全部授权？'):tr('撤销资料授权？')} danger label={tr("确认撤销")} close={()=>set(undefined)} busy={action.busy} error={action.error}
     accept={()=>action.run(async()=>{
       await api('account/revoke',{client_id:target.client_id,scope:target.scope,confirm:true})

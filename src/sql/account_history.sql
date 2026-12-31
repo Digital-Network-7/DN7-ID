@@ -11,6 +11,8 @@ WITH history AS (
                WHEN 'authorization.switch' THEN '切换登录账号'
                WHEN 'authorization.denied' THEN '应用登录未完成'
                WHEN 'grant.revoked' THEN '撤销资料授权'
+               WHEN 'delegation.revoked' THEN '撤销委托'
+               WHEN 'delegation.authorized' THEN '重新授权'
                WHEN 'session.exit' THEN '远程退出设备'
                WHEN 'profile.username' THEN '修改用户名'
                WHEN 'profile.nickname' THEN '更新昵称'

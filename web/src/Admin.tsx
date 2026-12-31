@@ -300,7 +300,7 @@ function Groups({admin}:{admin:User}){
         <div className="group-uuid"><code>{role.id}</code><Clip text={role.id} subject=" UUID"/></div></div>
        {role.builtin?<span className="badge">{tr("内置身份组")}</span>:<div className="actions"><button className="text-btn" onClick={()=>open('edit')}>{tr("改名")}</button>
        <button className="icon negative" title={role.apps?tr('请先解除应用关联'):tr('删除')} disabled={!!role.apps} onClick={()=>open('delete')}><Trash2/></button></div>}</div>
-      <Setting title={tr("使用此组限制登录的应用")} description={members.data?.apps.map(a=>a.product+' · '+a.name).join(separator())||tr('暂无关联')}/>
+      <Setting title={tr("使用此组限制登录的应用")} description={members.data?.apps.map(a=>a.name).join(separator())||tr('暂无关联')}/>
       <div className="card-title"><h2>{tr("成员 ·")} {formatNumber(role.members)}</h2><button className="secondary" onClick={()=>open('add')}><UserRoundPlus/>{tr("添加成员")}</button></div>
       {!members.data?<Loading error={members.error} retry={members.reload}/>:members.data.items.length?members.data.items.map(row=>
       <Setting key={row.id} title={row.nickname+' · '+row.id}
@@ -378,7 +378,7 @@ function Jobs({tab}:{tab:string}){
    <div className="between"><h1>{manual?tr('注销处理'):tr('通知投递')}</h1><button className="secondary" onClick={reload}><RefreshCw/>{tr("刷新")}</button></div>
    {manual&&<p>{tr("授权应用不接收注销通知。请在对应网站按站点标识核对数据，完成处理后在这里登记结果。")}</p>}
    <AdminList source={source} empty={manual?tr('暂无待处理的注销任务'):tr('暂无记录')}>{items=>items.map(r=>manual?
-    <Setting key={r.id} title={r.product+' · '+r.name} description={date(r.at)+' · '+r.client_id} action={r.result==='failed'?tr('重新处理'):tr('核对并登记')} go={()=>{task.clear();set(r)}}/>:
+    <Setting key={r.id} title={r.name} description={date(r.at)+' · '+r.client_id} action={r.result==='failed'?tr('重新处理'):tr('核对并登记')} go={()=>{task.clear();set(r)}}/>:
     <Setting key={r.id} title={r.manual?tr('授权应用注销处理'):r.kind==='account.removed'?tr('注销数据处理'):r.kind==='notice'?tr('账号安全通知'):r.kind==='mail'?tr('验证邮件'):r.kind} description={date(r.at)+' · '+(r.client_id||tr('邮件服务'))+(r.manual?tr(' · 人工处理'):tr(' · 已尝试 ')+r.attempt+tr(' 次'))}
       action={<span className={'badge '+(r.state==='failed'?'warning':'')}>{outcomes[r.result]||(r.kind==='account.removed'&&r.state==='waiting'?tr('等待处理结果'):states[r.state]||r.state)}</span>}/>)}</AdminList>
   {item&&manual&&<Dialog title={tr("登记注销处理结果")} close={()=>set(undefined)}>
@@ -392,7 +392,7 @@ function Jobs({tab}:{tab:string}){
         toast(tr('已记录处理结果'))
       })
     }}>
-      <div><strong>{item.product} · {item.name}</strong><small>{item.client_id}</small></div>
+      <div><strong>{item.name}</strong><small>{item.client_id}</small></div>
       <div>{tr("站点标识")}<div className="client-code"><code>{item.subject}</code><Clip text={item.subject}/></div></div>
       <label className="field">{tr("处理结果")}<Select name="result" required defaultValue="">
         <option value="" disabled>{tr("请选择实际处理结果")}</option>

@@ -17,6 +17,7 @@ import './protection.css'
 import './mobile-shell.css'
 import './widget.css'
 
+const DelegationConfirmation=lazy(()=>import('./Delegations'))
 const Account=lazy(()=>import('./Account'))
 const Admin=lazy(()=>import('./Admin'))
 const Docs=lazy(()=>import('./Docs'))
@@ -54,6 +55,7 @@ function Page(){
   if(path==='/logout/confirm')return <EndSession/>
   if(['/terms','/privacy'].includes(path))return <Legal/>
   if(path==='/authorize')return <Authorize/>
+  if(path==='/delegate')return <DelegationConfirmation/>
   if(['/reset','/forgot','/appeal'].includes(path)) return <Auth/>
   const admin=path==='/admin'||path.startsWith('/admin/')
   if(!user)return <Auth next={admin||path.startsWith('/account')?path+search:undefined}/>

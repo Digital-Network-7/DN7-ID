@@ -11,7 +11,7 @@ const {Context}=await server.ssrLoadModule('/src/api.ts')
 const {ToastProvider}=await server.ssrLoadModule('/src/Toasts.tsx')
 const {default:Applications}=await server.ssrLoadModule('/src/Apps.tsx')
 const local=['https://localhost:8443/callback','https://192.168.0.12:8443/login']
-const demo={id:'dn7_example',name:'工具',app_type:'internal',product:'项目',enabled:true,home:'https://example.org',
+const demo={id:'dn7_example',name:'工具',app_type:'internal',service_key:'desk',enabled:true,home:'https://example.org',
   callbacks:['https://example.org/login'],icon:'https://example.org/tool.png',users:8,
   debug:{id:'dn7_developer',enabled:true,callbacks:local,expires_at:'2099-01-01T00:00:00Z'}}
 const external={...demo,id:'dn7_forum',app_type:'authorized',policy:'open',required_scopes:[],sector:'forum.example.org',debug:null}
@@ -302,4 +302,63 @@ test('the local secret disappears automatically a minute after explicit disclosu
   assert.match(text(dialog()),/revealed-on-demand/)
   await act(async()=>t.mock.timers.tick(60_001))
   assert.doesNotMatch(text(dialog()),/revealed-on-demand/)
+})
+
+test('service credentials and the directory use an immutable key without a product field',async t=>{
+  const {box,dialog,calls}=await mount(t,{...demo,can_call:true,manual_origins:['https://desk.dn7.cn'],protocol_version:3})
+  assert.match(text(box),/desk/)
+  await click(box,'编辑')
+  assert.doesNotMatch(text(dialog()),/所属产品/)
+  assert.ok(dialog().all('input').some(input=>input.value==='desk'&&(input.disabled)))
+  const advance=async()=>act(async()=>dialog().all('form')[0].fire('submit'))
+  await advance()
+  assert.match(text(dialog()),/服务配置/)
+  await advance()
+  await advance()
+  for(const [,body] of calls){
+    assert.equal(body.service_key,'desk')
+    assert.equal(body.protocol_version,3)
+    assert.deepEqual(body.manual_origins,['https://desk.dn7.cn'])
+    assert.equal(body.can_call,true)
+    assert.equal(body.can_provide,false)
+    assert.ok(!('product' in body))
+  }
+})
+test('managed ID cannot be disabled, deleted or assigned a client secret',async t=>{
+  const {box}=await mount(t,{...demo,builtin:true,service_key:'id',name:'DN7 ID',id:'dn7_identity'})
+  assert.doesNotMatch(text(box),/编辑|管理凭据|暂停应用|永久删除/)
+  assert.match(text(box),/管理实例/)
+})
+
+async function confirmationPage(t:TestContext,request:string) {
+  t.after(async()=>{await act(()=>root.unmount())})
+  const {body,doc}=setupHost(t)
+  Object.assign(globalThis,{location:{search:'?request='+request}})
+  t.after(()=>{Reflect.deleteProperty(globalThis,'location')})
+  const {default:Page}=await server.ssrLoadModule('/src/Delegations.tsx')
+  const calls:string[]=[]
+  t.mock.method(globalThis,'fetch',async(path:string,init:RequestInit)=>{
+    calls.push(String(init.method))
+    assert.ok(path.startsWith('/api/v1/account/delegations/confirmation'))
+    return Response.json(init.method==='GET'?{source:'Desk',target:'Drive',origin:'https://desk.dn7.cn'}:
+      {confirmed:JSON.parse(String(init.body)).confirm,origin:'https://desk.dn7.cn'})
+  })
+  const box=body.appendChild(doc.createElement('div'))
+  const root=createRoot(box as unknown as HTMLElement)
+  await act(async()=>root.render(h(ToastProvider,null,h(Context.Provider,{value:{session:{user:{id:10001}}}},h(Page)))))
+  return {box,calls}
+}
+test('confirmation never attempts to authorize a missing ticket',async t=>{
+  const {box,calls}=await confirmationPage(t,'bad')
+  assert.match(text(box),/重新发起授权/)
+  assert.deepEqual(calls,[])
+})
+test('confirmation needs an explicit choice and never posts on load',async t=>{
+  const {box,calls}=await confirmationPage(t,'z'.repeat(43))
+  assert.match(text(box),/Desk → Drive/)
+  assert.equal(text(box).includes('https://desk.dn7.cn'),true)
+  assert.deepEqual(calls,['GET'])
+  await click(box,'取消')
+  assert.deepEqual(calls,['GET','POST'])
+  assert.match(text(box),/已取消/)
 })

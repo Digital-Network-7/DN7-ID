@@ -1,3 +1,4 @@
+import { defaults, servicePayload, Identification, Endpoints, Instances } from './AppServices'
 import {AppCredentials,debugStatus} from './AppCredentials'
 import {formatNumber,UserFeedback,labels as uiLabels,separator,tr} from './locale.ts'
 import {Select} from './Select'
@@ -10,13 +11,13 @@ import { AppTypes, Clip, Confirm, Dialog, Field, Loading, Notice, Setting, Submi
 const policies:Record<string,string>=uiLabels({closed:'暂不开放',open:'所有登录用户',any:'满足任一身份组',all:'满足全部身份组'})
 const primarySteps=uiLabels(['基本信息','回调地址','确认配置'])
 const consentSteps=uiLabels(['基本信息','回调地址','准入规则','确认配置'])
-const actions:Record<string,string>=uiLabels({pause:'暂停应用',resume:'恢复应用',rotate:'轮换密钥',revoke:'吊销旧密钥',delete:'永久删除应用'})
+const actions:Record<string,string>=uiLabels({pause:'暂停应用',resume:'恢复应用',rotate:'轮换密钥',revoke:'吊销旧密钥',delete:'永久删除应用',emergency:'紧急撤销'})
 export function canEnable(policy:string,groups:string[]){
  return policy==='open'||(['any','all'].includes(policy)&&groups.length>0)
 }
 
 export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;close:()=>void}){
- const [data,set]=useState<Row>({app_type:'authorized',required_scopes:[],sector_identifier_uri:'',product:'',name:'',home:'',callbacks:[],icon:'',accent:'blue',webhook:'',description:'',policy:'closed',enabled:false,logout_callbacks:[],backchannel_logout_uri:'',groups:[],...initial})
+ const [data,set]=useState<Row>({app_type:'authorized',required_scopes:[],sector_identifier_uri:'',...defaults,name:'',home:'',callbacks:[],icon:'',accent:'blue',webhook:'',description:'',policy:'closed',enabled:false,logout_callbacks:[],backchannel_logout_uri:'',groups:[],...initial})
  const mode:AppType=data.app_type
  const external=mode==='authorized'
  const steps=external?consentSteps:primarySteps
@@ -44,10 +45,10 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
    const logout_callbacks=logoutUrls.split('\n').map(s=>s.trim()).filter(Boolean)
    // The app list also carries read-only counters and debug metadata.
    // Only send editable fields for the selected client type.
-   const {id,app_type,product,name,home,icon,accent,description,enabled,
+   const {id,app_type,name,home,icon,accent,description,enabled,
      policy,groups,required_scopes,sector_identifier_uri,webhook,backchannel_logout_uri}=data
-   const payload={id,app_type,product,name,home,icon,accent,description,enabled,callbacks,
-     ...(external?{policy,groups,required_scopes,sector_identifier_uri}:{logout_callbacks,webhook,backchannel_logout_uri})}
+   const payload={id,app_type,name,home,icon,accent,description,enabled,callbacks,
+     ...(external?{policy,groups,required_scopes,sector_identifier_uri}:{logout_callbacks,webhook,backchannel_logout_uri,...servicePayload(data)})}
    void task.run(async()=>{
      if(!review){preview(await api('admin/apps/preview',payload));next(previewAt+1);return}
      const result=await task.post('admin/apps',{...payload,preview:review.preview})
@@ -64,8 +65,8 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
        </Select>
        <small>{external?tr('用户确认资料范围，应用自行退出登录。'):tr('仅限可信的自有服务。应用会获得当前用户的全部有效身份组。退出会影响本浏览器的所有内部应用。')}{tr("创建后类型不可更改。")}</small>
       </label>
-      <div className="columns"><Field label={tr("所属产品")} {...props('product')} placeholder={tr("例如 DN7 Distribution")} required maxLength={64}/>
-      <Field label={tr("应用名称")} {...props('name')} placeholder={tr("例如 管理后台")} required maxLength={64}/></div>
+      <Field label={tr("应用名称")} {...props('name')} placeholder="DN7-Drive" required maxLength={64}/>
+      {!external&&<Identification data={data} patch={patch}/>}
       <Field label={tr("应用首页")} {...props('home')} placeholder="https://…" type="url" required/>
       <div className="columns">
         <Field label={tr("应用图标地址（选填）")} {...props('icon')} type="url"/>
@@ -74,12 +75,13 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
       <label className="field">{tr("授权用途说明")}<textarea {...props('description')} placeholder={tr("向用户说明应用如何使用账号资料")} maxLength={400} rows={3}/></label>
     </>}
     {step===1&&<>
-      <label className="field">{tr("登录回调地址")}<textarea rows={4} value={urls} required onChange={e=>{lines(e.target.value);preview(undefined)}} placeholder={tr("每行一个完整 HTTPS 地址")}/><small>{tr("最多 32 项，要求精确匹配，不支持通配符。")}</small></label>
+      <label className="field">{tr("登录回调地址")}<textarea rows={4} value={urls} required={external||data.login_enabled} onChange={e=>{lines(e.target.value);preview(undefined)}} placeholder={tr("每行一个完整 HTTPS 地址")}/><small>{tr("最多 32 项，要求精确匹配，不支持通配符。")}</small></label>
       {external?<><Field label={tr("标识域配置文件地址（选填）")} {...props('sector_identifier_uri')} type="url"
           placeholder="https://example.org/sector.json" hint={tr("回调涉及多个域名时必填。HTTPS 文件应列出全部登录回调地址，使用 JSON 数组。")}/>
         {initial.sector&&<p>{tr("已锁定站点标识域")} <code>{initial.sector}</code></p>}
         <p className="callout">{tr("只支持有后端的网站和 PKCE S256。请关闭自动登录跳转，并在网站本地处理退出。")}</p></>:<>
-      <p className="callout">{tr('登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。')}</p>
+      <Endpoints data={data} patch={patch}/>
+      {data.login_enabled&&<p className="callout">{tr('登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。')}</p>}
       <label className="field">{tr("退出回调地址（选填）")}<textarea rows={2} value={logoutUrls} onChange={e=>{changeLogoutUrls(e.target.value);preview(undefined)}} placeholder={tr("每行一个完整地址")}/><small>{tr("全域退出完成后可返回的地址，每行一项，最多 32 项。")}</small></label>
       <Field label={tr("后端退出通知地址（选填）")} {...props('backchannel_logout_uri')} type="url" hint={tr("用独立的 HTTPS 接口接收 OIDC 退出通知（logout_token）。")}/>
       <Field label={tr("事件通知地址（选填）")} {...props('webhook')} type="url" hint={tr("通过公网 HTTPS 接收签名通知。留空时，可由应用后端主动拉取。")}/>
@@ -99,12 +101,19 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
     </>}
     {step===previewAt&&<>
       <label className="check"><input type="checkbox" checked={data.enabled} disabled={external&&!canEnable(data.policy,data.groups)} onChange={e=>patch('enabled',e.target.checked)}/>{tr("启用应用")}</label>
-      <small>{external?tr('未配置有效准入规则时，所有账号都无法进入，包括系统管理员。'):tr('所有正常账号均可登录，应用负责检查业务权限。')}</small>
+      <small>{external?tr('未配置有效准入规则时，所有账号都无法进入，包括系统管理员。'):data.login_enabled?tr('所有正常账号均可登录，应用负责检查业务权限。'):tr('未开启用户登录。')}</small>
     </>}
     {review&&<div className="card inset">
-      <Setting icon={<AppWindow/>} title={data.product+' · '+data.name} description={data.enabled?(external?policies[data.policy]:tr('已启用')):tr('未启用')}/>
+      <Setting icon={<AppWindow/>} title={data.name} description={data.enabled?(external?policies[data.policy]:tr('已启用')):tr('未启用')}/>
       <Setting title={tr("应用类型")} description={appTypes[mode]}/>
-      {!external&&<Setting title={tr("身份组")} description={tr("全部有效身份组")}/>}
+      {!external&&<>
+        <Setting title={tr('服务标识')} description={data.service_key}/>
+        <Setting title={tr('服务配置')} description={[[data.login_enabled,tr('用户登录')],[data.can_call,tr('调用服务')],[data.can_provide,tr('提供服务')]].filter(([on])=>on).map(([,name])=>name).join(separator())||tr('未启用')}/>
+        {data.login_enabled&&<Setting title={tr("身份组")} description={tr("全部有效身份组")}/>}
+        {data.can_provide&&<Setting title={tr('服务 API 地址')} description={data.api_url||data.home}/>}
+        {(data.can_provide||data.can_call)&&<Setting title={tr('协议版本')} description={data.min_protocol_version+' – '+data.protocol_version}/>}
+        {data.source_verify_url&&<Setting title={tr('来源会话核验地址')} description={data.source_verify_url}/>}
+      </>}
       {external&&<Setting title={tr("登录必需资料")} description={data.required_scopes.map((k:string)=>grantLabels[k]).join(separator())||tr('仅站点标识')}/>}
       {external&&data.sector_identifier_uri&&<Setting title={tr("标识域配置文件")} description={data.sector_identifier_uri}/>}
       {external&&<><Setting title={tr("预计可访问用户")} action={String(review.eligible)+tr(' 人')}/>
@@ -146,15 +155,17 @@ function AppCard({app,edit,credentials,ask}:{
      </span>
      <div className="grow">
        <h2 id={name} title={app.name}><bdi>{app.name}</bdi></h2>
-       <small title={app.product}><bdi>{app.product}</bdi></small>
+       <small><bdi>{internal?app.service_key:app.sector}</bdi></small>
      </div>
      <span className={'badge '+(app.enabled?'success':'')}>{app.enabled?tr('已启用'):tr('已暂停')}</span>
      <details className="popup app-menu" ref={popup} onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();dismiss()}}}
        onBlur={e=>{if(e.relatedTarget&&e.relatedTarget instanceof Node&&!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}>
        <summary ref={menuButton} aria-label={tr('更多操作')} aria-describedby={name}><Ellipsis size={18}/></summary>
        <div className="dropdown">
-         <button onClick={()=>action(app.enabled?'pause':'resume')}>{app.enabled?<Pause/>:<Play/>}{app.enabled?tr('暂停应用'):tr('启用应用')}</button>
-         <button className="negative" onClick={()=>action('delete')}><Trash2/>{tr('永久删除')}</button>
+         {internal&&!app.builtin&&<button onClick={()=>action('instances')}><Laptop/>{tr('管理实例')}</button>}
+         {internal&&<button className="negative" onClick={()=>action('emergency')}><ShieldCheck/>{tr('紧急撤销')}</button>}
+         {!app.builtin&&<><button onClick={()=>action(app.enabled?'pause':'resume')}>{app.enabled?<Pause/>:<Play/>}{app.enabled?tr('暂停应用'):tr('启用应用')}</button>
+         <button className="negative" onClick={()=>action('delete')}><Trash2/>{tr('永久删除')}</button></>}
        </div>
      </details>
    </div>
@@ -164,13 +175,13 @@ function AppCard({app,edit,credentials,ask}:{
       <Clip text={id} subject="Client ID"/>
    </div>
    <div className="app-meta">
-     <span><UsersRound/>{formatNumber(app.users)} {tr('名用户')}</span>
+     {app.builtin?<span><ShieldCheck/>{tr("系统托管")}</span>:<><span><UsersRound/>{formatNumber(app.users)} {tr('名用户')}</span>
      <span><Route/>{formatNumber(app.callbacks.length)} {tr('个回调')}</span>
-     {internal?<span><Laptop/>{tr('本地调试')} · {debugStatus(app.debug)}</span>:<span><ShieldCheck/>{policies[app.policy]}</span>}
+     {internal?<span><Laptop/>{tr('本地调试')} · {debugStatus(app.debug)}</span>:<span><ShieldCheck/>{policies[app.policy]}</span>}</>}
    </div>
    <div className="app-card-actions">
-     <button className="secondary" aria-describedby={name} onClick={edit}><Pencil/>{tr('编辑')}</button>
-     <button className="secondary" aria-describedby={name} onClick={credentials}><KeyRound/>{tr('管理凭据')}</button>
+     {app.builtin?<button className="secondary" aria-describedby={name} onClick={()=>ask('instances')}><Laptop/>{tr('管理实例')}</button>:<><button className="secondary" aria-describedby={name} onClick={edit}><Pencil/>{tr('编辑')}</button>
+     <button className="secondary" aria-describedby={name} onClick={credentials}><KeyRound/>{tr('管理凭据')}</button></>}
    </div>
  </article>
 }
@@ -179,6 +190,7 @@ export default function Applications(){
  const [type,select]=useState<AppType>('internal')
  const visible=apps.data?.items.filter(app=>app.app_type===type)??[]
  const [edit,setEdit]=useState<Row>()
+ const [instances,showInstances]=useState<Row>()
  const [credentials,manage]=useState<string>()
  const selected=credentials&&apps.data?.items.find(app=>app.id===credentials)
  const [secret,showSecret]=useState<Row>()
@@ -192,15 +204,16 @@ export default function Applications(){
     if(result.secret||result.webhook_secret)showSecret(result)
     else toast(tr('应用设置已更新'))
  }
- function ask(app:Row,action:string){task.clear();setChange({app,action});setName('')}
+ function ask(app:Row,action:string){if(action==='instances'){showInstances(app);return}task.clear();setChange({app,action});setName('')}
  return <>
-  <div className="section-heading between"><div><h1>{tr("应用管理")}</h1><p>{type==='internal'?tr('所有正常账号均可登录，应用负责检查业务权限。'):tr("按应用类型管理登录凭据、准入规则和资料范围。")}</p></div>
+  <div className="section-heading between"><div><h1>{tr("应用管理")}</h1><p>{type==='internal'?tr('分别配置登录、调用服务和提供服务。业务权限由各应用管理。'):tr("按应用类型管理登录凭据、准入规则和资料范围。")}</p></div>
     <button className="primary" onClick={()=>setEdit({app_type:type})}><Plus/>{tr("创建应用")}</button>
   </div>
   <AppTypes value={type} change={select}/>
   {!apps.data?<Loading error={apps.error} retry={apps.reload}/>:!visible.length?<div className="card empty"><AppWindow/>{tr("暂无")}{appTypes[type]}{tr("。创建应用后会在这里显示。")}</div>:
    <div className="app-grid">{visible.map(app=><AppCard app={app} key={app.id} edit={()=>setEdit(app)}
       credentials={()=>manage(app.id)} ask={action=>ask(app,action)}/>)}</div>}
+   {instances&&<Instances app={instances} close={()=>showInstances(undefined)}/>}
    {selected&&<AppCredentials key={selected.id} app={selected} close={()=>manage(undefined)} reload={apps.reload}
       ask={action=>ask(selected,action)}/>}
    {edit&&<AppForm initial={edit} save={done} close={()=>setEdit(undefined)}/>}
@@ -211,14 +224,14 @@ export default function Applications(){
        <div className="client-code"><code>{secret[k]}</code><Clip text={secret[k]}/></div></div>)}
        <button className="primary" onClick={()=>showSecret(undefined)}>{tr("已安全保存")}</button></div>
    </Dialog>}
-   {change&&<Confirm title={actions[change.action]} close={()=>{if(!task.busy)setChange(undefined)}} label={actions[change.action]} danger={['delete','pause','revoke'].includes(change.action)} busy={task.busy} error={task.error}
+   {change&&<Confirm title={actions[change.action]} close={()=>{if(!task.busy)setChange(undefined)}} label={actions[change.action]} danger={['delete','pause','revoke','emergency'].includes(change.action)} busy={task.busy} error={task.error}
      accept={()=>task.run(async()=>{
-       if(change.action==='delete'&&name!==change.app.name)throw new UserFeedback(tr('请输入完整应用名称'))
+       if(['delete','emergency'].includes(change.action)&&name!==change.app.name)throw new UserFeedback(tr('请输入完整应用名称'))
        const result=await task.post('admin/apps/change',{id:change.app.id,action:change.action,confirm:true,name})
        if(result)done(result)
      })}>
-      <p>{change.app.name} · {({pause:tr('将立即停止本应用的登录与授权。'),resume:change.app.app_type==='internal'?tr('所有正常账号均可登录，应用负责检查业务权限。'):tr('将按保存的准入规则重新鉴权。'),delete:tr('永久删除接入配置，无法恢复。应用本身的业务数据由应用管理。'),revoke:tr('旧密钥将立即失效。'),rotate:tr('新密钥只显示一次。旧密钥最多再保留一小时。')} as Record<string,string>)[change.action]}</p>
-      {change.action==='delete'&&<Field label={tr("再次输入应用名称")} value={name} onChange={e=>setName(e.target.value)}/>}
+      <p>{change.app.name} · {({emergency:change.app.builtin?tr('立即使已签发的应用令牌失效。'):tr('立即更换凭据、停用调试并撤销现有令牌和授权。此操作无法撤销。'),pause:tr('将立即停止本应用的登录与授权。'),resume:change.app.app_type==='internal'?tr('所有正常账号均可登录，应用负责检查业务权限。'):tr('将按保存的准入规则重新鉴权。'),delete:tr('永久删除接入配置，无法恢复。应用本身的业务数据由应用管理。'),revoke:tr('旧密钥将立即失效。'),rotate:tr('新密钥只显示一次。旧密钥最多再保留一小时。')} as Record<string,string>)[change.action]}</p>
+      {['delete','emergency'].includes(change.action)&&<Field label={tr("再次输入应用名称")} value={name} onChange={e=>setName(e.target.value)}/>}
    </Confirm>}
    {task.verification}
  </>

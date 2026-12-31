@@ -54,7 +54,7 @@ function AppTile({app}:{app:Row}){
 }
 export function AppIdentity({app}:{app:Row}){
   return <div className="app-id destination"><AppTile app={app}/>
-    <div className="grow">{app.debug&&<strong className="debug-warning">{tr("本地调试")}</strong>}<strong>{app.name}</strong><small>{app.product} · {app.app_type==='internal'?tr('内部应用'):tr('授权应用')}</small>
+    <div className="grow">{app.debug&&<strong className="debug-warning">{tr("本地调试")}</strong>}<strong>{app.name}</strong><small>{app.app_type==='internal'?tr('内部应用'):tr('授权应用')}</small>
       {app.domain&&<bdi dir="ltr">{app.domain}</bdi>}</div></div>
 }
 

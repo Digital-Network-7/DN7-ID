@@ -422,7 +422,16 @@ async fn mailbox_verification_login_step_and_password_recovery() {
             200,
         )
         .await;
-    let proof_data = json!({"ticket":draft["ticket"],"passwords":[PASSWORD],"prior_email":first,"month":&registered["user"]["created_at"].as_str().unwrap()[..7],"recovery_code":issued["codes"][0]});
+    // The appeal form explicitly asks for the Beijing registration month.
+    // A UTC timestamp prefix is the previous month for eight hours at rollover.
+    let registered_at =
+        chrono::DateTime::parse_from_rfc3339(registered["user"]["created_at"].as_str().unwrap())
+            .unwrap();
+    let month = registered_at
+        .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
+        .format("%Y-%m")
+        .to_string();
+    let proof_data = json!({"ticket":draft["ticket"],"passwords":[PASSWORD],"prior_email":first,"month":month,"recovery_code":issued["codes"][0]});
     let prepared = b
         .post("auth/appeal/evidence", proof_data.clone(), 200)
         .await;
@@ -456,6 +465,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
     assert_eq!(view["state"], "pending");
     assert_eq!(view["proof"], "code");
     assert_eq!(view["evidence"]["apps"]["score"], 20);
+    assert_eq!(view["evidence"]["month"]["score"], 10);
     assert_eq!(view["score"], view["possible"]);
     assert!(!view.to_string().contains(PASSWORD));
     assert!(

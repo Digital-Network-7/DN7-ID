@@ -3119,3 +3119,6 @@ mod app_tokens;
 
 #[path = "support/delegations.rs"]
 mod delegations;
+
+#[path = "support/protocol.rs"]
+mod contracts;

@@ -1,0 +1,366 @@
+[
+  {
+    "schema": "Service",
+    "body": {
+      "application_id": "app_drive_example",
+      "service_key": "drive",
+      "name": "DN7-Drive",
+      "builtin": false,
+      "icon": null,
+      "description": "Drive example",
+      "home": "https://drive.example/",
+      "api_url": "https://drive.example/api",
+      "login_enabled": true,
+      "can_call": false,
+      "can_provide": true,
+      "status": "enabled",
+      "protocol_version": 2,
+      "min_protocol_version": 1,
+      "capabilities": [
+        "storage"
+      ],
+      "security_version": 1,
+      "version": 3,
+      "updated_at": "2027-01-01T00:00:00Z",
+      "resource": "urn:dn7:app:prod:app_drive_example",
+      "environment": "production"
+    }
+  },
+  {
+    "schema": "Origin",
+    "body": {
+      "application_id": "app_desk_example",
+      "origin": "https://desk.example"
+    }
+  },
+  {
+    "schema": "Stamp",
+    "body": {
+      "cursor": 11,
+      "floor_cursor": 0,
+      "directory_version": 9,
+      "security_version": 11,
+      "verified_at": "2027-01-01T00:00:00Z",
+      "poll_after": 300,
+      "offline_max_age": 86400
+    }
+  },
+  {
+    "schema": "Snapshot",
+    "body": {
+      "cursor": 11,
+      "floor_cursor": 0,
+      "directory_version": 9,
+      "security_version": 11,
+      "verified_at": "2027-01-01T00:00:00Z",
+      "poll_after": 300,
+      "offline_max_age": 86400,
+      "items": [
+        {
+          "application_id": "app_drive_example",
+          "service_key": "drive",
+          "name": "DN7-Drive",
+          "builtin": false,
+          "icon": null,
+          "description": "Drive example",
+          "home": "https://drive.example/",
+          "api_url": "https://drive.example/api",
+          "login_enabled": true,
+          "can_call": false,
+          "can_provide": true,
+          "status": "enabled",
+          "protocol_version": 2,
+          "min_protocol_version": 1,
+          "capabilities": [
+            "storage"
+          ],
+          "security_version": 1,
+          "version": 3,
+          "updated_at": "2027-01-01T00:00:00Z",
+          "resource": "urn:dn7:app:prod:app_drive_example",
+          "environment": "production"
+        }
+      ],
+      "deleted": [
+        {
+          "application_id": "app_retired_example",
+          "service_key": "retired",
+          "deleted_at": "2027-01-01T00:00:00Z"
+        }
+      ],
+      "revoked_instances": [
+        {
+          "application_id": "app_desk_example",
+          "instance_id": "00000000-0000-4000-8000-000000000003",
+          "jkt": "EXAMPLE-THUMBPRINT-ONLY",
+          "revoked_at": "2027-01-01T00:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "schema": "Events",
+    "body": {
+      "cursor": 11,
+      "floor_cursor": 0,
+      "directory_version": 9,
+      "security_version": 11,
+      "verified_at": "2027-01-01T00:00:00Z",
+      "poll_after": 300,
+      "offline_max_age": 86400,
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000019",
+          "type": "application.updated",
+          "application_id": "app_desk_example",
+          "at": "2027-01-01T00:00:00Z",
+          "cursor": 9,
+          "topic": "applications.changed",
+          "data": {
+            "version": 4,
+            "min_protocol_version": 1,
+            "security_version": 1
+          }
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000020",
+          "type": "application.instance_revoked",
+          "application_id": "app_desk_example",
+          "at": "2027-01-01T00:00:00Z",
+          "cursor": 10,
+          "topic": "applications.changed",
+          "data": {
+            "instance_id": "00000000-0000-4000-8000-000000000003",
+            "jkt": "EXAMPLE-THUMBPRINT-ONLY"
+          }
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000021",
+          "type": "delegation.revoked",
+          "application_id": "app_desk_example",
+          "at": "2027-01-01T00:00:00Z",
+          "cursor": 11,
+          "topic": "delegations.changed",
+          "data": {
+            "delegation_id": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ],
+      "more": false
+    }
+  },
+  {
+    "schema": "Ack",
+    "body": {
+      "event_id": "00000000-0000-4000-8000-000000000019"
+    }
+  },
+  {
+    "schema": "TokenRequest",
+    "body": {
+      "grant_type": "client_credentials",
+      "resource": "urn:dn7:app:prod:app_drive_example",
+      "protocol_version": 1,
+      "instance_name": "example"
+    }
+  },
+  {
+    "schema": "TokenResponse",
+    "body": {
+      "token_type": "DPoP",
+      "access_token": "EXAMPLE-ONLY",
+      "expires_in": 86400,
+      "resource": "urn:dn7:app:prod:app_drive_example",
+      "instance_id": "00000000-0000-4000-8000-000000000003",
+      "renew_after": 82800
+    }
+  },
+  {
+    "schema": "TokenClaims",
+    "body": {
+      "iss": "https://identity.example",
+      "sub": "app_desk_example",
+      "application_id": "app_desk_example",
+      "client_id": "app_desk_example",
+      "aud": "urn:dn7:app:prod:app_drive_example",
+      "iat": 1798761600,
+      "exp": 1798848000,
+      "jti": "00000000-0000-4000-8000-000000000004",
+      "environment": "production",
+      "instance_id": "00000000-0000-4000-8000-000000000003",
+      "cnf": {
+        "jkt": "EXAMPLE-THUMBPRINT-ONLY"
+      },
+      "protocol_version": 1,
+      "security_version": 1,
+      "target_security_version": 1,
+      "credential_version": 1,
+      "target_credential_version": 1,
+      "target_client_id": "app_drive_example"
+    }
+  },
+  {
+    "schema": "TokenStatus",
+    "body": {
+      "iss": "https://identity.example",
+      "sub": "app_desk_example",
+      "application_id": "app_desk_example",
+      "client_id": "app_desk_example",
+      "aud": "urn:dn7:app:prod:app_drive_example",
+      "iat": 1798761600,
+      "exp": 1798848000,
+      "jti": "00000000-0000-4000-8000-000000000004",
+      "environment": "production",
+      "instance_id": "00000000-0000-4000-8000-000000000003",
+      "cnf": {
+        "jkt": "EXAMPLE-THUMBPRINT-ONLY"
+      },
+      "protocol_version": 1,
+      "security_version": 1,
+      "target_security_version": 1,
+      "credential_version": 1,
+      "target_credential_version": 1,
+      "target_client_id": "app_drive_example",
+      "active": true
+    }
+  },
+  {
+    "schema": "Start",
+    "body": {
+      "source_session_id": "session-example-01",
+      "session_version": 1,
+      "origin": "https://desk.example",
+      "target_id": "app_drive_example",
+      "access_token": "EXAMPLE-ONLY",
+      "code_challenge": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "protocol_version": 1
+    }
+  },
+  {
+    "schema": "Grant",
+    "body": {
+      "code": "EXAMPLE-ONLY",
+      "expires_in": 60
+    }
+  },
+  {
+    "schema": "Exchange",
+    "body": {
+      "code": "EXAMPLE-ONLY",
+      "application_id": "app_desk_example",
+      "origin": "https://desk.example",
+      "code_verifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+    }
+  },
+  {
+    "schema": "Inspect",
+    "body": {
+      "application_id": "app_desk_example",
+      "origin": "https://desk.example",
+      "delegation_id": "00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "schema": "Delegated",
+    "body": {
+      "active": true,
+      "delegation_id": "00000000-0000-4000-8000-000000000001",
+      "user_id": 12345,
+      "application_id": "app_desk_example",
+      "origin": "https://desk.example",
+      "target_id": "app_drive_example",
+      "environment": "production",
+      "expires_at": "2027-01-01T00:15:00Z",
+      "protocol_version": 1
+    }
+  },
+  {
+    "schema": "SessionCheck",
+    "body": {
+      "iss": "https://identity.example",
+      "aud": "app_desk_example",
+      "iat": 1798761600,
+      "exp": 1798761620,
+      "jti": "nonce-example",
+      "sub": "12345",
+      "source_session_id": "session-example-01",
+      "session_version": 1,
+      "target_id": "app_drive_example",
+      "environment": "production",
+      "htu": "https://desk.example/api/dn7/session/verify",
+      "htm": "POST"
+    }
+  },
+  {
+    "schema": "SessionResult",
+    "body": {
+      "active": true,
+      "request_id": "nonce-example",
+      "session_version": 1
+    }
+  },
+  {
+    "schema": "DelegationStatus",
+    "body": {
+      "active": false
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 400,
+    "body": {
+      "error": "invalid_dpop_proof"
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 401,
+    "body": {
+      "error": "invalid_client"
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 403,
+    "body": {
+      "error": "delegation_revoked"
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 403,
+    "body": {
+      "error": "delegation_expired"
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 409,
+    "body": {
+      "error": "snapshot_required"
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 409,
+    "body": {
+      "error": "protocol_incompatible",
+      "min_protocol_version": 2,
+      "protocol_version": 3
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 429,
+    "body": {
+      "error": "rate_limited"
+    }
+  },
+  {
+    "schema": "Error",
+    "status": 503,
+    "body": {
+      "error": "unavailable"
+    }
+  }
+]

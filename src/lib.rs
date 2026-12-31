@@ -18,6 +18,7 @@ mod oidc;
 mod outbound;
 mod pagination;
 mod protection;
+mod protocol;
 use protection::{PasswordPool, WATCH_LIFE, fresh_watch, network, network_of, source};
 #[cfg(test)]
 mod protection_tests;
@@ -377,6 +378,7 @@ pub fn app(st: State) -> Router {
         .fallback(ServeFile::new(format!("{}/index.html", st.cfg.assets)));
     Router::new()
         .route("/healthz", get(health))
+        .route("/protocol/v1/{name}", get(protocol::asset))
         .merge(oidc::routes())
         .merge(registry::routes())
         .nest(
@@ -400,7 +402,8 @@ pub fn app(st: State) -> Router {
             let mut files = files.clone();
             async move {
                 let path = req.uri().path();
-                if path.starts_with("/sdk/")
+                if path.starts_with("/protocol/")
+                    || path.starts_with("/sdk/")
                     || path.starts_with("/api/")
                     || path.starts_with("/oauth/")
                     || path.starts_with("/oidc/")

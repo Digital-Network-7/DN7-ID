@@ -2,6 +2,10 @@
 
 [接入指南](应用接入指南.md) · [接口索引](接口索引.md) · [在线文档](https://id.dn7.cn/docs?type=internal) · [浏览器源代码](../sdk/browser/index.ts) · [Rust SDK](../sdk/rust) · [Rust 后端示例](../examples/dn7-internal.rs)
 
+## 应用身份与用户委托
+
+本页对应 DN7-ID 同步发布的登录 SDK。跨应用服务采用[独立 HTTP 协议](protocol/application-identity.md)。另见[服务发现](protocol/service-discovery.md)、[委托](protocol/user-delegation.md)、[事件流](protocol/application-events.md)和[迁移说明](protocol/migration-0.1.14.md)。不要用登录 SDK 的用户访问令牌访问其他服务。
+
 ## 版本和安装
 
 浏览器端强制使用 [DN7 ID 在线 SDK](https://id.dn7.cn/dn7-id.js)，运行时仅提供当前版本。版本号与身份服务同步。旧协议请求会被拒绝，已打开的旧页面需刷新。后端推荐使用 [Rust SDK](../sdk/rust)，仍可独立实现下文的应用协议。已有后端可以固定满足需求的历史版本。参见 [Drive 和 Distribution 迁移清单](内部应用迁移.md)。
@@ -29,7 +33,7 @@ index = "sparse+https://id.dn7.cn/sdk/cargo/"
 ```toml
 # Cargo.toml
 [dependencies]
-dn7-id-sdk = { registry = "dn7", version = "=0.1.13", features = ["axum"] }
+dn7-id-sdk = { registry = "dn7", version = "=0.1.14", features = ["axum"] }
 ```
 
 使用 Rust 1.90 及以上版本，无需 Axum 时省略 features。历史后端版本保留在只读索引。此地址不接受发布或管理请求。无需 crates.io 上的同名包、npm 包或额外凭据。

@@ -92,7 +92,14 @@ test('visitors can use both integration guides without an account or admin conte
  const own=render('internal'),site=render('authorized')
  const inline=renderToStaticMarkup(createElement(Guide,{type:'internal',origin:'https://id.example.org',embedded:true}))
  assert.match(own,/前往 DN7 ID/)
- assert.equal((own.match(/data-guide-section=/g)??[]).length,10)
+ assert.equal((own.match(/data-guide-section=/g)??[]).length,11)
+ assert.ok(own.includes('应用身份与用户委托'))
+ assert.ok(!site.includes('应用身份与用户委托'))
+ for(const file of ['openapi.json','application-identity.md','user-delegation.md','application-events.md','service-discovery.md','examples.json','migration-0.1.14.md']){
+   const href='/protocol/v1/'+file
+   assert.ok(own.includes(href)&&inline.includes(href),href)
+   assert.ok(!site.includes(href))
+ }
  for(const label of ['DN7ID.logout','dn7-id.d.ts','dn7-id-sdk','sparse+https://id.dn7.cn/sdk/cargo/','初始化代码','session_changed','logoutTag','logout_tag','retryLogout','ProfileUpdated','DN7ID.react','DN7ID.custom','DN7 Verify','React','Rust','ui=custom','/api/v1/auth/direct','/.well-known/webauthn','confirmLocal','official_required']){
    assert.ok(own.includes(label),label)
    assert.ok(!site.includes(label),label)

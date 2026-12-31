@@ -1,0 +1,2954 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DN7-ID 应用身份与用户委托",
+    "version": "0.1.14",
+    "description": "v1 新增协议。内部应用由后端认证。原有 OIDC 及账户接口沿用独立文档。"
+  },
+  "servers": [
+    {
+      "url": "https://id.dn7.cn"
+    }
+  ],
+  "paths": {
+    "/api/v1/app/applications": {
+      "get": {
+        "operationId": "listApplications",
+        "summary": "正式凭据读取完整服务目录",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Directory"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/app/applications/{id}": {
+      "get": {
+        "operationId": "findApplication",
+        "summary": "按正式 Application ID 查询对应环境的服务",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Service"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/app/applications/by-key/{key}": {
+      "get": {
+        "operationId": "findService",
+        "summary": "按 service_key 查询对应环境的服务",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Service"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/app/state": {
+      "get": {
+        "operationId": "applicationState",
+        "summary": "正式环境轻量核对",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stamp"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/app/state/snapshot": {
+      "get": {
+        "operationId": "securitySnapshot",
+        "summary": "正式环境全量目录、安全状态和撤销快照",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/app/origins/check": {
+      "post": {
+        "operationId": "checkOrigin",
+        "summary": "核对来源应用的精确浏览器 Origin",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Allowed"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Origin"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/events": {
+      "get": {
+        "operationId": "pullApplicationEvents",
+        "summary": "补拉有权接收的应用事件",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Events"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/app/events/ack": {
+      "post": {
+        "operationId": "ackApplicationEvent",
+        "summary": "幂等确认应用事件",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Ack"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/token": {
+      "post": {
+        "operationId": "issueApplicationToken",
+        "summary": "为单个实例和目标注册或续领应用令牌",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "DPoP",
+            "in": "header",
+            "required": true,
+            "description": "Fresh ES256 dpop+jwt for this POST.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/token/introspect": {
+      "post": {
+        "operationId": "introspectApplicationToken",
+        "summary": "目标服务在线核验应用令牌",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Token"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/instances/retire": {
+      "post": {
+        "operationId": "retireInstance",
+        "summary": "当前实例自行退役",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "DPoP",
+            "in": "header",
+            "required": true,
+            "description": "Fresh ES256 dpop+jwt for this POST.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Instance"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/apps/{id}/instances": {
+      "get": {
+        "operationId": "listInstances",
+        "summary": "系统管理员查看实例",
+        "security": [
+          {
+            "IDSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Instances"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/apps/instances/revoke": {
+      "post": {
+        "operationId": "revokeInstance",
+        "summary": "系统管理员近期复核后撤销实例",
+        "security": [
+          {
+            "IDSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-DN7-Request",
+            "in": "header",
+            "required": true,
+            "description": "Same-origin page request",
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Exact DN7 ID origin",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeInstance"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/delegations/create": {
+      "post": {
+        "operationId": "startDelegation",
+        "summary": "来源应用申请一次性委托凭据",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Grant"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Start"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/delegations/exchange": {
+      "post": {
+        "operationId": "exchangeDelegation",
+        "summary": "指定目标兑换并建立独立会话",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Delegated"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Exchange"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/delegations/introspect": {
+      "post": {
+        "operationId": "introspectDelegation",
+        "summary": "指定目标在真实业务请求内核验委托",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelegationStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Inspect"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/delegations/revoke": {
+      "post": {
+        "operationId": "endDelegation",
+        "summary": "目标结束单个委托会话",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Inspect"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/delegations/revoke-session": {
+      "post": {
+        "operationId": "endSourceSession",
+        "summary": "来源结束本地登录版本及其全部委托",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceSession"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/app/delegations/authorize": {
+      "post": {
+        "operationId": "requestConsent",
+        "summary": "用户主动请求恢复授权后获取官方确认地址",
+        "security": [
+          {
+            "ClientBasic": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Approval"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Start"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/account/delegations": {
+      "get": {
+        "operationId": "myDelegations",
+        "summary": "查看本人委托关系",
+        "security": [
+          {
+            "IDSession": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Links"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/account/delegations/revoke": {
+      "post": {
+        "operationId": "blockDelegation",
+        "summary": "本人撤销此关系的所有设备委托",
+        "security": [
+          {
+            "IDSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-DN7-Request",
+            "in": "header",
+            "required": true,
+            "description": "Same-origin page request",
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Exact DN7 ID origin",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Link"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/account/delegations/confirmation": {
+      "get": {
+        "operationId": "consentPreview",
+        "summary": "本人在原登录会话中预览恢复授权",
+        "security": [
+          {
+            "IDSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "post": {
+        "operationId": "consentDecision",
+        "summary": "本人确认或取消恢复授权",
+        "security": [
+          {
+            "IDSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-DN7-Request",
+            "in": "header",
+            "required": true,
+            "description": "Same-origin page request",
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Exact DN7 ID origin",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decision"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Confirmation"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ClientBasic": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "Client ID and Client Secret, backend only"
+      },
+      "IDSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-dn7_session",
+        "description": "Browser-managed ID session. System administrator required for /admin."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "error_description": {
+            "type": "string"
+          },
+          "min_protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": true
+      },
+      "Ok": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "Stamp": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "floor_cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "directory_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "security_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "poll_after": {
+            "type": "integer",
+            "format": "int64",
+            "const": 300
+          },
+          "offline_max_age": {
+            "type": "integer",
+            "format": "int64",
+            "const": 86400
+          }
+        },
+        "required": [
+          "cursor",
+          "floor_cursor",
+          "directory_version",
+          "security_version",
+          "verified_at",
+          "poll_after",
+          "offline_max_age"
+        ],
+        "additionalProperties": false
+      },
+      "Service": {
+        "type": "object",
+        "properties": {
+          "application_id": {
+            "type": "string"
+          },
+          "service_key": {
+            "type": "string",
+            "pattern": "^(id|[a-z][a-z0-9-]{2,31})$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "builtin": {
+            "type": "boolean"
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "home": {
+            "type": "string"
+          },
+          "api_url": {
+            "type": "string"
+          },
+          "login_enabled": {
+            "type": "boolean"
+          },
+          "can_call": {
+            "type": "boolean"
+          },
+          "can_provide": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "enabled",
+              "disabled"
+            ]
+          },
+          "protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "min_protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "security_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "production",
+              "debug"
+            ]
+          }
+        },
+        "required": [
+          "application_id",
+          "service_key",
+          "name",
+          "builtin",
+          "icon",
+          "description",
+          "home",
+          "api_url",
+          "login_enabled",
+          "can_call",
+          "can_provide",
+          "status",
+          "protocol_version",
+          "min_protocol_version",
+          "capabilities",
+          "security_version",
+          "version",
+          "updated_at",
+          "resource",
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "Directory": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "floor_cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "directory_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "security_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "poll_after": {
+            "type": "integer",
+            "format": "int64",
+            "const": 300
+          },
+          "offline_max_age": {
+            "type": "integer",
+            "format": "int64",
+            "const": 86400
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Service"
+            }
+          }
+        },
+        "required": [
+          "cursor",
+          "floor_cursor",
+          "directory_version",
+          "security_version",
+          "verified_at",
+          "poll_after",
+          "offline_max_age",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "floor_cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "directory_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "security_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "poll_after": {
+            "type": "integer",
+            "format": "int64",
+            "const": 300
+          },
+          "offline_max_age": {
+            "type": "integer",
+            "format": "int64",
+            "const": 86400
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Service"
+            }
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "application_id": {
+                  "type": "string"
+                },
+                "service_key": {
+                  "type": "string"
+                },
+                "deleted_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "application_id",
+                "service_key",
+                "deleted_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "revoked_instances": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "application_id": {
+                  "type": "string"
+                },
+                "instance_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "jkt": {
+                  "type": "string"
+                },
+                "revoked_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "application_id",
+                "instance_id",
+                "jkt",
+                "revoked_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "cursor",
+          "floor_cursor",
+          "directory_version",
+          "security_version",
+          "verified_at",
+          "poll_after",
+          "offline_max_age",
+          "items",
+          "deleted",
+          "revoked_instances"
+        ],
+        "additionalProperties": false
+      },
+      "Origin": {
+        "type": "object",
+        "properties": {
+          "application_id": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "application_id",
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      "Allowed": {
+        "type": "object",
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "additionalProperties": false
+      },
+      "Ack": {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "event_id"
+        ],
+        "additionalProperties": false
+      },
+      "ApplicationEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "application.created",
+              "application.updated",
+              "application.enabled",
+              "application.disabled",
+              "application.deleted",
+              "application.secret_rotated",
+              "application.credentials_revoked",
+              "application.instance_revoked",
+              "delegation.revoked"
+            ]
+          },
+          "application_id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "topic": {
+            "type": "string",
+            "enum": [
+              "applications.changed",
+              "delegations.changed"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "application_id",
+          "at",
+          "cursor",
+          "topic",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "Events": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "floor_cursor": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "directory_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "security_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "poll_after": {
+            "type": "integer",
+            "format": "int64",
+            "const": 300
+          },
+          "offline_max_age": {
+            "type": "integer",
+            "format": "int64",
+            "const": 86400
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApplicationEvent"
+            }
+          }
+        },
+        "required": [
+          "cursor",
+          "floor_cursor",
+          "directory_version",
+          "security_version",
+          "verified_at",
+          "poll_after",
+          "offline_max_age",
+          "more",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "TokenRequest": {
+        "type": "object",
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "const": "client_credentials"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "instance_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "instance_name": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "grant_type",
+          "resource",
+          "protocol_version"
+        ],
+        "additionalProperties": false
+      },
+      "TokenResponse": {
+        "type": "object",
+        "properties": {
+          "token_type": {
+            "type": "string",
+            "const": "DPoP"
+          },
+          "access_token": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 86400
+          },
+          "instance_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "renew_after": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "token_type",
+          "access_token",
+          "expires_in",
+          "instance_id",
+          "resource",
+          "renew_after"
+        ],
+        "additionalProperties": false
+      },
+      "TokenClaims": {
+        "type": "object",
+        "properties": {
+          "iss": {
+            "type": "string"
+          },
+          "sub": {
+            "type": "string"
+          },
+          "application_id": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "aud": {
+            "type": "string"
+          },
+          "iat": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "exp": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "jti": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "production",
+              "debug"
+            ]
+          },
+          "instance_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cnf": {
+            "type": "object",
+            "properties": {
+              "jkt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "jkt"
+            ],
+            "additionalProperties": false
+          },
+          "protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "security_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_security_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "credential_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_credential_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_client_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "iss",
+          "sub",
+          "application_id",
+          "client_id",
+          "aud",
+          "iat",
+          "exp",
+          "jti",
+          "environment",
+          "instance_id",
+          "cnf",
+          "protocol_version",
+          "security_version",
+          "target_security_version",
+          "credential_version",
+          "target_credential_version",
+          "target_client_id"
+        ],
+        "additionalProperties": false
+      },
+      "Token": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "additionalProperties": false
+      },
+      "TokenStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean",
+                "const": false
+              }
+            },
+            "required": [
+              "active"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean",
+                "const": true
+              },
+              "iss": {
+                "type": "string"
+              },
+              "sub": {
+                "type": "string"
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "aud": {
+                "type": "string"
+              },
+              "iat": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "exp": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "jti": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "environment": {
+                "type": "string",
+                "enum": [
+                  "production",
+                  "debug"
+                ]
+              },
+              "instance_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "cnf": {
+                "type": "object",
+                "properties": {
+                  "jkt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "jkt"
+                ],
+                "additionalProperties": false
+              },
+              "protocol_version": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "security_version": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "target_security_version": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "credential_version": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "target_credential_version": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "target_client_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "active",
+              "iss",
+              "sub",
+              "application_id",
+              "client_id",
+              "aud",
+              "iat",
+              "exp",
+              "jti",
+              "environment",
+              "instance_id",
+              "cnf",
+              "protocol_version",
+              "security_version",
+              "target_security_version",
+              "credential_version",
+              "target_credential_version",
+              "target_client_id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Instance": {
+        "type": "object",
+        "properties": {
+          "instance_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "instance_id"
+        ],
+        "additionalProperties": false
+      },
+      "Instances": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "instance_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "last_seen": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "revoked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "debug": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "revoked",
+                    "offline"
+                  ]
+                }
+              },
+              "required": [
+                "instance_id",
+                "label",
+                "created_at",
+                "last_seen",
+                "revoked_at",
+                "debug",
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "RevokeInstance": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id",
+          "instance_id"
+        ],
+        "additionalProperties": false
+      },
+      "Start": {
+        "type": "object",
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "source_session_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          },
+          "session_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "code_challenge": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "required": [
+          "access_token",
+          "target_id",
+          "origin",
+          "source_session_id",
+          "session_version",
+          "code_challenge",
+          "protocol_version"
+        ],
+        "additionalProperties": false
+      },
+      "Grant": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "const": 60
+          }
+        },
+        "required": [
+          "code",
+          "expires_in"
+        ],
+        "additionalProperties": false
+      },
+      "Exchange": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "application_id": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "code_verifier": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43,128}$"
+          }
+        },
+        "required": [
+          "code",
+          "application_id",
+          "origin",
+          "code_verifier"
+        ],
+        "additionalProperties": false
+      },
+      "Delegated": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "const": true
+          },
+          "delegation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "application_id": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "production",
+              "debug"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "protocol_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "required": [
+          "active",
+          "delegation_id",
+          "user_id",
+          "application_id",
+          "origin",
+          "target_id",
+          "environment",
+          "expires_at",
+          "protocol_version"
+        ],
+        "additionalProperties": false
+      },
+      "DelegationStatus": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean",
+                "const": false
+              }
+            },
+            "required": [
+              "active"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean",
+                "const": true
+              },
+              "delegation_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "user_id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "application_id": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "target_id": {
+                "type": "string"
+              },
+              "environment": {
+                "type": "string",
+                "enum": [
+                  "production",
+                  "debug"
+                ]
+              },
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "protocol_version": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            },
+            "required": [
+              "active",
+              "delegation_id",
+              "user_id",
+              "application_id",
+              "origin",
+              "target_id",
+              "environment",
+              "expires_at",
+              "protocol_version"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Inspect": {
+        "type": "object",
+        "properties": {
+          "delegation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "application_id": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "delegation_id",
+          "application_id",
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      "SourceSession": {
+        "type": "object",
+        "properties": {
+          "source_session_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          },
+          "session_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "source_session_id",
+          "session_version"
+        ],
+        "additionalProperties": false
+      },
+      "Approval": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "const": 300
+          }
+        },
+        "required": [
+          "url",
+          "expires_in"
+        ],
+        "additionalProperties": false
+      },
+      "Links": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "source_id": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "target_id": {
+                  "type": "string"
+                },
+                "debug": {
+                  "type": "boolean"
+                },
+                "blocked": {
+                  "type": "boolean"
+                },
+                "changed_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "source",
+                "source_id",
+                "target",
+                "target_id",
+                "debug",
+                "blocked",
+                "changed_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "Link": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "Confirmation": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "request",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "Preview": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "debug": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "origin",
+          "debug"
+        ],
+        "additionalProperties": false
+      },
+      "Decision": {
+        "type": "object",
+        "properties": {
+          "confirmed": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirmed",
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      "SessionCheck": {
+        "type": "object",
+        "properties": {
+          "iss": {
+            "type": "string"
+          },
+          "aud": {
+            "type": "string"
+          },
+          "iat": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "exp": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "jti": {
+            "type": "string"
+          },
+          "sub": {
+            "type": "string"
+          },
+          "source_session_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{16,128}$"
+          },
+          "session_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "production",
+              "debug"
+            ]
+          },
+          "htu": {
+            "type": "string"
+          },
+          "htm": {
+            "type": "string",
+            "const": "POST"
+          }
+        },
+        "required": [
+          "iss",
+          "aud",
+          "iat",
+          "exp",
+          "jti",
+          "sub",
+          "source_session_id",
+          "session_version",
+          "target_id",
+          "environment",
+          "htu",
+          "htm"
+        ],
+        "additionalProperties": false
+      },
+      "SessionResult": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "session_version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "request_id",
+          "active"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "responses": {
+      "Error400": {
+        "description": "invalid_request, unsupported_grant_type or invalid_dpop_proof",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error401": {
+        "description": "invalid_client or login_required",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error403": {
+        "description": "access_denied, delegation_revoked or delegation_expired",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error404": {
+        "description": "not_found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error409": {
+        "description": "conflict, snapshot_required or protocol_incompatible",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error422": {
+        "description": "invalid_request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error429": {
+        "description": "rate_limited",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error503": {
+        "description": "unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "verifySourceSession": {
+      "post": {
+        "operationId": "verifySourceSession",
+        "description": "POST /api/dn7/session/verify on the registered source. Verify the signed JWT and the local login only.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/jwt": {
+              "schema": {
+                "type": "string",
+                "description": "RS256 dn7-session-check+jwt. Decoded claims in SessionCheck."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Correlated status. Active replies require session_version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResult"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unable to verify"
+          }
+        }
+      }
+    },
+    "applicationEvent": {
+      "post": {
+        "operationId": "receiveApplicationEvent",
+        "parameters": [
+          {
+            "name": "X-DN7-Stream",
+            "in": "header",
+            "required": true,
+            "description": "applications",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-DN7-Time",
+            "in": "header",
+            "required": true,
+            "description": "Unix seconds",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-DN7-Signature",
+            "in": "header",
+            "required": true,
+            "description": "Hex HMAC-SHA256 over time, dot and raw body",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplicationEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "Durably received"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import {ProtocolGuide} from './DocProtocol'
 import {RegistrationMark} from './ui'
 import {Simulator,SignoutGuide} from './DocLab'
 import {version} from '../../sdk/browser/protocol.ts'
@@ -20,6 +21,7 @@ const internalSections=[
   ['backend','后端 SDK 与协议',Cable,BackendGuide],
   ['debug','本地调试',Laptop,DebugGuide],
   ['extensions','权限与接口参考',Braces,AdvancedGuide],
+  ['protocol','应用身份与用户委托',FileCheck,ProtocolGuide],
   ['simulator','SDK 交互模拟',Workflow,Simulator],
   ['test','接口测试',Terminal,Demo]
 ] as const

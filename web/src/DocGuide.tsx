@@ -42,7 +42,7 @@ export function SetupGuide({type}:{type:AppType}){
   const internal=type==='internal'
   return <>
     <ol className="doc-steps">
-      <li><strong>登记应用</strong><p>在「应用管理」选择{appTypes[type]}并创建应用，登记首页和完整的 HTTPS 登录回调。{internal?'应用自行设置业务权限。需要在本地登录时，在同一应用下启用调试凭据。':'设置准入条件及登录所需资料。回调地址必须精确匹配。'}</p></li>
+      <li><strong>登记应用</strong><p>在「应用管理」选择{appTypes[type]}并创建应用，登记首页和完整的 HTTPS 登录回调。{internal?'为内部应用填写不可更改的服务标识。需要登录时开启用户登录，业务权限由应用判断。需要在本地登录时，在同一应用下启用调试凭据。':'设置准入条件及登录所需资料。回调地址必须精确匹配。'}</p></li>
       <li><strong>配置网站后端</strong><p>使用能保管密钥的后端和支持 OIDC 的客户端库。配置签发方、Client ID、Client Secret、Authorization Code 和 PKCE S256。正式密钥仅创建或轮换时显示一次，请存入后端的密钥配置。</p></li>
       <li><strong>{internal?'接入自动登录和统一退出':'配置登录按钮和本站退出'}</strong>
         <p>{internal?'正式同站应用可以静默检查、嵌入 ID 小窗，或用 SDK 接入自定义表单。应用后端对每次受保护请求执行令牌内省，并按实时身份判断权限。':'关闭插件的自动跳转、静默登录、后台续期和联动退出。仅在用户点击登录后发起请求。首次登录确认授权，后续只询问新申请的资料。'}</p></li>

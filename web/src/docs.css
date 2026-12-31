@@ -272,3 +272,7 @@
   .doc-nav a{padding:8px}
   .sdk-lab [role=group] svg{display:none}
 }
+.doc-protocol-links{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 24px}
+.doc-protocol-links a{padding:7px 12px;border-radius:8px;border:1px solid var(--line);font-size:13px;line-height:1.5}
+.doc-protocol-links a:hover,.doc-protocol-links a:focus-visible{color:var(--brand);border-color:currentColor}
+#protocol .actions{flex-wrap:wrap}

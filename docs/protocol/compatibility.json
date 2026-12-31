@@ -1,0 +1,357 @@
+{
+  "version": "0.1.13",
+  "legacy": [
+    "/api/v1/app/preflight",
+    "/api/v1/app/groups",
+    "/api/v1/app/logout",
+    "/api/v1/app/account-link",
+    "/api/v1/app/profile",
+    "/api/v1/app/avatar",
+    "/api/v1/app/users/{id}/access",
+    "/oauth/events",
+    "/token",
+    "/authorize",
+    "/userinfo",
+    "/introspect",
+    "/jwks",
+    "/revoke",
+    "/.well-known/openid-configuration"
+  ],
+  "required": {
+    "Error": {
+      "error": "string"
+    },
+    "Ok": {
+      "ok": "boolean"
+    },
+    "Stamp": {
+      "cursor": "integer",
+      "floor_cursor": "integer",
+      "directory_version": "integer",
+      "security_version": "integer",
+      "verified_at": "string",
+      "poll_after": "integer",
+      "offline_max_age": "integer"
+    },
+    "Service": {
+      "application_id": "string",
+      "service_key": "string",
+      "name": "string",
+      "builtin": "boolean",
+      "icon": [
+        "string",
+        "null"
+      ],
+      "description": "string",
+      "home": "string",
+      "api_url": "string",
+      "login_enabled": "boolean",
+      "can_call": "boolean",
+      "can_provide": "boolean",
+      "status": "string",
+      "protocol_version": "integer",
+      "min_protocol_version": "integer",
+      "capabilities": "array",
+      "security_version": "integer",
+      "version": "integer",
+      "updated_at": "string",
+      "resource": "string",
+      "environment": "string"
+    },
+    "Directory": {
+      "cursor": "integer",
+      "floor_cursor": "integer",
+      "directory_version": "integer",
+      "security_version": "integer",
+      "verified_at": "string",
+      "poll_after": "integer",
+      "offline_max_age": "integer",
+      "items": "array"
+    },
+    "Snapshot": {
+      "cursor": "integer",
+      "floor_cursor": "integer",
+      "directory_version": "integer",
+      "security_version": "integer",
+      "verified_at": "string",
+      "poll_after": "integer",
+      "offline_max_age": "integer",
+      "items": "array",
+      "deleted": "array",
+      "revoked_instances": "array"
+    },
+    "Origin": {
+      "application_id": "string",
+      "origin": "string"
+    },
+    "Allowed": {
+      "allowed": "boolean"
+    },
+    "Ack": {
+      "event_id": "string"
+    },
+    "ApplicationEvent": {
+      "id": "string",
+      "type": "string",
+      "application_id": "string",
+      "at": "string",
+      "cursor": "integer",
+      "topic": "string",
+      "data": "object"
+    },
+    "Events": {
+      "cursor": "integer",
+      "floor_cursor": "integer",
+      "directory_version": "integer",
+      "security_version": "integer",
+      "verified_at": "string",
+      "poll_after": "integer",
+      "offline_max_age": "integer",
+      "more": "boolean",
+      "items": "array"
+    },
+    "TokenRequest": {
+      "grant_type": "string",
+      "resource": "string",
+      "protocol_version": "integer"
+    },
+    "TokenResponse": {
+      "token_type": "string",
+      "access_token": "string",
+      "expires_in": "integer",
+      "instance_id": "string",
+      "resource": "string",
+      "renew_after": "integer"
+    },
+    "TokenClaims": {
+      "iss": "string",
+      "sub": "string",
+      "application_id": "string",
+      "client_id": "string",
+      "aud": "string",
+      "iat": "integer",
+      "exp": "integer",
+      "jti": "string",
+      "environment": "string",
+      "instance_id": "string",
+      "cnf": "object",
+      "protocol_version": "integer",
+      "security_version": "integer",
+      "target_security_version": "integer",
+      "credential_version": "integer",
+      "target_credential_version": "integer",
+      "target_client_id": "string"
+    },
+    "Token": {
+      "token": "string"
+    },
+    "Instance": {
+      "instance_id": "string"
+    },
+    "Instances": {
+      "items": "array"
+    },
+    "RevokeInstance": {
+      "id": "string",
+      "instance_id": "string"
+    },
+    "Start": {
+      "access_token": "string",
+      "target_id": "string",
+      "origin": "string",
+      "source_session_id": "string",
+      "session_version": "integer",
+      "code_challenge": "string",
+      "protocol_version": "integer"
+    },
+    "Grant": {
+      "code": "string",
+      "expires_in": "integer"
+    },
+    "Exchange": {
+      "code": "string",
+      "application_id": "string",
+      "origin": "string",
+      "code_verifier": "string"
+    },
+    "Delegated": {
+      "active": "boolean",
+      "delegation_id": "string",
+      "user_id": "integer",
+      "application_id": "string",
+      "origin": "string",
+      "target_id": "string",
+      "environment": "string",
+      "expires_at": "string",
+      "protocol_version": "integer"
+    },
+    "Inspect": {
+      "delegation_id": "string",
+      "application_id": "string",
+      "origin": "string"
+    },
+    "SourceSession": {
+      "source_session_id": "string",
+      "session_version": "integer"
+    },
+    "Approval": {
+      "url": "string",
+      "expires_in": "integer"
+    },
+    "Links": {
+      "items": "array"
+    },
+    "Link": {
+      "id": "string"
+    },
+    "Confirmation": {
+      "request": "string",
+      "confirm": "boolean"
+    },
+    "Preview": {
+      "source": "string",
+      "target": "string",
+      "origin": "string",
+      "debug": "boolean"
+    },
+    "Decision": {
+      "confirmed": "boolean",
+      "origin": "string"
+    },
+    "SessionCheck": {
+      "iss": "string",
+      "aud": "string",
+      "iat": "integer",
+      "exp": "integer",
+      "jti": "string",
+      "sub": "string",
+      "source_session_id": "string",
+      "session_version": "integer",
+      "target_id": "string",
+      "environment": "string",
+      "htu": "string",
+      "htm": "string"
+    },
+    "SessionResult": {
+      "request_id": "string",
+      "active": "boolean"
+    }
+  },
+  "operations": {
+    "GET /api/v1/app/applications": [
+      "listApplications",
+      "",
+      "Directory"
+    ],
+    "GET /api/v1/app/applications/{id}": [
+      "findApplication",
+      "",
+      "Service"
+    ],
+    "GET /api/v1/app/applications/by-key/{key}": [
+      "findService",
+      "",
+      "Service"
+    ],
+    "GET /api/v1/app/state": [
+      "applicationState",
+      "",
+      "Stamp"
+    ],
+    "GET /api/v1/app/state/snapshot": [
+      "securitySnapshot",
+      "",
+      "Snapshot"
+    ],
+    "POST /api/v1/app/origins/check": [
+      "checkOrigin",
+      "Origin",
+      "Allowed"
+    ],
+    "GET /api/v1/app/events": [
+      "pullApplicationEvents",
+      "",
+      "Events"
+    ],
+    "POST /api/v1/app/events/ack": [
+      "ackApplicationEvent",
+      "Ack",
+      "Ok"
+    ],
+    "POST /api/v1/app/token": [
+      "issueApplicationToken",
+      "TokenRequest",
+      "TokenResponse"
+    ],
+    "POST /api/v1/app/token/introspect": [
+      "introspectApplicationToken",
+      "Token",
+      "TokenStatus"
+    ],
+    "POST /api/v1/app/instances/retire": [
+      "retireInstance",
+      "Instance",
+      "Ok"
+    ],
+    "GET /api/v1/admin/apps/{id}/instances": [
+      "listInstances",
+      "",
+      "Instances"
+    ],
+    "POST /api/v1/admin/apps/instances/revoke": [
+      "revokeInstance",
+      "RevokeInstance",
+      "Ok"
+    ],
+    "POST /api/v1/app/delegations/create": [
+      "startDelegation",
+      "Start",
+      "Grant"
+    ],
+    "POST /api/v1/app/delegations/exchange": [
+      "exchangeDelegation",
+      "Exchange",
+      "Delegated"
+    ],
+    "POST /api/v1/app/delegations/introspect": [
+      "introspectDelegation",
+      "Inspect",
+      "DelegationStatus"
+    ],
+    "POST /api/v1/app/delegations/revoke": [
+      "endDelegation",
+      "Inspect",
+      "Ok"
+    ],
+    "POST /api/v1/app/delegations/revoke-session": [
+      "endSourceSession",
+      "SourceSession",
+      "Ok"
+    ],
+    "POST /api/v1/app/delegations/authorize": [
+      "requestConsent",
+      "Start",
+      "Approval"
+    ],
+    "GET /api/v1/account/delegations": [
+      "myDelegations",
+      "",
+      "Links"
+    ],
+    "POST /api/v1/account/delegations/revoke": [
+      "blockDelegation",
+      "Link",
+      "Ok"
+    ],
+    "GET /api/v1/account/delegations/confirmation": [
+      "consentPreview",
+      "",
+      "Preview"
+    ],
+    "POST /api/v1/account/delegations/confirmation": [
+      "consentDecision",
+      "Confirmation",
+      "Decision"
+    ]
+  }
+}

@@ -10,6 +10,7 @@ on:
       - '.github/workflows/**'
       - '.github/scripts/**'
       - 'docs/安装发行包.md'
+      - 'docs/protocol/**'
       - 'build.rs'
       - 'src/embedded.rs'
       - 'Cargo.toml'
@@ -53,6 +54,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           node --test .github/scripts/*.test.mjs
           node sdk/registry.mjs check
+          node .github/scripts/check-protocol.mjs
           {
             echo "version=$version"
             echo "warm=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
@@ -250,11 +252,14 @@ jobs:
             curl -fsS "$base/sdk/cargo/dn/7-/dn7-id-sdk" | cmp - sdk/registry/index
             curl -fsS "$base/sdk/crates/dn7-id-sdk/$VERSION/download" | cmp - "sdk/registry/dn7-id-sdk-$VERSION.crate"
             curl -fsS "$base/sdk/check-browser.mjs" | cmp - sdk/check-browser.mjs
+            for contract in openapi.json examples.json application-identity.md application-events.md user-delegation.md service-discovery.md migration-0.1.14.md; do
+              curl -fsS "$base/protocol/v1/$contract" | cmp - "docs/protocol/$contract"
+            done
             if [[ "$ARCH" == x86_64 ]]; then
               node sdk/smoke.mjs http://localhost:17070
               export TEST_DATABASE_URL="$DATABASE_URL" TEST_REDIS_URL=redis://127.0.0.1:16379/1
               cargo test --locked --manifest-path sdk/contract/Cargo.toml -- --include-ignored
-              cargo test --locked --features embedded-ui --test flows -- --include-ignored modes::browser sdk_registry
+              cargo test --locked --features embedded-ui --test flows -- --include-ignored modes::browser sdk_registry app14_ initial_sql_runtime_role_and_oidc
             fi
           )
           kill -TERM "$pid"
@@ -303,6 +308,12 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.14 ]]; then
+              echo '**应用身份与用户委托**　内部应用拥有永久服务标识，登录、调用和提供服务分别配置。提供服务发现、实例证明、用户委托与主动撤销、事件补拉和快照恢复。'
+              echo
+              echo "**升级前**　核对旧应用的 ID 和名称，指定服务标识映射，执行 0029 至 0031 迁移并刷新运行角色权限。见[升级清单](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/protocol/migration-0.1.14.md)与[在线协议](https://id.dn7.cn/docs?type=internal#protocol)。"
+              echo
+            fi
             if [[ "$tag" == v0.1.13 ]]; then
               echo '**内部应用**　支持应用配置预检、并行回调管理、暂停退出后切换官方确认，以及整页返回后同步同源标签页。'
               echo

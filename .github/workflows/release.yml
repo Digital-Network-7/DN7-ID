@@ -15,6 +15,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'web/package*.json'
+      - 'sdk/**'
   workflow_dispatch:
 
 permissions:
@@ -51,6 +52,7 @@ jobs:
           test "$version" = "$(node -p "require('./web/package-lock.json').version")"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           node --test .github/scripts/*.test.mjs
+          node sdk/registry.mjs check
           {
             echo "version=$version"
             echo "warm=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
@@ -108,6 +110,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       VERSION: ${{ needs.prepare.outputs.version }}
       PACKAGE: dn7-id-v${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
       MUSL_RUSTFLAGS: '-C target-feature=+crt-static -C link-self-contained=yes'
@@ -180,6 +183,9 @@ jobs:
           digest=$(find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
           test "$digest" = "$UI_DIGEST"
           cargo test --locked --features embedded-ui
+          if [[ "$ARCH" == x86_64 ]]; then
+            cargo test --locked --all-features --manifest-path sdk/rust/Cargo.toml
+          fi
       - name: Build a statically linked Linux executable
         if: needs.prepare.outputs.warm != 'true'
         run: |
@@ -224,13 +230,25 @@ jobs:
           for page in / /admin/users /account/security /docs; do
             curl -fsS "$base$page" | cmp - "$ui/index.html"
           done
-          for asset in "$ui/mark.svg" "$ui/manifest.webmanifest" "$ui/apple-touch-icon.png" \
+          for asset in "$ui/dn7-id.js" "$ui/dn7-id.d.ts" "$ui/mark.svg" "$ui/manifest.webmanifest" "$ui/apple-touch-icon.png" \
                        "$ui/icon-192.png" "$ui/icon-512.png" "$ui"/assets/*; do
             curl -fsS "$base/${asset#"$ui/"}" | cmp - "$asset"
           done
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/assets/not-found.js")" = 404
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/api/v1/admin/users")" = 401
           "$bin" healthcheck
+          (
+            cd "$GITHUB_WORKSPACE"
+            curl -fsS "$base/sdk/cargo/dn/7-/dn7-id-sdk" | cmp - sdk/registry/index
+            curl -fsS "$base/sdk/crates/dn7-id-sdk/$VERSION/download" | cmp - "sdk/registry/dn7-id-sdk-$VERSION.crate"
+            curl -fsS "$base/sdk/check-browser.mjs" | cmp - sdk/check-browser.mjs
+            if [[ "$ARCH" == x86_64 ]]; then
+              node sdk/smoke.mjs http://localhost:17070
+              export TEST_DATABASE_URL="$DATABASE_URL" TEST_REDIS_URL=redis://127.0.0.1:16379/1
+              cargo test --locked --manifest-path sdk/contract/Cargo.toml -- --include-ignored
+              cargo test --locked --features embedded-ui --test flows -- --include-ignored modes::browser sdk_registry
+            fi
+          )
           kill -TERM "$pid"
           wait "$pid"
           unset pid
@@ -277,6 +295,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.11 ]]; then
+              echo '**内部应用接入变更**　浏览器统一从 [DN7 ID](https://id.dn7.cn/dn7-id.js) 加载当前 SDK。旧版脚本和手写浏览器请求需要同步切换。应用后端可以自研，也可通过内置 Cargo 仓库安装可选的 Rust SDK。'
+              echo
+              echo '正式内部应用可在自己的界面确认全域退出。保留静默登录、ID 小窗、官方退出页和授权应用 OIDC。新增跨标签页状态联动、异常重试和[在线接入向导](https://id.dn7.cn/docs?type=internal)。'
+              echo
+              echo "**从 v0.1.10 升级**　无需数据库迁移。请先核对[应用迁移清单](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/内部应用迁移.md)。"
+              echo
+            fi
             if [[ "$tag" == v0.1.10 ]]; then
               echo "内部应用新增[自定义登录 SDK](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/内部应用SDK.md)，支持密码登录、注册、动态码、邮箱验证和相关来源通行密钥。保留静默登录、ID 小窗与官方退出确认。"
               echo

@@ -18,6 +18,10 @@
 !sdk/browser/
 !sdk/browser/*.ts
 !sdk/browser/package.json
+!sdk/check-browser.mjs
+!sdk/registry/
+!sdk/registry/index
+!sdk/registry/*.crate
 !web/
 !web/index.html
 !web/package.json

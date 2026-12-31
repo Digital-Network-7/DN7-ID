@@ -1,0 +1,48 @@
+// Resolve the real sparse index with Cargo, including the optional Axum feature.
+// A lock seed keeps this smoke test on the same third-party versions as the SDK.
+import {readFileSync,mkdirSync,writeFileSync,mkdtempSync} from 'node:fs'
+import {execFileSync} from 'node:child_process'
+import {resolve,join} from 'node:path'
+import {strictEqual,ok} from 'node:assert'
+const origin=new URL(process.argv[2])
+ok(origin.origin==='https://id.dn7.cn'||(origin.protocol==='http:'&&origin.hostname==='localhost'))
+const sdk='dn7-id-sdk'
+const registry='sparse+'+origin.origin+'/sdk/cargo/'
+const version=JSON.parse(readFileSync('web/package.json')).version
+const records=readFileSync('sdk/registry/index','utf8').trim().split('\n').map(row=>JSON.parse(row))
+const {cksum}=records.find(row=>row.vers===version)
+const base=resolve('.local/tmp')
+mkdirSync(base,{recursive:true})
+const cwd=mkdtempSync(join(base,'cargo-registry-'))
+mkdirSync(join(cwd,'src'))
+mkdirSync(join(cwd,'.cargo'))
+const file=(path,text)=>writeFileSync(join(cwd,path),text+'\n',{flag:'wx'})
+file('.cargo/config.toml',`[registries.dn7]
+index = "${registry}"`)
+file('Cargo.toml',`[package]
+name = "sdk-consumer"
+version = "1.0.0"
+edition = "2024"
+[dependencies]
+dn7-id-sdk = { registry = "dn7", version = "=${version}", features = ["axum"] }`)
+file('src/main.rs',`use dn7_id_sdk::{Client, VERSION, Screen};
+fn main(){
+    let service=Client::new("demo","local-build-only","https://drive.dn7.cn/return").unwrap();
+    let flow=service.authorization(&[],Screen::Login).unwrap();
+    assert!(flow.url.starts_with("https://id.dn7.cn/oauth/authorize?"));
+    assert_eq!(VERSION,"${version}");
+    println!("verified dn7-id-sdk {VERSION}");
+}`)
+const needle=`name = "${sdk}"\nversion = "${version}"`
+let lock=readFileSync('sdk/rust/Cargo.lock','utf8')
+ok(lock.includes(needle))
+lock=lock.replace(needle,needle+`\nsource = "${registry}"\nchecksum = "${cksum}"`)
+file('Cargo.lock',lock+`\n[[package]]\nname = "sdk-consumer"\nversion = "1.0.0"\ndependencies = [ "dn7-id-sdk" ]`)
+const env={...process.env,CARGO_TARGET_DIR:process.env.CARGO_TARGET_DIR||resolve('target'),CARGO_NET_OFFLINE:'false',CARGO_NET_RETRY:'1'}
+const cargo=(...args)=>execFileSync('cargo',args,{env,cwd,encoding:'utf8',timeout:240000})
+const output=cargo('run','--quiet')
+const resolved=readFileSync(join(cwd,'Cargo.lock'),'utf8')
+ok(resolved.includes(needle+'\nsource = "'+registry+'"\nchecksum = "'+cksum+'"'))
+strictEqual(output.trim(),'verified dn7-id-sdk '+version)
+strictEqual(cargo('run','--quiet','--locked','--offline'),output)
+console.log(origin.origin,output.trim(),'and offline reuse')

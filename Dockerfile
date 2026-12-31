@@ -15,6 +15,7 @@ COPY config/ config/
 COPY migrations/ migrations/
 COPY deploy/ deploy/
 COPY src/ src/
+COPY sdk/ sdk/
 COPY web/public/icon-192.png web/public/icon-192.png
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \

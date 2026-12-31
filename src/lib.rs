@@ -22,6 +22,7 @@ use protection::{PasswordPool, WATCH_LIFE, fresh_watch, network, network_of, sou
 #[cfg(test)]
 mod protection_tests;
 pub mod recovery;
+mod registry;
 mod risk;
 pub mod rules;
 mod security;
@@ -254,6 +255,7 @@ async fn guard(
     let token_response = matches!(url, "/oauth/token" | "/oidc/token");
     let end_session = url == "/logout";
     let asset = url.starts_with("/assets/");
+    let package = url.starts_with("/sdk/crates/dn7-id-sdk/") && url.ends_with("/download");
     let embed = matches!(url, "/embed/login" | "/embed/logout");
     let (frame, icon) =
         if (embed || url == "/authorize") && matches!(*req.method(), Method::GET | Method::HEAD) {
@@ -348,7 +350,7 @@ async fn guard(
         "cache-control",
         HeaderValue::from_static(if api || embed {
             "no-store"
-        } else if asset && status.is_success() {
+        } else if (asset || package) && status.is_success() {
             "public, max-age=31536000, immutable"
         } else {
             "no-cache"
@@ -370,6 +372,7 @@ pub fn app(st: State) -> Router {
     Router::new()
         .route("/healthz", get(health))
         .merge(oidc::routes())
+        .merge(registry::routes())
         .nest(
             "/api/v1",
             session::routes()
@@ -390,7 +393,8 @@ pub fn app(st: State) -> Router {
             let mut files = files.clone();
             async move {
                 let path = req.uri().path();
-                if path.starts_with("/api/")
+                if path.starts_with("/sdk/")
+                    || path.starts_with("/api/")
                     || path.starts_with("/oauth/")
                     || path.starts_with("/oidc/")
                     || path.starts_with("/.well-known/")

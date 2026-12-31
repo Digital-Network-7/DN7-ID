@@ -3013,3 +3013,6 @@ mod offline_access;
 
 #[path = "support/client_changes.rs"]
 mod client_changes;
+
+#[path = "support/sdk_registry.rs"]
+mod sdk_registry;

@@ -1,5 +1,5 @@
 SELECT src.id caller_id,p.id source_id,p.name source_name,t.id target_id,t.name target_name,d.id recipient_id,
-   c.family,me.user_id,me.ref sid,least(c.expires_at,me.expires_at,d.debug_until,
+   c.family,me.user_id,me.ref sid,me.sid session_key,least(c.expires_at,me.expires_at,d.debug_until,
      me.last_seen+CASE WHEN me.remembered THEN interval '7 days' ELSE interval '30 minutes' END) expires_at,
    (src.debug_parent IS NOT NULL) AS debug,
    CASE WHEN src.debug_parent IS NULL THEN p.source_verify_url ELSE p.debug_verify_url END AS verify_url,

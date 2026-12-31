@@ -187,6 +187,15 @@ pub(super) async fn runtime(f: &Instance, operator: &mut Browser) {
     let target = operator
         .post("admin/apps", registration_form("target-role"), 200)
         .await;
+    f.state
+        .managed_service_headers(
+            target["id"].as_str().unwrap(),
+            1,
+            &axum::http::Method::GET,
+            "https://target-role.dn7.cn/info",
+        )
+        .await
+        .unwrap();
     let q = grant(f, &source, &target, "source-role").await;
     let code = api(f, &source, "create", q.clone(), 200).await;
     let b = api(f, &target, "exchange", swap(&code, &source, &q), 200).await;

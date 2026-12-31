@@ -18,6 +18,8 @@ BEGIN
     END LOOP;
 END
 $acl$;
+GRANT SELECT, INSERT ON public.managed_instance_keys TO dn7_runtime;
+GRANT SELECT, DELETE ON public.delegation_receivers TO dn7_runtime;
 GRANT SELECT, INSERT ON public.delegation_sources TO dn7_runtime;
 GRANT UPDATE (ended_at) ON public.delegation_sources TO dn7_runtime;
 GRANT SELECT, INSERT, DELETE ON public.delegation_links, public.delegations TO dn7_runtime;

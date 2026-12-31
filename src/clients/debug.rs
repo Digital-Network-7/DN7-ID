@@ -177,7 +177,7 @@ async fn update(
             // Extending a credential after a gap cannot reactivate past
             // sessions, authorization requests or unredeemed codes.
             invalidate = current.expired;
-            sqlx::query("UPDATE clients SET debug_until=now()+interval '30 days',version=version+1 WHERE id=$1")
+            sqlx::query("UPDATE clients SET security_version=security_version+(debug_until<=clock_timestamp())::integer,debug_until=now()+interval '30 days',version=version+1 WHERE id=$1")
                 .bind(&id).execute(&mut *db).await?;
         }
         "rotate" => {

@@ -368,7 +368,8 @@ impl ClientForm {
 
     fn normalize(&mut self, local: bool) -> Result<()> {
         self.name = self.name.trim().to_owned();
-        self.service.normalize(&self.app_type, local)?;
+        self.service
+            .normalize(&self.app_type, local, &self.home, &self.callbacks)?;
         if self.name.is_empty()
             || self.name.chars().any(char::is_control)
             || self.name.chars().count() > 64

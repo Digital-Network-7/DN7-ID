@@ -96,7 +96,7 @@ pub(super) async fn accept(s: &State, h: &HeaderMap, path: &str) -> Result<Strin
 }
 
 // The hosted ID is a local, trusted caller only. No HTTP route can select
-// this identity, and its holder key never leaves this process.
+// this identity. The persisted holder key is encrypted with the deployment identity.
 pub(crate) struct Holder {
     epoch: i64,
     header: jsonwebtoken::Header,
@@ -104,19 +104,63 @@ pub(crate) struct Holder {
     thumb: String,
 }
 impl Holder {
-    fn new(epoch: i64) -> anyhow::Result<Self> {
+    // Use the configured deployment slot across restarts. Missing installation
+    // keys or unreadable ciphertext must never silently re-enroll a new holder.
+    async fn restore(s: &State, epoch: i64) -> Result<Self> {
+        let slot = &s.cfg.instance_slot;
+        let context = format!("managed-instance:{slot}:{epoch}");
+        let mut tx = s.pool.begin().await?;
+        sqlx::query("SELECT id FROM clients WHERE builtin AND security_version=$1 FOR SHARE")
+            .bind(epoch)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(denied)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,14015))")
+            .bind(slot)
+            .execute(&mut *tx)
+            .await?;
+        let saved = sqlx::query_scalar::<_, String>(
+            "SELECT encrypted FROM managed_instance_keys WHERE slot=$1 AND epoch=$2",
+        )
+        .bind(slot)
+        .bind(epoch)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let pem = if let Some(sealed) = saved {
+            s.open(&context, &sealed)?
+        } else {
+            let pem = Self::generate().map_err(|_| busy())?;
+            sqlx::query("INSERT INTO managed_instance_keys(slot,epoch,encrypted) VALUES($1,$2,$3)")
+                .bind(slot)
+                .bind(epoch)
+                .bind(s.seal(&context, &pem)?)
+                .execute(&mut *tx)
+                .await?;
+            pem
+        };
+        tx.commit().await?;
+        Self::parse(epoch, &pem).map_err(|_| busy())
+    }
+    fn generate() -> anyhow::Result<Vec<u8>> {
         use openssl::{
-            bn::BigNumContext,
-            ec::{EcGroup, EcKey, PointConversionForm},
+            ec::{EcGroup, EcKey},
             nid::Nid,
             pkey::PKey,
         };
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)?;
-        let ec = EcKey::generate(&group)?;
+        Ok(PKey::from_ec_key(EcKey::generate(&group)?)?.private_key_to_pem_pkcs8()?)
+    }
+    fn parse(epoch: i64, pem: &[u8]) -> anyhow::Result<Self> {
+        use openssl::{bn::BigNumContext, ec::PointConversionForm, nid::Nid, pkey::PKey};
+        let ec = PKey::private_key_from_pem(pem)?.ec_key()?;
+        anyhow::ensure!(
+            ec.group().curve_name() == Some(Nid::X9_62_PRIME256V1),
+            "wrong managed curve"
+        );
         let mut ctx = BigNumContext::new()?;
         let point =
             ec.public_key()
-                .to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut ctx)?;
+                .to_bytes(ec.group(), PointConversionForm::UNCOMPRESSED, &mut ctx)?;
         let jwk = PublicKey {
             crv: "P-256".into(),
             kty: "EC".into(),
@@ -127,9 +171,7 @@ impl Holder {
         let mut header = jsonwebtoken::Header::new(Algorithm::ES256);
         header.typ = Some("dpop+jwt".into());
         header.jwk = Some(serde_json::from_value(json!(jwk))?);
-        let key = jsonwebtoken::EncodingKey::from_ec_pem(
-            &PKey::from_ec_key(ec)?.private_key_to_pem_pkcs8()?,
-        )?;
+        let key = jsonwebtoken::EncodingKey::from_ec_pem(pem)?;
         Ok(Self {
             epoch,
             header,
@@ -171,7 +213,7 @@ impl State {
         let holder = {
             let mut slot = self.managed_holder.lock().await;
             if slot.as_ref().is_none_or(|x| x.epoch != epoch) {
-                *slot = Some(Arc::new(Holder::new(epoch).map_err(|_| busy())?))
+                *slot = Some(Arc::new(Holder::restore(self, epoch).await?))
             }
             slot.as_ref().cloned().ok_or_else(busy)?
         };

@@ -631,21 +631,35 @@ async fn app_groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     .await?;
     Ok(Json(json!({"items":items})))
 }
+// A service can still owe an account cleanup after disabling browser login.
+// This check is limited to the formal internal event consumer.
+async fn event_recipient(s: &State, h: &HeaderMap, f: &FormData) -> Result<String> {
+    let (id, secret) = credentials(s, h, f).await?;
+    let row = sqlx::query(
+        "SELECT secret_hash,previous_hash,previous_until FROM clients WHERE id=$1 AND enabled
+        AND app_type='internal' AND debug_parent IS NULL AND NOT builtin",
+    )
+    .bind(&id)
+    .fetch_optional(&s.pool)
+    .await?;
+    verify_client_row(s, h, row, &secret).await?;
+    Ok(id)
+}
 async fn events(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
-    let c = authenticate(&s, &h, &FormData::default()).await?;
+    let recipient = event_recipient(&s, &h, &FormData::default()).await?;
     let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'type',kind,'user_id',user_id,'at',created_at,'data',payload::jsonb)
         FROM outbox o WHERE client_id=$1 AND kind<>'oidc.logout' AND state IN ('waiting','failed')
         AND (kind<>'groups.changed' OR EXISTS(SELECT FROM grants g WHERE g.client_id=o.client_id
              AND g.user_id=o.user_id AND g.revoked_at IS NULL AND g.since<=o.created_at))
         ORDER BY created_at,id LIMIT 100")
-        .bind(&c.id).fetch_all(&s.pool).await?;
+        .bind(&recipient).fetch_all(&s.pool).await?;
     Ok(Json(json!({"items":items})))
 }
 async fn ack(S(s): S<State>, h: HeaderMap, Form(f): Form<FormData>) -> Result<Json<Value>> {
-    let c = authenticate(&s, &h, &f).await?;
+    let recipient = event_recipient(&s, &h, &f).await?;
     let event = Uuid::parse_str(&f.event_id).map_err(|_| bad("无效的事件 ID"))?;
     let cleanup=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM outbox WHERE client_id=$1 AND id=$2 AND kind='account.removed')")
-        .bind(&c.id).bind(event).fetch_one(&s.pool).await?;
+        .bind(&recipient).bind(event).fetch_one(&s.pool).await?;
     if cleanup {
         if !jobs::valid_cleanup(&f.result) {
             return Err(bad("请报告本应用对注销账号的实际处理结果"));
@@ -655,10 +669,10 @@ async fn ack(S(s): S<State>, h: HeaderMap, Form(f): Form<FormData>) -> Result<Js
             AND cleanup_result IS DISTINCT FROM $3 RETURNING user_id,client_id,cleanup_result,id)
             INSERT INTO audit(user_id,action,target,detail) SELECT user_id,'account.cleanup_report',client_id,
             jsonb_build_object('result',cleanup_result,'id',id) FROM report")
-          .bind(event).bind(&c.id).bind(&f.result).execute(&s.pool).await?;
+          .bind(event).bind(&recipient).bind(&f.result).execute(&s.pool).await?;
     } else {
         sqlx::query("UPDATE outbox SET state='sent',finished_at=now() WHERE client_id=$1 AND id=$2 AND kind<>'account.removed' AND kind<>'oidc.logout' AND state IN ('waiting','failed')")
-          .bind(&c.id).bind(event).execute(&s.pool).await?;
+          .bind(&recipient).bind(event).execute(&s.pool).await?;
     }
     Ok(ok())
 }

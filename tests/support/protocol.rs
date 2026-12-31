@@ -101,6 +101,23 @@ async fn app14_contract_examples_and_runtime_follow_published_schema() {
             &protocol(&f.router, &format!("/api/v1/app/{path}"), &auth, &[], 200).await,
         );
     }
+    let resource = format!("urn:dn7:app:prod:{}", dest["id"].as_str().unwrap());
+    let issued = app_tokens::issue(
+        &f,
+        &auth,
+        &resource,
+        &app_tokens::Proof::new().sign(),
+        1,
+        200,
+    )
+    .await;
+    validate("TokenResponse", &issued);
+    let active = app_tokens::inspect(&f, &basic(&dest), &issued).await;
+    assert_eq!(active["active"], true);
+    validate("TokenStatus", &active);
+    let inactive = app_tokens::inspect(&f, &auth, &issued).await;
+    assert_eq!(inactive["active"], false);
+    validate("TokenStatus", &inactive);
     let q = delegations::grant(&f, &src, &dest, "desk").await;
     validate("Start", &q);
     let code = delegations::api(&f, &src, "create", q.clone(), 200).await;

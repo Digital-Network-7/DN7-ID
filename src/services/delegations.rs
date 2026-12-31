@@ -15,6 +15,7 @@ pub(super) struct Live {
     family: Uuid,
     pub user_id: i64,
     sid: Uuid,
+    session_key: String,
     expires_at: DateTime<Utc>,
     pub debug: bool,
     pub verify_url: String,
@@ -93,13 +94,22 @@ impl Live {
         "expires_at":self.expires_at,"protocol_version":version}),
         )
     }
+    async fn active(&self, s: &State) -> Result<bool> {
+        Ok(s.redis
+            .clone()
+            .exists::<_, bool>(s.key("active", &self.session_key))
+            .await?)
+    }
     async fn verify(&self, s: &State) -> Result<bool> {
+        if !self.active(s).await? {
+            return Ok(false);
+        }
         // Never hold a transaction or pool connection across the network.
         if !source::verify(s, self).await? {
             end_source(s, &self.caller_id, &self.session_id, self.generation).await?;
             return Ok(false);
         }
-        Ok(self.expires_at > Utc::now())
+        Ok(self.expires_at > Utc::now() && (self.verify_url.is_empty() || self.active(s).await?))
     }
 }
 
@@ -140,6 +150,9 @@ async fn start(s: State, h: HeaderMap, q: Start, consent: bool) -> Result<Json<V
         .ok_or_else(expired)?;
     if caller.epoch != info.epochs[0] || caller.credential_epoch != info.epochs[1] {
         return Err(denied());
+    }
+    if !info.active(&s).await? {
+        return Err(expired());
     }
     info.accepts(&q.origin, q.protocol_version)?;
     if info.blocked != consent {

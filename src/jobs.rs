@@ -23,10 +23,14 @@ pub async fn clean(s: &State) -> Result<usize> {
         sqlx::query("INSERT INTO outbox(client_id,user_id,kind,payload,state)
           SELECT DISTINCT c.id,$1,'account.removed','{}',
              CASE WHEN c.enabled AND c.webhook IS NOT NULL THEN 'queued' ELSE 'waiting' END
-          FROM delegation_links l JOIN clients c ON c.id=l.target_id
-          WHERE l.user_id=$1 AND NOT l.debug AND l.established_at IS NOT NULL
+          FROM delegation_receivers l JOIN clients c ON c.id=l.target_id
+          WHERE l.user_id=$1
             AND NOT EXISTS(SELECT FROM outbox x WHERE x.user_id=$1 AND x.client_id=c.id AND x.kind='account.removed')")
             .bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM delegation_receivers WHERE user_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM delegation_links WHERE user_id=$1")
             .bind(id)
             .execute(&mut *tx)

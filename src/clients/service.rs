@@ -60,7 +60,13 @@ impl Settings {
         }
         Ok(())
     }
-    pub fn normalize(&mut self, mode: &str, local: bool) -> Result<()> {
+    pub fn normalize(
+        &mut self,
+        mode: &str,
+        local: bool,
+        home: &str,
+        callbacks: &[String],
+    ) -> Result<()> {
         if mode != "internal" {
             if *self != Self::default() {
                 return Err(bad("授权应用不支持内部服务配置"));
@@ -120,11 +126,24 @@ impl Settings {
                 return Err(bad("请检查服务地址"));
             }
         }
-        if (!self.debug_api_url.is_empty() && self.debug_api_url == self.api_url)
-            || (!self.debug_verify_url.is_empty()
-                && self.debug_verify_url == self.source_verify_url)
-        {
-            return Err(bad("调试地址必须与正式地址分开"));
+        // Compare parsed origins, including the implicit home fallback and
+        // default ports. A separate path on a production host is not isolated.
+        let production = [home, self.api_url.as_str(), self.source_verify_url.as_str()]
+            .into_iter()
+            .chain(
+                callbacks
+                    .iter()
+                    .chain(&self.manual_origins)
+                    .map(String::as_str),
+            )
+            .filter_map(|s| Url::parse(s).ok().map(|u| u.origin()))
+            .collect::<Vec<_>>();
+        for debug in [&self.debug_api_url, &self.debug_verify_url] {
+            if !debug.is_empty()
+                && Url::parse(debug).is_ok_and(|u| production.contains(&u.origin()))
+            {
+                return Err(bad("调试地址必须与正式地址分开"));
+            }
         }
         self.manual_origins.sort();
         self.manual_origins.dedup();

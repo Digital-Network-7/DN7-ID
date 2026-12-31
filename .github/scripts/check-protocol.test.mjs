@@ -18,3 +18,8 @@ test('release fails for invalid sample data',()=>{
  delete samples.find(v=>v.schema==='Service').body.resource
  assert.throws(()=>verify(undefined,samples),/missing property resource/)
 })
+
+test('release executes the previous packaged SDK against current ID login and logout',()=>{
+ const ci=readFileSync('.github/workflows/release.yml','utf8')
+ assert.ok(ci.includes('node .github/scripts/previous-sdk.mjs'),'must execute the registered SDK in CI')
+})

@@ -9,9 +9,9 @@ use openssl::{
     pkey::PKey,
 };
 
-struct Proof(Header, EncodingKey);
+pub(super) struct Proof(Header, EncodingKey);
 impl Proof {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
         let pair = EcKey::generate(&group).unwrap();
         let xy = pair
@@ -31,11 +31,11 @@ impl Proof {
         h.jwk=Some(serde_json::from_value(json!({"kty":"EC","crv":"P-256","x":B64.encode(&xy[1..33]),"y":B64.encode(&xy[33..])})).unwrap());
         Self(h, EncodingKey::from_ec_pem(&key).unwrap())
     }
-    fn sign(&self) -> String {
+    pub(super) fn sign(&self) -> String {
         jsonwebtoken::encode(&self.0,&json!({"iat":chrono::Utc::now().timestamp(),"jti":Uuid::new_v4(),"htm":"POST","htu":format!("{ORIGIN}/api/v1/app/token")}),&self.1).unwrap()
     }
 }
-async fn issue(
+pub(super) async fn issue(
     f: &Instance,
     auth: &str,
     resource: &str,
@@ -62,7 +62,7 @@ async fn issue(
     assert_eq!(actual, status, "token status {:?}", value.get("error"));
     value
 }
-async fn inspect(f: &Instance, auth: &str, t: &Value) -> Value {
+pub(super) async fn inspect(f: &Instance, auth: &str, t: &Value) -> Value {
     protocol(
         &f.router,
         "/api/v1/app/token/introspect",

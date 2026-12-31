@@ -63,6 +63,11 @@ async fn browser(b: &Browser, descriptor: &Value, logout: bool) -> String {
     } else {
         "/api/v1/auth/silent"
     };
+    // The browser always loads the hosted release, even with a pinned Rust dependency.
+    let browser_version = env!("CARGO_PKG_VERSION");
+    assert!(
+        include_str!("../../browser/protocol.ts").contains(&format!("version='{browser_version}'"))
+    );
     let req = Request::post(path)
         .header("origin", APP)
         .header("user-agent", b.device)
@@ -77,7 +82,7 @@ async fn browser(b: &Browser, descriptor: &Value, logout: bool) -> String {
         )
         .body(Body::from(
             json!({"request":descriptor["request"],"sdk":"dn7-id-browser",
-            "protocol":1,"sdk_version":sdk::VERSION,"confirmed":logout})
+            "protocol":1,"sdk_version":browser_version,"confirmed":logout})
             .to_string(),
         ))
         .unwrap();

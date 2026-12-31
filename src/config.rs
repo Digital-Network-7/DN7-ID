@@ -62,6 +62,7 @@ pub struct Config {
     pub redis: String,
     pub issuer: String,
     pub namespace: String,
+    pub(crate) instance_slot: String,
     pub bootstrap: String,
     pub(crate) key: [u8; 32],
     pub(crate) signing: EncodingKey,
@@ -241,6 +242,7 @@ impl Config {
             database,
             redis,
             issuer,
+            instance_slot: "primary".into(),
             namespace: if local { "dn7dev" } else { "dn7" }.into(),
             bootstrap: s.bootstrap,
             key: s.key,
@@ -266,6 +268,14 @@ impl Config {
             val("DN7_ISSUER", "https://id.dn7.cn"),
             keys,
         )?;
+        c.instance_slot = val("DN7_ID_INSTANCE", "primary");
+        ensure!(
+            (1..=64).contains(&c.instance_slot.len())
+                && c.instance_slot
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+            "invalid DN7_ID_INSTANCE"
+        );
         c.assets = val("DN7_ASSETS", "web/dist");
         c.trusted_proxy = env::var("DN7_TRUSTED_PROXY")
             .ok()

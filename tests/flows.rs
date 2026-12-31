@@ -3122,3 +3122,6 @@ mod delegations;
 
 #[path = "support/protocol.rs"]
 mod contracts;
+
+#[path = "support/continuity.rs"]
+mod continuity;

@@ -1460,3 +1460,44 @@ async fn direct_registration_requires_id_email_proof_and_reuses_risk_checks() {
     assert_eq!(b.get("session", 200).await["user"]["email"], email);
     f.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn admission_busy_source_preserves_other_callers_and_session_reserve() {
+    use axum::http::{HeaderMap, HeaderValue};
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let (b, _) = f.enrolled_system_admin().await;
+    let s = &f.state;
+    let mut h = HeaderMap::new();
+    h.insert("x-dn7-network", HeaderValue::from_static("192.0.2.42"));
+    let mut member = h.clone();
+    member.insert(
+        "cookie",
+        HeaderValue::from_str(&format!("dn7_session={}", b.cookies["dn7_session"])).unwrap(),
+    );
+    let mut neighbor = HeaderMap::new();
+    neighbor.insert("x-dn7-network", HeaderValue::from_static("198.51.100.7"));
+    // A single poll on the current-thread runtime fills only this source's queue.
+    let (a, b1, c, d, e, f1, g, i, capped, live, independent) = tokio::join!(biased;
+        s.authz_budget(&h),s.authz_budget(&h),s.authz_budget(&h),s.authz_budget(&h),
+        s.authz_budget(&h),s.authz_budget(&h),s.authz_budget(&h),s.authz_budget(&h),
+        s.authz_budget(&h),s.authz_budget(&member),s.authz_budget(&neighbor));
+    for result in [a, b1, c, d, e, f1, g, i, live, independent] {
+        result.unwrap();
+    }
+    assert_eq!(capped.unwrap_err().0, 429);
+    let mut db = s.redis.clone();
+    assert_eq!(
+        db.get::<_, i64>(s.key("authz-total", "all")).await.unwrap(),
+        9
+    );
+    assert_eq!(
+        db.get::<_, i64>(s.key("authz-total-reserved", "all"))
+            .await
+            .unwrap(),
+        1
+    );
+    s.authz_budget(&h).await.unwrap();
+    f.close().await;
+}

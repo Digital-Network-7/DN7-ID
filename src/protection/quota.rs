@@ -171,7 +171,9 @@ impl Quota<'_> {
                 keys.push(proof_key.as_str());
             }
         }
-        let decide = |values: &[Option<i64>]| {
+        let keys: Vec<String> = keys.into_iter().map(str::to_owned).collect();
+        let per_network = share(self.per_network);
+        let decide = move |values: &[Option<i64>]| {
             let read = |idx: usize| values.get(idx).copied().flatten().unwrap_or_default();
             let used = read(0);
             let priority = if session {
@@ -187,7 +189,7 @@ impl Quota<'_> {
                 return Err(if used >= cap { "exhausted" } else { "headroom" });
             }
             let pressure = used.saturating_mul(100) / cap;
-            let net_cap = priority.network_cap(share(self.per_network), pressure);
+            let net_cap = priority.network_cap(per_network, pressure);
             let mut selected = Vec::with_capacity(limits.len());
             for (index, limit) in limits.iter().enumerate() {
                 let limit_cap = match limit.reason {
@@ -211,7 +213,12 @@ impl Quota<'_> {
             }
             Ok(selected)
         };
-        let count = match s.admissions.apply(self.key, session, &keys, decide).await? {
+        let count = match s
+            .admissions
+            .apply(self.key, session, net, keys, decide)
+            .await?
+        {
+            super::admission::Outcome::Contended => return Ok(false),
             super::admission::Outcome::Limited(reason, used) => {
                 return self.limited(s, &bucket, reason, used, cap).await;
             }

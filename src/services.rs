@@ -10,10 +10,12 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::FromRow;
 
+mod delegations;
 mod directory;
 pub(crate) mod events;
 mod instances;
 pub(crate) mod proof;
+mod source;
 mod tokens;
 
 #[derive(sqlx::FromRow)]
@@ -71,6 +73,7 @@ async fn consistent(s: &State) -> Result<sqlx::Transaction<'static, sqlx::Postgr
 
 pub fn routes() -> Router<State> {
     Router::new()
+        .merge(delegations::routes())
         .route("/app/token", post(tokens::issue))
         .route("/app/token/introspect", post(tokens::introspect))
         .route("/app/instances/retire", post(instances::retire))

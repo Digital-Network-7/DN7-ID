@@ -1318,6 +1318,15 @@ async fn initial_sql_runtime_role_and_oidc() {
     );
     operator.post("admin/verify",json!({"password":PASSWORD,"otp":totp_rs::TOTP::from_url(challenge["uri"].as_str().unwrap()).unwrap().generate(chrono::Utc::now().timestamp() as u64 + 30)}),200).await;
     modes::runtime_role_oidc(&mut operator).await;
+    let constrained = Instance {
+        database: db.clone(),
+        root: f.root.clone(),
+        state: service_runtime.clone(),
+        router: app(service_runtime.clone()),
+        setup: String::new(),
+    };
+    delegations::runtime(&constrained, &mut operator).await;
+    drop(constrained);
     operator.post("auth/logout", json!({}), 200).await;
     dn7_id::jobs::clean(&service_runtime).await.unwrap();
     service_runtime.pool.close().await;
@@ -3107,3 +3116,6 @@ mod applications;
 
 #[path = "support/app_tokens.rs"]
 mod app_tokens;
+
+#[path = "support/delegations.rs"]
+mod delegations;

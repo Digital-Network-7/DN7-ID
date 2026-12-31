@@ -18,6 +18,10 @@ BEGIN
     END LOOP;
 END
 $acl$;
+GRANT SELECT, INSERT ON public.delegation_sources TO dn7_runtime;
+GRANT UPDATE (ended_at) ON public.delegation_sources TO dn7_runtime;
+GRANT SELECT, INSERT, DELETE ON public.delegation_links, public.delegations TO dn7_runtime;
+GRANT UPDATE (established_at,blocked,changed_at,generation) ON public.delegation_links TO dn7_runtime;
 GRANT SELECT ON public.application_clock, public.application_events, public.application_deliveries TO dn7_runtime;
 GRANT UPDATE (state,due,attempt) ON public.application_deliveries TO dn7_runtime;
 GRANT SELECT,INSERT ON public.application_instances TO dn7_runtime;

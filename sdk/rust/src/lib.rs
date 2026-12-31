@@ -36,6 +36,7 @@ pub enum Error {
     Inactive,
     AccessDenied,
     InteractionRequired,
+    SessionChanged,
     Conflict,
     Storage,
     RateLimited,

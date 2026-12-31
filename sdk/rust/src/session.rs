@@ -8,10 +8,12 @@ enum Phase {
     Refreshing,
     Uncertain,
     SigningOut,
+    SigningOutRefreshing,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Stored {
     revision: Uuid,
+    logout_tag: Uuid,
     changed: u64,
     phase: Phase,
     session: Session,
@@ -20,6 +22,7 @@ impl Stored {
     pub fn new(session: Session) -> Self {
         Self {
             revision: Uuid::new_v4(),
+            logout_tag: Uuid::new_v4(),
             changed: now(),
             phase: Phase::Active,
             session,
@@ -28,18 +31,31 @@ impl Stored {
     pub fn revision(&self) -> Uuid {
         self.revision
     }
+    /// Random, non-authorizing marker for this app login. Return only this
+    /// value to the app view. Keep the actual storage key and ID tokens private.
+    pub fn logout_tag(&self) -> Uuid {
+        self.logout_tag
+    }
     pub fn sid(&self) -> Uuid {
         self.session.sid
     }
     pub fn pending_logout(&self) -> bool {
-        self.phase == Phase::SigningOut
+        matches!(self.phase, Phase::SigningOut | Phase::SigningOutRefreshing)
     }
     fn change(&self, phase: Phase) -> Self {
+        let mut session = self.session.clone();
+        if matches!(
+            phase,
+            Phase::Refreshing | Phase::Uncertain | Phase::SigningOutRefreshing
+        ) {
+            session.discard_refresh();
+        }
         Self {
             phase,
+            logout_tag: self.logout_tag,
             changed: now(),
             revision: Uuid::new_v4(),
-            session: self.session.clone(),
+            session,
         }
     }
 }
@@ -66,6 +82,15 @@ pub struct Signout {
     pub pending: PendingLogout,
 }
 
+impl Error {
+    fn definitely_not_rotated(self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited | Self::InvalidClient | Self::AccessDenied
+        )
+    }
+}
+
 impl Client {
     /// Obtain the current credential for a request, refreshing near expiry.
     /// Follow with `request(...).identity()` before granting any access.
@@ -74,7 +99,7 @@ impl Client {
             let old = store.load(key).await?.ok_or(Error::Inactive)?;
             self.bound(&old.session)?;
             match old.phase {
-                Phase::SigningOut => return Err(Error::Inactive),
+                Phase::SigningOut | Phase::SigningOutRefreshing => return Err(Error::Inactive),
                 Phase::Refreshing if now().saturating_sub(old.changed) < 15 => {
                     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                     continue;
@@ -100,10 +125,9 @@ impl Client {
             }
             match self.refresh(old.session.clone()).await {
                 Ok(updated) => {
-                    if store
-                        .replace(key, revision, Some(Stored::new(updated.clone())))
-                        .await?
-                    {
+                    let mut next = old.change(Phase::Active);
+                    next.session = updated.clone();
+                    if store.replace(key, revision, Some(next)).await? {
                         return Ok(updated);
                     }
                     // A concurrent sign-out or administrative revocation won.
@@ -113,9 +137,7 @@ impl Client {
                 Err(error) => {
                     let next = match error {
                         Error::Inactive => None,
-                        Error::RateLimited | Error::InvalidClient | Error::AccessDenied => {
-                            Some(old.change(Phase::Active))
-                        }
+                        e if e.definitely_not_rotated() => Some(old.change(Phase::Active)),
                         _ => Some(old.change(Phase::Uncertain)),
                     };
                     store.replace(key, revision, next).await?;
@@ -126,64 +148,95 @@ impl Client {
         Err(Error::Conflict)
     }
 
-    /// Call only after checking the user's intent and the app's CSRF token.
-    /// Retry must be bound to the same pending server record, not the current
-    /// browser's (possibly new) login.
+    /// This tag is an app-generated equality guard, independent of the
+    /// browser cookie, ID session and CSRF token. Never look a session up by it.
+    /// Bind it to the view *before* displaying confirmation. A retry may be
+    /// the first request to reach the server, but must target that same login.
     pub async fn suspend_logout(
         &self,
         store: &impl Store,
         key: &str,
+        logout_tag: Uuid,
         retry: bool,
     ) -> Result<Signout> {
-        let old = store.load(key).await?.ok_or(Error::Inactive)?;
-        self.bound(&old.session)?;
-        if old.pending_logout() != retry || old.phase == Phase::Refreshing {
-            return Err(Error::Conflict);
-        }
-        let mut suspended = old.change(Phase::SigningOut);
-        // Fence the old refresh credential *before* doing network I/O. Even
-        // a crash after ID rotation cannot turn a retry into a replay.
-        let renew = old.phase != Phase::Uncertain
-            && old.session.exp <= now() + 15
-            && old.session.renewable();
-        if renew {
-            suspended.session.discard_refresh();
-        }
-        let mut revision = suspended.revision;
-        if !store
-            .replace(key, old.revision, Some(suspended.clone()))
-            .await?
-        {
-            return Err(Error::Conflict);
-        }
-        if renew {
-            match self.refresh(old.session.clone()).await {
-                Ok(rotated) => {
-                    suspended.session = rotated;
-                    suspended.revision = Uuid::new_v4();
-                    if !store
-                        .replace(key, revision, Some(suspended.clone()))
-                        .await?
-                    {
-                        let _ = self.revoke(&suspended.session).await;
-                        return Err(Error::Conflict);
-                    }
-                    revision = suspended.revision;
-                }
-                // ID may already have ended this session. In that case a
-                // signed hint can still retrieve an already-ended receipt.
+        let (mut suspended, source) = self.fence_logout(store, key, logout_tag, retry).await?;
+        if let Some(source) = source {
+            let revision = suspended.revision;
+            let mut next = suspended.change(Phase::SigningOut);
+            let mut failure = None;
+            match self.refresh(source.clone()).await {
+                Ok(rotated) => next.session = rotated,
+                // A signed hint can still confirm an already-ended session.
                 Err(Error::Inactive) => (),
-                Err(error) => return Err(error),
+                Err(e) => {
+                    // Only explicit pre-rotation refusals allow later reuse.
+                    if e.definitely_not_rotated() {
+                        next.session = source;
+                    }
+                    failure = Some(e);
+                }
             }
+            if !store.replace(key, revision, Some(next.clone())).await? {
+                if failure.is_none() && next.session.renewable() {
+                    let _ = self.revoke(&next.session).await;
+                }
+                return Err(Error::Conflict);
+            }
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            suspended = next;
         }
         let start = self.start_logout(&suspended.session, Ui::Custom).await?;
         Ok(Signout {
             descriptor: start.descriptor,
             pending: PendingLogout {
                 transaction: start.pending,
-                revision,
+                revision: suspended.revision,
             },
         })
+    }
+
+    async fn fence_logout(
+        &self,
+        store: &impl Store,
+        key: &str,
+        tag: Uuid,
+        retry: bool,
+    ) -> Result<(Stored, Option<Session>)> {
+        for _ in 0..20 {
+            let old = store.load(key).await?.ok_or(Error::Inactive)?;
+            self.bound(&old.session)?;
+            if tag.is_nil() || tag != old.logout_tag() {
+                return Err(Error::SessionChanged);
+            }
+            if old.pending_logout() && !retry {
+                return Err(Error::Conflict);
+            }
+            if matches!(old.phase, Phase::Refreshing | Phase::SigningOutRefreshing)
+                && now().saturating_sub(old.changed) < 15
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                continue;
+            }
+            let renew = matches!(old.phase, Phase::Active | Phase::SigningOut)
+                && old.session.exp <= now() + 15
+                && old.session.renewable();
+            let mut next = old.change(if renew {
+                Phase::SigningOutRefreshing
+            } else {
+                Phase::SigningOut
+            });
+            // A crashed lease or lost refresh reply cannot authorize a
+            // second use of the old credential, even on another retry.
+            if !matches!(old.phase, Phase::Active | Phase::SigningOut) {
+                next.session.discard_refresh();
+            }
+            if store.replace(key, old.revision, Some(next.clone())).await? {
+                return Ok((next, renew.then_some(old.session)));
+            }
+        }
+        Err(Error::Conflict)
     }
     pub async fn complete_logout(
         &self,

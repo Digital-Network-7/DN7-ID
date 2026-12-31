@@ -8,6 +8,8 @@ use zeroize::Zeroizing;
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EventKind {
+    #[serde(rename = "profile.updated")]
+    ProfileUpdated,
     #[serde(rename = "groups.changed")]
     GroupsChanged,
     #[serde(rename = "access.changed")]

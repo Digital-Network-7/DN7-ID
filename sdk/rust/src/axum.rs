@@ -14,6 +14,7 @@ pub fn status(e: Error) -> StatusCode {
         Error::Inactive | Error::InteractionRequired | Error::Uncertain => StatusCode::UNAUTHORIZED,
         Error::AccessDenied | Error::InvalidProof => StatusCode::FORBIDDEN,
         Error::InvalidInput => StatusCode::BAD_REQUEST,
+        Error::SessionChanged | Error::Conflict => StatusCode::CONFLICT,
         Error::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }

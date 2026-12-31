@@ -4,7 +4,7 @@ use dn7_id_sdk as sdk;
 use sdk::{Activity, Client, Error, Scope, Screen, Store, Stored, Ui};
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::sync::Mutex;
 include!("../../../tests/support/local.rs");
@@ -84,12 +84,33 @@ async fn internal_login_rotation_admission_and_signout() {
     .unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     let count = reads.clone();
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let token_count = tokens.clone();
+    let lose_next = Arc::new(AtomicBool::new(false));
+    let lose = lose_next.clone();
     let router = f.router.clone().layer(axum::middleware::from_fn(
         move |req: axum::extract::Request, next: axum::middleware::Next| {
             if req.uri().path() == "/oauth/introspect" {
                 count.fetch_add(1, Ordering::SeqCst);
             }
-            async move { next.run(req).await }
+            let hide = if req.uri().path() == "/oauth/token" {
+                token_count.fetch_add(1, Ordering::SeqCst);
+                lose.swap(false, Ordering::SeqCst)
+            } else {
+                false
+            };
+            async move {
+                let result = next.run(req).await;
+                if hide {
+                    assert!(result.status().is_success());
+                    axum::response::Response::builder()
+                        .status(503)
+                        .body(Body::empty())
+                        .unwrap()
+                } else {
+                    result
+                }
+            }
         },
     ));
     let service = tokio::spawn(async move { axum::serve(net, router).await.unwrap() });
@@ -135,9 +156,37 @@ async fn internal_login_rotation_admission_and_signout() {
     let store = Memory(Mutex::new(Some(Stored::new(
         serde_json::from_value(data).unwrap(),
     ))));
+    b.post("account/profile", json!({"nickname":"Changed"}), 200)
+        .await;
+    let events = client.events().await.unwrap();
+    let profile = events
+        .iter()
+        .find(|e| e.kind == sdk::EventKind::ProfileUpdated)
+        .unwrap();
+    client.acknowledge(profile, None).await.unwrap();
+    assert!(
+        client
+            .events()
+            .await
+            .unwrap()
+            .iter()
+            .all(|e| e.id != profile.id)
+    );
+    let first_tag = store.load("a").await.unwrap().unwrap().logout_tag();
+    assert!(matches!(
+        client
+            .suspend_logout(&store, "a", Uuid::new_v4(), false)
+            .await,
+        Err(Error::SessionChanged)
+    ));
+    assert!(!store.load("a").await.unwrap().unwrap().pending_logout());
     let (one, two) = tokio::join!(client.managed(&store, "a"), client.managed(&store, "a"));
     let refreshed = one.unwrap();
     assert_eq!(refreshed.sid(), two.unwrap().sid());
+    assert_eq!(
+        store.load("a").await.unwrap().unwrap().logout_tag(),
+        first_tag
+    );
     assert!(matches!(
         client.introspect(&session, Activity::Passive).await,
         Err(Error::Inactive)
@@ -146,6 +195,38 @@ async fn internal_login_rotation_admission_and_signout() {
         .await
         .unwrap();
     assert!(verified.0.is_system_admin);
+    // Lose a successful token response after ID has committed the rotation.
+    // The foreground sign-out overlaps the refresh in the same storage row.
+    let extra = client
+        .start_login(Ui::Frame, &[], Screen::Login, false)
+        .await
+        .unwrap();
+    let req = extra.descriptor["request"].as_str().unwrap();
+    let proof = browser(&b, &extra.descriptor, false).await;
+    let second = client
+        .finish_login(extra.pending, req, &proof)
+        .await
+        .unwrap();
+    let mut expiring = serde_json::to_value(second).unwrap();
+    expiring["exp"] = json!(0);
+    let lost = Memory(Mutex::new(Some(Stored::new(
+        serde_json::from_value(expiring).unwrap(),
+    ))));
+    let tag = lost.load("b").await.unwrap().unwrap().logout_tag();
+    let before = tokens.load(Ordering::SeqCst);
+    lose_next.store(true, Ordering::SeqCst);
+    let (renewed, signout) = tokio::join!(biased;
+        client.managed(&lost,"b"),
+        client.suspend_logout(&lost,"b",tag,false)
+    );
+    assert!(matches!(renewed, Err(Error::Unavailable)));
+    assert!(signout.is_err());
+    assert!(lost.load("b").await.unwrap().unwrap().pending_logout());
+    for _ in 0..2 {
+        assert!(client.suspend_logout(&lost, "b", tag, true).await.is_err());
+    }
+    assert_eq!(tokens.load(Ordering::SeqCst) - before, 1);
+    assert_eq!(b.get("session", 200).await["user"]["id"], 10001);
     // Simulate a user who leaves a page open past the access token lifetime.
     sqlx::query("UPDATE access_tokens SET expires_at=now()-interval '1 second' WHERE client_id=$1")
         .bind(client.client_id())
@@ -155,7 +236,13 @@ async fn internal_login_rotation_admission_and_signout() {
     let mut waiting = serde_json::to_value(&refreshed).unwrap();
     waiting["exp"] = json!(0);
     *store.0.lock().await = Some(Stored::new(serde_json::from_value(waiting).unwrap()));
-    let done = client.suspend_logout(&store, "a", false).await.unwrap();
+    let tag = store.load("a").await.unwrap().unwrap().logout_tag();
+    // No initial request reached the server. Retry may suspend only the original login.
+    assert!(matches!(
+        client.suspend_logout(&store, "a", first_tag, true).await,
+        Err(Error::SessionChanged)
+    ));
+    let done = client.suspend_logout(&store, "a", tag, true).await.unwrap();
     assert!(matches!(
         client.managed(&store, "a").await,
         Err(Error::Inactive)
@@ -164,7 +251,7 @@ async fn internal_login_rotation_admission_and_signout() {
     let receipt = browser(&b, &done.descriptor, true).await;
     // The application loses the first browser reply. A retry only resolves
     // the original session, even after its credentials are gone.
-    let again = client.suspend_logout(&store, "a", true).await.unwrap();
+    let again = client.suspend_logout(&store, "a", tag, true).await.unwrap();
     let another = again.descriptor["request"].as_str().unwrap();
     let second = browser(&b, &again.descriptor, true).await;
     assert!(matches!(

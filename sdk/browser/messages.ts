@@ -12,3 +12,13 @@ const messages:Record<Language,readonly [string,string,string,string]>={
   ru:['Подтвердите выход.','Выход из всех приложений не подтверждён. Повторите попытку.','Аккаунт изменился. Завершён только предыдущий сеанс приложения.','В локальной среде выход выполняется только из этого приложения.']
 }
 export const logoutText=(i:0|1|2|3)=>messages[deviceLanguage()][i]
+
+// Keep the upgrade reason readable even if the server sent a different locale.
+const upgrade:Record<Language,string>={
+  'zh-CN':'请刷新页面后使用最新版 DN7 ID SDK。','zh-TW':'請重新整理頁面以使用最新版 DN7 ID SDK。',
+  en:'Refresh this page to load the latest DN7 ID SDK.',ja:'ページを再読み込みして最新の DN7 ID SDK を使用してください。',
+  ko:'최신 DN7 ID SDK를 사용하려면 페이지를 새로 고침하세요.',fr:'Actualisez la page pour charger la dernière version du SDK DN7 ID.',
+  de:'Aktualisieren Sie die Seite, um das aktuelle DN7 ID SDK zu laden.',es:'Actualiza la página para cargar la última versión del SDK de DN7 ID.',
+  pt:'Atualize a página para carregar a versão mais recente do SDK do DN7 ID.',ru:'Обновите страницу, чтобы загрузить последнюю версию DN7 ID SDK.'
+}
+export const upgradeError=()=>({reason:'sdk_required',message:upgrade[deviceLanguage()]})

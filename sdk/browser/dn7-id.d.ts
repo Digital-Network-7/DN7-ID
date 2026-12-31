@@ -18,7 +18,7 @@ declare namespace DN7Browser {
     readonly contract?: unknown
   }
   type Operation=Promise<Result>
-  type Confirm={confirmed?:true; confirm?:()=>boolean|Promise<boolean>}
+  type Confirm={logoutTag?:string;confirmed?:true; confirm?:()=>boolean|Promise<boolean>}
   interface LogoutOptions extends Confirm {
     start:Endpoint
     complete:Endpoint

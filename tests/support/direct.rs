@@ -707,7 +707,9 @@ async fn browser_protocol_is_mandatory_only_for_sdk_calls() {
     let f = Instance::start().await;
     let mut user = f.system_admin().await;
     let site = app(&mut user).await;
+    let token = json!({"request":"X".repeat(43)});
     for (path, t) in [
+        ("/api/v1/auth/direct/logout", token),
         ("/api/v1/auth/silent", start(&f, &site, 200).await),
         ("/api/v1/auth/direct", begin(&f, &site, 200).await),
     ] {
@@ -720,6 +722,14 @@ async fn browser_protocol_is_mandatory_only_for_sdk_calls() {
             .unwrap();
         let r = user.router.clone().oneshot(request).await.unwrap();
         assert_eq!(r.status(), 400);
+        assert_eq!(
+            r.headers().get("access-control-allow-origin").unwrap(),
+            ORIGIN_APP
+        );
+        assert_eq!(
+            r.headers().get("access-control-allow-credentials").unwrap(),
+            "true"
+        );
         let body: Value =
             serde_json::from_slice(&to_bytes(r.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(body["error"], "sdk_required");

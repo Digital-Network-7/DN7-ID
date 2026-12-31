@@ -15,7 +15,7 @@ type Status='idle'|'local_confirmation'|'checking'|'verify'|'ready'|'email_sent'
   'complete'|'failed'|'expired'|'access_denied'|'official_required'|'cancelled'|'fallback'
 type ActionFn=()=>Promise<Data>
 const key=(v:unknown)=>{if(!opaque(v))throw new Failure('invalid_response');return v}
-const stopReasons=['environment','rate_limited','login_limit','login_expired','verification_expired','email_expired','email_limit']
+const stopReasons=['sdk_required','environment','rate_limited','login_limit','login_expired','verification_expired','email_expired','email_limit']
 function passkeys(){
   return window.isSecureContext&&typeof PublicKeyCredential!=='undefined'&&navigator.credentials&&
     typeof PublicKeyCredential.parseRequestOptionsFromJSON==='function'&&typeof PublicKeyCredential.prototype.toJSON==='function'

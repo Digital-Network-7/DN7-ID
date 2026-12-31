@@ -83,6 +83,7 @@ jobs:
           npm --prefix web ci --no-audit --no-fund
           npm --prefix web test
           npm --prefix web run build
+          node .github/scripts/hosted-sdk.mjs
           digest=$(find web/dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
           echo "sha=$digest" >> "$GITHUB_OUTPUT"
       - name: Share the tested UI with both architectures

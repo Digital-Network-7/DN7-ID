@@ -1,4 +1,5 @@
 // DN7 ID · first-party applications. Only the application's backend can redeem a receipt.
+import {upgradeError} from './messages.ts'
 import {wire} from './protocol.ts'
 import {session} from './state.ts'
 import {signingOut} from './logout.ts'
@@ -60,7 +61,7 @@ export function frames(host:Window) {
       const data = response.status === 204 ? {} : await response.json()
       if (!response.ok || data?.error) {
         const status = data?.error || data?.status
-        throw Object.assign(Error('DN7 ID request failed'), {status:refusal(status) ? status : 'failed'})
+        throw Object.assign(Error('DN7 ID request failed'), {status:refusal(status)||status==='sdk_required' ? status : 'failed'})
       }
       return data
     } finally {
@@ -238,6 +239,7 @@ export function frames(host:Window) {
             response = await post(issuer + '/api/v1/auth/silent', {request,...wire}, signal, true)
           } catch (error) {
             const code=(error as Data)?.status
+            if (code==='sdk_required')return {status:'failed',...upgradeError()}
             if (refusal(code)) response = result(code)
             else if (!interactive) throw error
           }
@@ -275,6 +277,7 @@ export function frames(host:Window) {
       } catch (error) {
         if (stale()) return result('cancelled')
         const failure=error as Data
+        if (failure?.status==='sdk_required')return {status:'failed',...upgradeError()}
         if (refusal(failure?.error)) return result(failure.error)
         if (refusal(failure?.status)) return result(failure.status)
         // Never start a second flow after sending a receipt for redemption.

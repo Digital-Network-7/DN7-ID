@@ -181,7 +181,10 @@ pub(super) async fn confirm(
     h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Response> {
-    let o = caller(&s, &h, &v)?;
+    let o = caller(&s, &h)?;
+    if let Some(r) = sdk_upgrade(&v, &o)? {
+        return Ok(r);
+    }
     if v["confirmed"] != true {
         return Err(bad("请先确认退出登录"));
     }

@@ -252,3 +252,13 @@ test('callbacks reporting an access denial never trigger the redirect fallback',
   assert.deepEqual(await h.client.init({protected:true}),{status:'access_denied'})
   assert.equal(h.fallback.mock.callCount(),0)
 })
+
+test('obsolete SDK is surfaced to a silent caller with no fallback',async t=>{
+  const h=await setup(t)
+  h.answer({error:'sdk_required'})
+  const result=await h.client.init({silent:true})
+  assert.equal(result.reason,'sdk_required')
+  assert.equal(result.status,'failed')
+  assert.match(result.message,/刷新|reload|refresh/i)
+  assert.equal(h.fallback.mock.callCount(),0)
+})

@@ -163,7 +163,10 @@ pub(super) async fn formal(
     mut h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Response> {
-    let caller = caller(&s, &h, &v)?;
+    let caller = caller(&s, &h)?;
+    if let Some(r) = sdk_upgrade(&v, &caller)? {
+        return Ok(r);
+    }
     let flow = Flow::load(&s, &h, &v, false).await?;
     if caller != flow.origin {
         return Err(denied());

@@ -1,3 +1,4 @@
+import {upgradeError} from './messages.ts'
 import {wire} from './protocol.ts'
 import {environment,translate} from './text.ts'
 
@@ -13,6 +14,7 @@ export class Failure extends Error{
   }
 }
 export function resultError(error:unknown){
+  if(error instanceof Failure&&error.reason==='sdk_required')return upgradeError()
   const tr=translate()
   if(!(error instanceof Failure))return {reason:'failed',message:tr('本次操作未完成，请稍后重试')}
   const reason=error.reason

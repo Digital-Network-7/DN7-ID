@@ -1,48 +1,54 @@
-// The only persisted value is a suppression marker. No IDs, cookies, tokens,
-// proof challenges or receipts ever cross tabs. Backend session state wins.
+// The optional suffix is an independent, non-authorizing random marker.
+// No user IDs, session keys, credentials or receipts cross application tabs.
 type Status='unknown'|'pending'|'signed_out'|'signed_in'|'session_changed'
 export type Snapshot=Readonly<{status:Status;paused:boolean}>
 type Change=()=>void
 const key='dn7-id:logout:v1'
+export const isTag=(v:unknown):v is string=>typeof v==='string'&&/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(v)
 const sessions=new WeakMap<Window,ReturnType<typeof create>>()
 function create(host:Window){
   const listeners=new Set<Change>(),interrupts=new Set<Change>()
   let snapshot:Snapshot=Object.freeze({status:'unknown',paused:false})
-  let generation=0
+  let generation=0,tag:string|undefined
   let channel:BroadcastChannel|undefined
   const notify=(handlers:Set<Change>)=>{
     for(const fn of [...handlers])try{fn()}catch{/* Host code cannot block another subscriber. */}
   }
-  function update(status:Status,outgoing=false){
-    if(snapshot.status===status)return
+  function update(status:Status,outgoing=false,marker?:string){
+    // Two consecutive sign-ins can represent different accounts.
+    if(snapshot.status===status&&status!=='signed_in'&&tag===marker)return
     generation++
+    tag=status==='pending'&&isTag(marker)?marker:undefined
     snapshot=Object.freeze({status,paused:status==='pending'||status==='session_changed'})
-    if(status!=='unknown')notify(interrupts)
     if(outgoing){
+      const value=tag?'pending:'+tag:status
       try{
-        if(snapshot.paused)host.localStorage.setItem(key,status)
+        if(snapshot.paused)host.localStorage.setItem(key,value)
         else host.localStorage.removeItem(key)
       }catch{/* Private browsing can disable storage. */}
-      try{channel?.postMessage(status)}catch{/* Same-tab coordination remains available. */}
+      try{channel?.postMessage(value)}catch{/* Same-tab coordination remains available. */}
     }
+    if(status!=='unknown')notify(interrupts)
     notify(listeners)
+  }
+  function receive(value:unknown){
+    if(value==='pending'||value==='session_changed'||value==='signed_in'||value==='signed_out')update(value)
+    else if(typeof value==='string'&&value.startsWith('pending:')&&isTag(value.slice(8)))update('pending',false,value.slice(8))
   }
   const refresh=()=>{
     try{
       const state=host.localStorage.getItem(key)
-      if(state==='pending'||state==='session_changed')update(state)
+      if(state)receive(state)
       else if(snapshot.paused)update('unknown')
     }catch{/* Use in-memory state. */}
   }
   refresh()
-  host.addEventListener('storage',e=>{if(e.key===key)refresh()})
+  host.addEventListener('storage',e=>{if(e.key===key||e.key===null)refresh()})
   host.addEventListener('pageshow',refresh)
   try{
     if('BroadcastChannel' in host){
       channel=new (host.BroadcastChannel as typeof BroadcastChannel)(key)
-      channel.onmessage=({data})=>{
-        if(data==='pending'||data==='session_changed'||data==='signed_in'||data==='signed_out')update(data)
-      }
+      channel.onmessage=({data})=>receive(data)
     }
   }catch{/* Storage events are an independent fallback. */}
   const listen=(set:Set<Change>,fn:Change)=>{set.add(fn);return ()=>{set.delete(fn)}}
@@ -50,7 +56,8 @@ function create(host:Window){
     subscribe:(fn:Change)=>listen(listeners,fn),
     interrupt:(fn:Change)=>listen(interrupts,fn),
     getSnapshot:()=>snapshot,
-    publish:(status:Status)=>update(status,true),
+    publish:(status:Status,marker?:string)=>update(status,true,marker),
+    pendingTag:()=>tag,
     generation:()=>generation
   }
 }

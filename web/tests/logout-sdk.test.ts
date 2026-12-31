@@ -29,7 +29,7 @@ async function setup(t:TestContext,here=origin){
     return {status:'complete',reason:'signed_out'}
   })
   const onLocalLogout=t.mock.fn(()=>events.push('local'))
-  const options={start,complete,onLocalLogout}
+  const options={start,complete,onLocalLogout,logoutTag:'03167e59-4865-4132-b5c8-e63892dded62'}
   t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
     assert.equal(url,'https://id.dn7.cn/api/v1/auth/direct/logout')
     events.push('id')
@@ -130,4 +130,80 @@ test('React binding releases its sign-in client when unmounted',async t=>{
   cleanup()
   assert.equal((await client.logout({confirmed:true})).status,'cancelled')
   assert.equal(h.start.mock.callCount(),0)
+})
+
+test('debug logout requires a local handler and cannot promise a sign-out it never performed',async t=>{
+  const h=await setup(t,'https://localhost:8443')
+  const result=await h.sdk.logout({start:h.start,complete:h.complete,confirmed:true})
+  assert.equal(result.status,'configuration_required')
+  assert.deepEqual(h.events,[])
+  assert.equal(h.store.size,0)
+})
+
+
+test('a later login during confirmation cancels the old dialog even when status stays signed_in',async t=>{
+  const h=await setup(t)
+  const {session}=await server.ssrLoadModule('/@fs/'+resolve('../sdk/browser/state.ts'))
+  const bus=session(h.host)
+  bus.publish('signed_in')
+  const result=await h.sdk.logout({...h.options,confirm:async()=>{
+    await Promise.resolve()
+    bus.publish('signed_in')
+    return true
+  }})
+  assert.equal(result.status,'cancelled')
+  assert.equal(bus.getSnapshot().status,'signed_in')
+  assert.deepEqual(h.events,[])
+})
+test('a failed first call retries the same logout tag and cannot follow a changed app cookie',async t=>{
+  const h=await setup(t)
+  const retryTag='12345678-0000-4000-a000-111111111111'
+  const calls:Record<string,unknown>[]=[]
+  const start=async (data:Record<string,string>)=>{
+    calls.push(data)
+    if(calls.length===1)throw Error('offline')
+    return {status:'session_changed'}
+  }
+  const result=await h.sdk.logout({...h.options,start,confirmed:true})
+  assert.equal(result.status,'pending')
+  const retry=await h.sdk.retryLogout({...h.options,start,logoutTag:retryTag})
+  assert.equal(retry.status,'session_changed')
+  assert.equal(calls.length,2)
+  for(const [i,call] of calls.entries()){
+    assert.equal(call.logout_tag,h.options.logoutTag)
+    assert.equal(call.retry,i===1)
+  }
+  assert.equal(h.calls.length,0)
+})
+test('missing application logout binding cannot initiate production sign-out',async t=>{
+  const h=await setup(t)
+  assert.equal((await h.sdk.logout({...h.options,logoutTag:undefined,confirmed:true})).status,'configuration_required')
+  assert.deepEqual(h.events,[])
+})
+test('obsolete protocol gives a refresh instruction instead of starting a fallback',async t=>{
+  const h=await setup(t)
+  const result=await h.sdk.logout({...h.options,confirmed:true,start:()=>({error:'sdk_required'})})
+  assert.equal(result.status,'pending')
+  assert.equal(result.reason,'sdk_required')
+  assert.match(result.message,/刷新|reload|refresh/i)
+})
+
+test('a reload keeps only the original random marker for retry and clears it after completion',async t=>{
+  const h=await setup(t)
+  h.offline(true)
+  assert.equal((await h.sdk.logout({...h.options,confirmed:true})).status,'pending')
+  assert.deepEqual([...h.store.values()],['pending:'+h.options.logoutTag])
+  const next=await setup(t)
+  for(const [key,value] of h.store)next.store.set(key,value)
+  const r=await next.sdk.retryLogout({...next.options,logoutTag:undefined})
+  assert.equal(r.status,'complete')
+  assert.equal(next.start.mock.calls[0].arguments[0].logout_tag,h.options.logoutTag)
+  assert.equal(next.store.size,0)
+})
+test('debug cleanup failure is never reported as local success',async t=>{
+  const h=await setup(t,'https://localhost:8443')
+  const r=await h.sdk.logout({...h.options,onLocalLogout:()=>false,confirmed:true})
+  assert.equal(r.status,'pending')
+  assert.equal(h.calls.length,0)
+  assert.equal((await h.sdk.retryLogout(h.options)).status,'local_only')
 })

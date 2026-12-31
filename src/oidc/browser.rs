@@ -66,24 +66,33 @@ fn origin(s: &State, h: &HeaderMap) -> Result<String> {
     Ok(raw.to_owned())
 }
 
-fn caller(s: &State, h: &HeaderMap, v: &Value) -> Result<String> {
+fn caller(s: &State, h: &HeaderMap) -> Result<String> {
     let o = origin(s, h)?;
     if !matches!(head(h, "sec-fetch-site"), "" | "same-site")
         || !matches!(head(h, "sec-fetch-dest"), "" | "empty")
     {
         return Err(denied());
     }
-    if v["sdk"] != "dn7-id-browser"
-        || v["protocol"] != 1
-        || v["sdk_version"] != env!("CARGO_PKG_VERSION")
-    {
-        return Err(Error(
-            StatusCode::BAD_REQUEST,
-            "sdk_required",
-            "请刷新页面后使用最新版 DN7 ID SDK",
-        ));
-    }
     Ok(o)
+}
+
+// Expose only the generic upgrade message to an accepted first-party
+// origin. Ticket and session errors remain subject to their usual checks.
+fn sdk_upgrade(v: &Value, o: &str) -> Result<Option<Response>> {
+    if v["sdk"] == "dn7-id-browser"
+        && v["protocol"] == 1
+        && v["sdk_version"] == env!("CARGO_PKG_VERSION")
+    {
+        return Ok(None);
+    }
+    let mut response = Error(
+        StatusCode::BAD_REQUEST,
+        "sdk_required",
+        "请刷新页面后使用最新版 DN7 ID SDK",
+    )
+    .into_response();
+    cors(&mut response, o)?;
+    Ok(Some(response))
 }
 
 fn cors(r: &mut Response, o: &str) -> Result<()> {
@@ -282,7 +291,10 @@ async fn complete(s: &State, q: &AuthRequest, key: &str, reply: Value) -> Result
 }
 
 async fn silent_login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
-    let o = caller(&s, &h, &v)?;
+    let o = caller(&s, &h)?;
+    if let Some(r) = sdk_upgrade(&v, &o)? {
+        return Ok(r);
+    }
     let key = required(&v, "request", 43)?;
     let (mut q, bound) = load(&s, LOGIN, key).await?;
     if o != bound {

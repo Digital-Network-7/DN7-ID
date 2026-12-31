@@ -16,7 +16,7 @@ const define={__DN7_SDK_TEXT__:JSON.stringify(Object.fromEntries(Object.keys(lan
 // One classic script, no import map, React runtime, locale requests or CDN.
 async function bundle(){
   const output=await build({configFile:false,publicDir:false,logLevel:'error',define,
-    build:{target:'es2022',write:false,lib:{entry:fileURLToPath(new URL('../sdk/browser/index.ts',import.meta.url)),
+    build:{target:'es2022',write:false,lib:{entry:fileURLToPath(new URL('../sdk/browser/entry.ts',import.meta.url)),
       formats:['iife'],name:'DN7SDK'}}})
   const chunk=(Array.isArray(output)?output[0]:output)
   if(!('output' in chunk)||chunk.output.length!==1||chunk.output[0].type!=='chunk')throw Error('Unexpected SDK output')

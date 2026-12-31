@@ -697,7 +697,7 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     let admin = s.verified_admin(&h).await?;
     let id = required(&v, "id", 80)?;
     let action = field(&v, "action");
-    if id == "dn7_identity" {
+    if id == "dn7_identity" && action != "emergency" {
         return Err(denied());
     }
     let mut tx = s.pool.begin().await?;
@@ -732,6 +732,43 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
             sqlx::query("UPDATE clients SET previous_hash=secret_hash,previous_until=now()+interval '1 hour',secret_hash=$2 WHERE id=$1")
               .bind(id).bind(hash(&secret)).execute(&mut *tx).await?;
             out["secret"] = json!(secret)
+        }
+        "emergency" if flag(&v, "confirm") => {
+            if id == "dn7_identity" {
+                sqlx::query("UPDATE clients SET security_version=security_version+1,version=version+1 WHERE id=$1")
+                    .bind(id).execute(&mut *tx).await?;
+            } else {
+                let secret = opaque();
+                sqlx::query(
+                    "UPDATE clients SET previous_hash=NULL,previous_until=NULL,secret_hash=$2,
+                    security_version=security_version+1, version=version+1 WHERE id=$1",
+                )
+                .bind(id)
+                .bind(hash(&secret))
+                .execute(&mut *tx)
+                .await?;
+                if let Some(child) = sqlx::query_scalar::<_, String>(
+                    "SELECT id FROM clients WHERE debug_parent=$1 FOR UPDATE",
+                )
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                {
+                    let replacement = opaque();
+                    sqlx::query("UPDATE clients SET enabled=false,secret_hash=$2,debug_secret=$3,security_version=security_version+1,version=version+1
+                     WHERE id=$1").bind(&child).bind(hash(&replacement)).bind(s.seal(&format!("debug:{child}"),replacement.as_bytes())?).execute(&mut *tx).await?;
+                }
+                sqlx::query("DELETE FROM access_tokens WHERE client_id IN (SELECT id FROM clients WHERE id=$1 OR debug_parent=$1)")
+                    .bind(id).execute(&mut *tx).await?;
+                sqlx::query(
+                    "UPDATE grants SET revoked_at=now(),revision=revision+1 WHERE client_id IN
+                   (SELECT id FROM clients WHERE id=$1 OR debug_parent=$1) AND revoked_at IS NULL",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                out["secret"] = json!(secret);
+            }
         }
         "revoke" => {
             sqlx::query("UPDATE clients SET previous_hash=NULL,previous_until=NULL WHERE id=$1")

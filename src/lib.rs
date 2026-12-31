@@ -69,6 +69,7 @@ pub struct State {
     passwords: Arc<PasswordPool>,
     appeal_slots: Arc<tokio::sync::Semaphore>,
     media_slots: Arc<tokio::sync::Semaphore>,
+    managed_holder: Arc<tokio::sync::Mutex<Option<Arc<services::proof::Holder>>>>,
     dummy: Arc<str>,
 }
 impl State {
@@ -115,6 +116,7 @@ impl State {
             passwords: Arc::new(PasswordPool::new()),
             appeal_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             media_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+            managed_holder: Default::default(),
             dummy: dummy.into(),
         })
     }
@@ -256,7 +258,7 @@ async fn guard(
     let url = req.uri().path();
     let protocol = url.starts_with("/oauth/") || url.starts_with("/oidc/");
     let api = url.starts_with("/api/") || protocol || url == "/logout";
-    let token_response = matches!(url, "/oauth/token" | "/oidc/token");
+    let token_response = matches!(url, "/oauth/token" | "/oidc/token" | "/api/v1/app/token");
     let end_session = url == "/logout";
     let asset = url.starts_with("/assets/");
     let package = url.starts_with("/sdk/crates/dn7-id-sdk/") && url.ends_with("/download");

@@ -12,12 +12,17 @@ use sqlx::FromRow;
 
 mod directory;
 pub(crate) mod events;
+mod instances;
+pub(crate) mod proof;
+mod tokens;
 
 #[derive(sqlx::FromRow)]
 struct Principal {
     id: String,
     application_id: String,
     debug: bool,
+    epoch: i64,
+    credential_epoch: i64,
     #[sqlx(flatten)]
     credentials: clients::ClientCredentials,
 }
@@ -25,7 +30,7 @@ struct Principal {
 async fn caller(s: &State, h: &HeaderMap) -> Result<Principal> {
     let (id, secret) = oidc::service_credentials(s, h).await?;
     let row=sqlx::query_as::<_,Principal>("SELECT c.id,p.id AS application_id,c.debug_parent IS NOT NULL AS debug,
-      c.secret_hash,c.previous_hash,c.previous_until FROM clients c JOIN clients p ON p.id=coalesce(c.debug_parent,c.id)
+      p.security_version AS epoch,c.security_version AS credential_epoch,c.secret_hash,c.previous_hash,c.previous_until FROM clients c JOIN clients p ON p.id=coalesce(c.debug_parent,c.id)
       WHERE c.id=$1 AND c.app_type='internal' AND NOT p.builtin AND c.enabled AND p.enabled
       AND (c.debug_parent IS NULL OR c.debug_until>now())")
       .bind(&id).fetch_optional(&s.pool).await?;
@@ -66,6 +71,11 @@ async fn consistent(s: &State) -> Result<sqlx::Transaction<'static, sqlx::Postgr
 
 pub fn routes() -> Router<State> {
     Router::new()
+        .route("/app/token", post(tokens::issue))
+        .route("/app/token/introspect", post(tokens::introspect))
+        .route("/app/instances/retire", post(instances::retire))
+        .route("/admin/apps/{id}/instances", get(instances::list))
+        .route("/admin/apps/instances/revoke", post(instances::revoke))
         .route("/app/applications", get(directory::all))
         .route("/app/applications/{id}", get(directory::one))
         .route("/app/applications/by-key/{key}", get(directory::by_key))

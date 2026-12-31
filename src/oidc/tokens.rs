@@ -219,7 +219,7 @@ async fn renew(s: &State, c: &Client, token: &str) -> Result<Json<Value>> {
     Err(invalid_grant())
 }
 
-pub(super) async fn sign(cfg: &Arc<Config>, claims: Value, typ: &'static str) -> Result<String> {
+pub(crate) async fn sign(cfg: &Arc<Config>, claims: Value, typ: &'static str) -> Result<String> {
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
     header.kid = Some(cfg.kid.clone());
     header.typ = Some(typ.to_owned());

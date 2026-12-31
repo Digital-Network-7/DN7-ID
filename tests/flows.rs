@@ -3104,3 +3104,6 @@ mod sdk_registry;
 
 #[path = "support/applications.rs"]
 mod applications;
+
+#[path = "support/app_tokens.rs"]
+mod app_tokens;

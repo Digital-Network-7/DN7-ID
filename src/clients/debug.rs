@@ -183,7 +183,7 @@ async fn update(
         "rotate" => {
             let secret = opaque();
             sqlx::query(
-                "UPDATE clients SET secret_hash=$2,debug_secret=$3,version=version+1,
+                "UPDATE clients SET secret_hash=$2,debug_secret=$3,version=version+1,security_version=security_version+1,
                            previous_hash=NULL,previous_until=NULL WHERE id=$1",
             )
             .bind(&id)

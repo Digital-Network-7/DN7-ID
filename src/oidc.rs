@@ -21,6 +21,7 @@ mod mock;
 mod tokens;
 pub(crate) use logout::logout_token;
 use sqlx::{FromRow, Row, postgres::PgRow};
+pub(crate) use tokens::sign as sign_service;
 use url::Url;
 
 fn invalid_client() -> Error {
@@ -116,6 +117,10 @@ async fn discovery(S(s): S<State>, Extension(mode): Extension<AppType>) -> Json<
     match mode {
         AppType::Internal => {
             doc["end_session_endpoint"] = json!(format!("{issuer}/logout"));
+            doc["dn7_application_token_endpoint"] = json!(format!("{issuer}/api/v1/app/token"));
+            doc["dn7_service_discovery_endpoint"] =
+                json!(format!("{issuer}/api/v1/app/applications"));
+            doc["dn7_application_dpop_signing_alg_values_supported"] = json!(["ES256"]);
             doc["backchannel_logout_supported"] = json!(true);
             doc["backchannel_logout_session_supported"] = json!(true);
             doc["subject_types_supported"] = json!(["public"]);

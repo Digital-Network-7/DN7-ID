@@ -1,4 +1,5 @@
 use crate::crypto::{random, timestep, totp};
+use crate::protection::window::{Attempt, Check};
 use crate::session::issue;
 use crate::*;
 use axum::{extract::State as S, routing::post};
@@ -498,6 +499,7 @@ pub(crate) async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -
                 e
             }
         })?;
+    let daily = Attempt::start(&s, id, Check::Secondary).await?;
     let mut tx = s.pool.begin().await?;
     let secret: String = sqlx::query_scalar(
         "SELECT totp FROM users WHERE id=$1 AND auth_version=$2 AND totp IS NOT NULL
@@ -522,7 +524,17 @@ pub(crate) async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -
     } else {
         otp_on(&s, &mut tx, id, proof.ver, &secret, field(&v, "otp")).await
     };
+    let factor = if code.is_empty() {
+        "totp"
+    } else {
+        "recovery_code"
+    };
     if let Err(e) = result {
+        tx.rollback().await?;
+        let e = match daily.finish(&s, &h, factor, Err(e)).await {
+            Err(e) => e,
+            Ok(()) => return Err(busy()),
+        };
         if e.0 == StatusCode::UNAUTHORIZED && attempts >= 8 {
             // The account's rate window may end before this ticket expires.
             // Do not let the exhausted ticket start another window.
@@ -531,6 +543,7 @@ pub(crate) async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -
         }
         return Err(e);
     }
+    daily.finish(&s, &h, factor, Ok(())).await?;
     // GETDEL arbitrates concurrent submissions. A loser rolls back its
     // counter or recovery-code update, even with two different valid codes.
     s.lookup("second", ticket, true)
@@ -568,15 +581,22 @@ pub(crate) async fn mail_check(
                 e
             }
         })?;
-    if !equal(field(&data, "code"), &hash(field(&v, "code"))) {
-        if attempts >= 5 {
-            return Err(exhausted());
-        }
-        return Err(Error(
+    let daily = Attempt::start(&s, proof.id, Check::Secondary).await?;
+    let result = if equal(field(&data, "code"), &hash(field(&v, "code"))) {
+        Ok(())
+    } else {
+        Err(Error(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",
             "登录验证码不正确，请重新输入。",
-        ));
+        ))
+    };
+    if let Err(e) = daily.finish(&s, &h, "login_mail", result).await {
+        if attempts >= 5 && e.0 == StatusCode::UNAUTHORIZED {
+            s.lookup("login-code", ticket, true).await?;
+            return Err(exhausted());
+        }
+        return Err(e);
     }
     s.lookup("login-code", ticket, true)
         .await?

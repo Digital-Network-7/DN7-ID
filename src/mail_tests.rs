@@ -531,6 +531,7 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         )
         .await;
     assert_eq!(wrong["reason"], "login_code_incorrect");
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM audit WHERE user_id=$1 AND action='security.verification_failed' AND detail->>'factor'='login_mail'").bind(uid).fetch_one(&f.state.pool).await.unwrap(),1);
     b.post(
         "auth/mail_check",
         json!({"ticket":risk["ticket"],"code":digits(&text)}),
@@ -1681,5 +1682,157 @@ async fn quota_new_device_needs_server_login_history() {
             .0,
         429
     );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn mail_verification_failures_are_counted_and_notices_coalesce() {
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let (mut b, _) = f.enrolled_system_admin().await;
+    let s = &f.state;
+    sqlx::query("UPDATE users SET email='account@example.invalid' WHERE id=10001")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let request = json!({"action":"codes","method":"password_otp","password":"invalid test value"});
+    for _ in 0..2 {
+        b.post("account/verify/finish", request.clone(), 401).await;
+    }
+    let (records,notifications):(i64,i64)=sqlx::query_as("SELECT
+      (SELECT count(*) FROM audit WHERE user_id=10001 AND action='security.verification_failed'),
+      (SELECT count(*) FROM outbox WHERE user_id=10001 AND kind='notice' AND payload='security.verification_failed')")
+      .fetch_one(&s.pool).await.unwrap();
+    assert_eq!((records, notifications), (2, 1));
+    let key = s.key("fail-day-sensitive", "10001");
+    let mut db = s.redis.clone();
+    assert_eq!(db.zcard::<_, i64>(&key).await.unwrap(), 2);
+    assert!(
+        !db.exists::<_, bool>(s.key("fail", "user:10001"))
+            .await
+            .unwrap()
+    );
+    let until = chrono::Utc::now().timestamp() + 60;
+    let items: Vec<_> = (0..18).map(|i| (until, format!("attempt-{i}"))).collect();
+    db.zadd_multiple::<_, _, _, ()>(&key, &items).await.unwrap();
+    b.post("account/verify/finish", request, 429).await;
+    assert_eq!(db.zcard::<_, i64>(&key).await.unwrap(), 20);
+    b.post("auth/logout", json!({}), 200).await;
+    let second = b
+        .post(
+            "auth/login",
+            json!({"login":"AdminDemo","password":PASSWORD}),
+            200,
+        )
+        .await;
+    b.post(
+        "auth/second",
+        json!({"ticket":second["ticket"],"otp":"invalid"}),
+        401,
+    )
+    .await;
+    assert_eq!(
+        db.zcard::<_, i64>(s.key("fail-day-second", "10001"))
+            .await
+            .unwrap(),
+        1
+    );
+    f.close().await;
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn mail_daily_delivery_is_shared_by_address_with_recovery_reserve() {
+    use crate::mail::{Template, localized};
+    let f = mailbox().await;
+    let s = &f.state;
+    let to = "shared@example.invalid";
+    for i in 0..10 {
+        let kind = if i % 2 == 0 {
+            Template::Signup("012345")
+        } else {
+            Template::Contact("012345")
+        };
+        localized(&s.pool, s, 0, to, "en", kind).await.unwrap();
+    }
+    assert_eq!(
+        localized(
+            &s.pool,
+            s,
+            0,
+            "SHARED@EXAMPLE.INVALID",
+            "en",
+            Template::LoginCode("012345")
+        )
+        .await
+        .unwrap_err()
+        .0,
+        429
+    );
+    localized(
+        &s.pool,
+        s,
+        0,
+        to,
+        "en",
+        Template::Reset("https://example.invalid/"),
+    )
+    .await
+    .unwrap();
+    localized(
+        &s.pool,
+        s,
+        0,
+        "other@example.invalid",
+        "en",
+        Template::Bind("012345"),
+    )
+    .await
+    .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox WHERE kind='mail'")
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 12);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn mail_delivery_reserves_shared_security_capacity_and_coalesces_alerts() {
+    use crate::mail::budget::Class;
+    use redis::AsyncCommands;
+    let f = mailbox().await;
+    let s = &f.state;
+    let address = "alerts@example.invalid";
+    let mut db = s.redis.clone();
+    let expiry = chrono::Utc::now().timestamp() + 720;
+    let key = s.key("mail-hour", "code");
+    let items: Vec<_> = (0..749).map(|i| (expiry, format!("seed-{i}"))).collect();
+    db.zadd_multiple::<_, _, _, ()>(&key, &items).await.unwrap();
+    let id = Uuid::new_v4();
+    Class::Code.recipient(s, address, id).await.unwrap();
+    let (left, right) = tokio::join!(
+        Class::Code.delivery(s, address, id),
+        Class::Code.delivery(s, "two@example.invalid", Uuid::new_v4())
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert_eq!(
+        db.zcard::<_, i64>(s.key("mail-day-code", address))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.zcard::<_, i64>(&key).await.unwrap(), 750);
+    assert_eq!(
+        db.get::<_, i64>(s.key("mail-alert", "code:hour"))
+            .await
+            .unwrap(),
+        1
+    );
+    Class::Security
+        .delivery(s, address, Uuid::new_v4())
+        .await
+        .unwrap();
     f.close().await;
 }

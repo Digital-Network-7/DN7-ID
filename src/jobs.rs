@@ -203,7 +203,7 @@ impl Event {
                 "application did not acknowledge delivery"
             );
         } else {
-            mail::send(
+            if !mail::send(
                 s,
                 self.id,
                 self.user_id,
@@ -211,7 +211,10 @@ impl Event {
                 &self.payload,
                 self.language.as_deref(),
             )
-            .await?;
+            .await?
+            {
+                return Ok(Delivery::Rejected);
+            }
         }
         Ok(Delivery::Acknowledged)
     }

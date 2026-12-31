@@ -17,6 +17,7 @@ WITH history AS (
                WHEN 'password.changed' THEN '修改密码'
                WHEN 'email.changed' THEN '更新绑定邮箱'
                WHEN 'security.appeal_failed' THEN '申诉动态码核验未通过'
+               WHEN 'security.verification_failed' THEN '验证失败'
                WHEN 'security.login_check' THEN '异常登录验证'
                WHEN 'security.compromised' THEN '确认账号被盗，退出全部设备'
                WHEN 'security.totp' THEN '设置动态验证'

@@ -52,6 +52,7 @@ struct Text {
     login: &'static str,
     failed: &'static str,
     appeal_failed: &'static str,
+    verification_failed: &'static str,
     check: &'static str,
     compromised: &'static str,
     password: &'static str,
@@ -92,6 +93,7 @@ impl Text {
             "login" => self.login,
             "login.failed" => self.failed,
             "security.appeal_failed" => self.appeal_failed,
+            "security.verification_failed" => self.verification_failed,
             "security.login_check" => self.check,
             "security.compromised" => self.compromised,
             "password.changed" => self.password,
@@ -262,6 +264,7 @@ fn translations_preserve_values_for_every_language() {
 }
 
 const EN: Text = Text {
+    verification_failed: "An identity check failed. If this wasn’t you, review your sign-in methods and devices.",
     signup: "Registration code",
     contact: "Recovery email verification code",
     login_code: "Sign-in code",
@@ -310,6 +313,7 @@ const EN: Text = Text {
 };
 
 const ZH_CN: Text = Text {
+    verification_failed: "有一次身份验证未通过。如非本人操作，请核对登录设备和验证方式。",
     signup: "注册验证码",
     contact: "申诉邮箱验证码",
     login_code: "登录验证码",
@@ -358,6 +362,7 @@ const ZH_CN: Text = Text {
 };
 
 const ES: Text = Text {
+    verification_failed: "Una verificación de identidad ha fallado. Si no fuiste tú, revisa tus dispositivos y métodos de acceso.",
     signup: "Código de registro",
     contact: "Código para el correo de recuperación",
     login_code: "Código de inicio de sesión",
@@ -406,6 +411,7 @@ const ES: Text = Text {
 };
 
 const ZH_TW: Text = Text {
+    verification_failed: "有一次身分驗證未通過。若非本人操作，請檢查登入裝置及驗證方式。",
     signup: "註冊驗證碼",
     contact: "申訴聯絡信箱驗證碼",
     login_code: "登入驗證碼",
@@ -454,6 +460,7 @@ const ZH_TW: Text = Text {
 };
 
 const JA: Text = Text {
+    verification_failed: "本人確認に失敗しました。心当たりがない場合は、ログイン端末と認証方法を確認してください。",
     signup: "新規登録の確認コード",
     contact: "アカウント復旧用メールアドレスの確認コード",
     login_code: "ログインの確認コード",
@@ -502,6 +509,7 @@ const JA: Text = Text {
 };
 
 const KO: Text = Text {
+    verification_failed: "본인 확인에 실패했습니다. 본인이 아니라면 로그인 기기와 인증 방법을 확인하세요.",
     signup: "회원 가입 인증 코드",
     contact: "계정 복구용 이메일 인증 코드",
     login_code: "로그인 인증 코드",
@@ -550,6 +558,7 @@ const KO: Text = Text {
 };
 
 const FR: Text = Text {
+    verification_failed: "Une vérification d’identité a échoué. Si ce n’était pas vous, vérifiez vos appareils et vos moyens de connexion.",
     signup: "Code d’inscription",
     contact: "Code de vérification de l’adresse de récupération",
     login_code: "Code de connexion",
@@ -598,6 +607,7 @@ const FR: Text = Text {
 };
 
 const DE: Text = Text {
+    verification_failed: "Eine Identitätsprüfung ist fehlgeschlagen. Falls Sie das nicht waren, überprüfen Sie Ihre Geräte und Anmeldemethoden.",
     signup: "Registrierungscode",
     contact: "Bestätigungscode für die Wiederherstellungsadresse",
     login_code: "Anmeldecode",
@@ -646,6 +656,7 @@ const DE: Text = Text {
 };
 
 const PT: Text = Text {
+    verification_failed: "Uma verificação de identidade falhou. Se não foi você, confira seus dispositivos e métodos de acesso.",
     signup: "Código de cadastro",
     contact: "Código para o e-mail de recuperação",
     login_code: "Código de acesso",
@@ -694,6 +705,7 @@ const PT: Text = Text {
 };
 
 const RU: Text = Text {
+    verification_failed: "Не удалось подтвердить личность. Если это были не вы, проверьте устройства и способы входа.",
     signup: "Код регистрации",
     contact: "Код для почты восстановления",
     login_code: "Код для входа",

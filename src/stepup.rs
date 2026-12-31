@@ -333,13 +333,16 @@ async fn finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
         return Err(invalid_ticket());
     }
     s.rate("sensitive", &me.id.to_string(), 20, 300).await?;
-    match method {
-        "passkey" => confirm_key(&s, &me, &op, &v).await?,
+    let attempt =
+        protection::window::Attempt::start(&s, me.id, protection::window::Check::Sensitive).await?;
+    let result = match method {
+        "passkey" => confirm_key(&s, &me, &op, &v).await,
         "otp" | "password" | "password_otp" => {
-            account::credentials(&s, &me, &v, method != "otp", method != "password").await?;
+            account::credentials(&s, &me, &v, method != "otp", method != "password").await
         }
         _ => return Err(invalid_ticket()),
-    }
+    };
+    attempt.finish(&s, &h, "sensitive", result).await?;
     op.remember(&s, &me).await?;
     let proof = s.ticket("account-proof", &op.binding(&me), 120).await?;
     Ok(Json(json!({"verification":proof})))

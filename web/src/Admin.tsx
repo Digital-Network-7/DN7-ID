@@ -34,6 +34,7 @@ const events:Record<string,string>=uiLabels({
  'maintenance.system_admin_requested':'申请恢复系统管理员账号','maintenance.system_admin_failed':'系统管理员账号恢复验证失败',
  // Preserve the meaning of immutable audit records from earlier releases.
  'maintenance.owner_requested':'申请恢复系统管理员账号','maintenance.owner_failed':'系统管理员账号恢复验证失败',
+ 'security.verification_failed':'验证失败',
  'security.appeal_failed':'申诉动态码核验未通过',
  'security.code_used':'使用恢复码','security.codes_changed':'重新生成恢复码','security.appeal_objected':'对账号申诉提出异议',
  'admin.appeal.view':'查看申诉','admin.appeal.decide':'处理申诉','admin.maintenance':'清理到期数据','account.pending':'申请注销',

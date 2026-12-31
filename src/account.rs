@@ -6,9 +6,12 @@ use axum::{
 };
 use sqlx::Row;
 
-pub async fn fresh(s: &State, _h: &HeaderMap, me: &Viewer, v: &Value) -> Result<()> {
+pub async fn fresh(s: &State, h: &HeaderMap, me: &Viewer, v: &Value) -> Result<()> {
     s.rate("sensitive", &me.id.to_string(), 20, 300).await?;
-    credentials(s, me, v, true, me.totp_enabled || me.system_admin).await
+    let attempt =
+        protection::window::Attempt::start(s, me.id, protection::window::Check::Sensitive).await?;
+    let result = credentials(s, me, v, true, me.totp_enabled || me.system_admin).await;
+    attempt.finish(s, h, "sensitive", result).await
 }
 
 pub(super) async fn credentials(

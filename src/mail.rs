@@ -6,6 +6,7 @@ use lettre::{
     transport::smtp::authentication::Credentials,
 };
 use rand::Rng;
+pub(crate) mod budget;
 use sqlx::Row;
 
 pub fn valid_mail(addr: &str) -> Result<String> {
@@ -51,6 +52,21 @@ pub(crate) async fn localized<'e>(
         return Err(unavailable());
     }
     let id = Uuid::new_v4();
+    // Interactive requests receive immediate feedback. The delivery worker
+    // checks all envelopes, including automatic alerts and legacy queue rows.
+    if matches!(
+        template,
+        Template::Signup(_)
+            | Template::Contact(_)
+            | Template::LoginCode(_)
+            | Template::Bind(_)
+            | Template::Change(_)
+            | Template::Reset(_)
+    ) {
+        budget::Class::from_template(template)
+            .recipient(s, to, id)
+            .await?;
+    }
     let sealed = s.seal(
         &format!("mail:{id}"),
         &serde_json::to_vec(&envelope(to, language, template))?,
@@ -197,7 +213,7 @@ pub async fn send(
     kind: &str,
     payload: &str,
     language: Option<&str>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let cfg = s
         .cfg
         .smtp
@@ -216,7 +232,7 @@ pub async fn send(
         .fetch_optional(&s.pool)
         .await?
         else {
-            return Ok(());
+            return Ok(true);
         };
         let url = format!("{}/account/security", s.cfg.issuer);
         envelope(
@@ -228,6 +244,20 @@ pub async fn send(
             },
         )
     };
+    use serde::Deserialize;
+    let class = if kind == "notice" {
+        budget::Class::Security
+    } else {
+        Template::deserialize(&data["template"])
+            .map(budget::Class::from_template)
+            .unwrap_or(budget::Class::Code)
+    };
+    if let Err(e) = class.delivery(s, field(&data, "to"), id).await {
+        if e.0 == StatusCode::TOO_MANY_REQUESTS {
+            return Ok(false);
+        }
+        anyhow::bail!("mail capacity unavailable");
+    }
     let message = compose(&cfg.from, &data)?;
     let transport = if cfg.port == 465 {
         AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)?
@@ -239,7 +269,7 @@ pub async fn send(
     .timeout(Some(Duration::from_secs(12)))
     .build();
     transport.send(message).await?;
-    Ok(())
+    Ok(true)
 }
 
 pub async fn start_email(
@@ -366,7 +396,10 @@ async fn forgot(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     risk::check(&s, &h, &v, "forgot").await?;
     if s.cfg.smtp.is_some() {
         let mut tx = s.pool.begin().await?;
-        request_reset(&s, &mut tx, login, false, &h).await?;
+        match request_reset(&s, &mut tx, login, false, &h).await {
+            Err(e) if e.0 == StatusCode::TOO_MANY_REQUESTS => (),
+            other => other?,
+        }
         tx.commit().await?;
     }
     Ok(Json(json!({"ok":true,"mail":s.cfg.smtp.is_some()})))

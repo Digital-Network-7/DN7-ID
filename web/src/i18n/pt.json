@@ -1132,7 +1132,7 @@
   "验证尝试次数已用完，请重新设置验证器。": "Limite de tentativas de verificação atingido. Configure o autenticador novamente.",
   "这把通行密钥已添加，请使用其他通行密钥。": "Você já adicionou esta chave de acesso. Use outra.",
   "通行密钥添加未完成，请重试。": "A adição da chave de acesso não foi concluída. Tente novamente.",
-  "听四组提示音，依次输入每组的响声次数。每组有 1 到 6 声，可以重复播放。": "Ouça quatro grupos de bipes. Digite em ordem a quantidade de bipes de cada grupo, de 1 a 6. Você pode repetir o áudio.",
+  "听四组提示音，每组只数音调上升的次数（1 到 6 次），忽略下降音。按顺序输入四个数字，可重复播放。": "Ouça quatro grupos de sons. Conte apenas os tons ascendentes de cada grupo (de 1 a 6) e ignore os descendentes. Introduza os quatro dígitos por ordem. Pode reproduzir o áudio novamente.",
   "改用图形题": "Usar desafio visual",
   "依次点选": "Clique na ordem indicada",
   "正在载入页面": "Carregando página",

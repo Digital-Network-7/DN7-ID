@@ -1132,7 +1132,7 @@
   "验证尝试次数已用完，请重新设置验证器。": "You’ve used all verification attempts. Set up your authenticator again.",
   "这把通行密钥已添加，请使用其他通行密钥。": "You’ve already added this passkey. Use another one.",
   "通行密钥添加未完成，请重试。": "Passkey setup incomplete. Try again.",
-  "听四组提示音，依次输入每组的响声次数。每组有 1 到 6 声，可以重复播放。": "Listen to four groups of beeps. Enter the number of beeps in each group, in order. Each group has 1 to 6 beeps. You can replay the audio.",
+  "听四组提示音，每组只数音调上升的次数（1 到 6 次），忽略下降音。按顺序输入四个数字，可重复播放。": "Listen to four groups of sounds. Count only the rising tones in each group (1 to 6). Ignore falling tones. Enter the four digits in order. Replay as needed.",
   "改用图形题": "Use a visual challenge",
   "依次点选": "Click in order",
   "正在载入页面": "Loading page",

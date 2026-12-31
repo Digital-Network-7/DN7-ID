@@ -1132,7 +1132,7 @@
   "验证尝试次数已用完，请重新设置验证器。": "Alle Bestätigungsversuche aufgebraucht. Richte den Authenticator erneut ein.",
   "这把通行密钥已添加，请使用其他通行密钥。": "Dieser Passkey wurde bereits hinzugefügt. Verwende einen anderen.",
   "通行密钥添加未完成，请重试。": "Passkey konnte nicht hinzugefügt werden. Versuche es erneut.",
-  "听四组提示音，依次输入每组的响声次数。每组有 1 到 6 声，可以重复播放。": "Hören Sie sich vier Gruppen von Signaltönen an. Geben Sie nacheinander die Anzahl der Töne pro Gruppe ein (1 bis 6). Sie können die Aufnahme erneut abspielen.",
+  "听四组提示音，每组只数音调上升的次数（1 到 6 次），忽略下降音。按顺序输入四个数字，可重复播放。": "Höre dir vier Tongruppen an. Zähle pro Gruppe nur die ansteigenden Töne (1 bis 6) und ignoriere die abfallenden. Gib die vier Ziffern der Reihe nach ein. Du kannst die Aufnahme wiederholen.",
   "改用图形题": "Zur Bildaufgabe",
   "依次点选": "Der Reihe nach anklicken",
   "正在载入页面": "Seite wird geladen",

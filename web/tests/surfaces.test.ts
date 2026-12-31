@@ -466,7 +466,7 @@ test('language changes apply only to UI labels and do not translate user or prot
       assert.ok(url.searchParams.get('labels')?.includes('添加通行密钥'))
       assert.doesNotMatch(login.replace('沪ICP备2026021336号',''),/\p{Script=Han}/u)
       assert.doesNotMatch(locale.challengeText('依次点选圆环、菱形、三角形'),/\p{Script=Han}/u)
-      assert.doesNotMatch(locale.challengeText('听四组提示音，依次输入每组的响声次数。每组有 1 到 6 声，可以重复播放。'),/\p{Script=Han}/u)
+      assert.doesNotMatch(locale.challengeText('听四组提示音，每组只数音调上升的次数（1 到 6 次），忽略下降音。按顺序输入四个数字，可重复播放。'),/\p{Script=Han}/u)
    }
  }
 })

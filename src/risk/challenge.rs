@@ -35,15 +35,33 @@ const COLORS: [[u8; 3]; 5] = [
     [254, 192, 111],
     [215, 235, 255],
 ];
-// Four groups of short beeps, one count per digit. Fixed-length 8-bit mono
-// PCM keeps the response under 80 KiB regardless of the answer. No text,
-// cue points or per-beep timings are included in the container.
+// Four groups with a fixed number of cues. Both directions share identical
+// parameter distributions. Only pitch direction matters to the listener.
+const RATE: u32 = 8000;
+const GROUP: usize = 19200;
+const SAMPLES: usize = 4 * GROUP;
+
+fn sweep(buf: &mut [u8], rising: bool, rng: &mut impl Rng) {
+    use std::f32::consts::TAU;
+    let low = rng.gen_range(425.0..550.0);
+    let span = rng.gen_range(460.0..625.0);
+    let bend = rng.gen_range(-0.38..0.38);
+    let amplitude = rng.gen_range(63.0..85.0);
+    let mut phase = rng.gen_range(0.0..TAU);
+    let last = buf.len() - 1;
+    for (i, x) in buf.iter_mut().enumerate() {
+        let t = i as f32 / last as f32;
+        let progress = if rising { t } else { 1.0 - t };
+        let freq = low + span * (progress + bend * progress * (1.0 - progress));
+        phase += TAU * freq / RATE as f32;
+        let envelope = i.min(last - i).min(112) as f32 / 112.;
+        let sample = f32::from(*x) + phase.sin() * amplitude * envelope;
+        *x = sample.round().clamp(1., 254.) as u8;
+    }
+}
+
 fn audio(rng: &mut impl Rng) -> (Value, Value) {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    const RATE: u32 = 8000;
-    const GROUP: usize = 14400;
-    const SAMPLES: usize = 4 * GROUP;
-
     let mut wav = Vec::with_capacity(44 + SAMPLES);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&(36 + SAMPLES as u32).to_le_bytes());
@@ -60,38 +78,25 @@ fn audio(rng: &mut impl Rng) -> (Value, Value) {
     wav.resize(44 + SAMPLES, 128);
 
     let mut answer = String::with_capacity(4);
-    let phase = std::f32::consts::TAU * rng.gen_range(550.0..750.0) / RATE as f32;
     for group in wav[44..].as_chunks_mut::<GROUP>().0 {
-        // A quiet noise floor and a low, slowly fading background tone.
-        // Keep it well below the short, higher-pitched counting cues.
         let noise = rng.gen_range(3..=5i16);
         for sample in group.iter_mut() {
             *sample = (128 + rng.gen_range(-noise..=noise)) as u8;
         }
-        let low = std::f32::consts::TAU * rng.gen_range(160.0..240.0) / RATE as f32;
-        let level = rng.gen_range(7.0..13.0);
-        let len = rng.gen_range(2800..=4600);
-        let start = rng.gen_range(0..=GROUP - len);
-        for (i, sample) in group[start..start + len].iter_mut().enumerate() {
-            let fade = (std::f32::consts::PI * i as f32 / len as f32).sin();
-            *sample = (f32::from(*sample) + level * fade * (low * i as f32).sin()).round() as u8;
-        }
         let count = rng.gen_range(1..=6u8);
         answer.push(char::from(b'0' + count));
-        let mut start = rng.gen_range(1000..=1400);
-        for _ in 0..count {
-            let len = rng.gen_range(760..=920);
-            let volume = rng.gen_range(65.0..88.0);
-            for (i, sample) in group[start..start + len].iter_mut().enumerate() {
-                let fade = i.min(len - 1 - i).min(80) as f32 / 80.;
-                *sample =
-                    (f32::from(*sample) + volume * fade * (phase * i as f32).sin()).round() as u8;
-            }
-            start += rng.gen_range(1730..=1940);
+        let mut directions = [false; 7];
+        directions[..usize::from(count)].fill(true);
+        directions.shuffle(rng);
+        // Leave quiet gaps between groups, even at the longest cue length.
+        for (slot, rising) in directions.into_iter().enumerate() {
+            let start = slot * 2220 + rng.gen_range(1000..=1260);
+            let len = rng.gen_range(1390..=1620);
+            sweep(&mut group[start..start + len], rising, rng);
         }
     }
     (
-        json!({"method":"audio","instruction":"听四组提示音，依次输入每组的响声次数。每组有 1 到 6 声，可以重复播放。",
+        json!({"method":"audio","instruction":"听四组提示音，每组只数音调上升的次数（1 到 6 次），忽略下降音。按顺序输入四个数字，可重复播放。",
             "audio":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}),
         json!(answer),
     )
@@ -208,29 +213,48 @@ pub(super) fn matches(method: &str, expected: &Value, input: &Value) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn audio_has_a_low_background_and_headroom_for_the_cues() {
+    fn directions_have_comparable_loudness_and_soft_edges() {
+        use rand::{SeedableRng, rngs::StdRng};
+        for seed in 1..16 {
+            let render = |rising| {
+                let mut data = [128; 1500];
+                sweep(&mut data, rising, &mut StdRng::seed_from_u64(seed));
+                assert_eq!((data[0], data[1499]), (128, 128));
+                let power: f64 = data.iter().map(|x| (f64::from(*x) - 128.).powi(2)).sum();
+                (power / data.len() as f64).sqrt()
+            };
+            let (up, down) = (render(true), render(false));
+            assert!(up > 35. && down > 35. && (up - down).abs() < 2.);
+        }
+    }
+
+    #[test]
+    fn audio_format_replay_instructions_and_headroom_are_stable() {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use rand::{SeedableRng, rngs::StdRng};
-
         let mut rng = StdRng::seed_from_u64(173);
-        let mut peaks = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             let (data, _) = audio(&mut rng);
-            let src = field(&data, "audio")
-                .strip_prefix("data:audio/wav;base64,")
+            let text = field(&data, "instruction");
+            assert!(text.contains("上升") && text.contains("下降") && text.contains("重复播放"));
+            let wav = STANDARD
+                .decode(
+                    field(&data, "audio")
+                        .strip_prefix("data:audio/wav;base64,")
+                        .unwrap(),
+                )
                 .unwrap();
-            let wav = STANDARD.decode(src).unwrap();
-            for group in wav[44..].as_chunks::<14400>().0 {
-                for gap in [&group[..900], &group[12400..]] {
-                    assert!(gap.windows(2).filter(|p| p[0] != p[1]).count() > gap.len() / 2);
+            assert_eq!(&wav[24..28], &8000u32.to_le_bytes());
+            assert_eq!(&wav[40..44], &76800u32.to_le_bytes());
+            assert_eq!(wav.len(), 76844);
+            for group in wav[44..].as_chunks::<19200>().0 {
+                for gap in [&group[..900], &group[17100..]] {
                     assert!(gap.iter().all(|x| x.abs_diff(128) <= 20));
+                    assert!(gap.windows(2).any(|pair| pair[0] != pair[1]));
                 }
-                let peak = group.iter().map(|x| x.abs_diff(128)).max().unwrap();
-                assert!((56..=110).contains(&peak));
-                peaks.push(peak);
+                assert!(group.iter().all(|x| x.abs_diff(128) < 110));
             }
         }
-        assert!(peaks.iter().max().unwrap() - peaks.iter().min().unwrap() > 5);
     }
     #[test]
     fn challenge_response_keeps_answers_server_side() {
@@ -248,7 +272,7 @@ mod tests {
                         .strip_prefix("data:audio/wav;base64,")
                         .unwrap();
                     let wave = STANDARD.decode(src).unwrap();
-                    assert_eq!(wave.len(), 57644);
+                    assert_eq!(wave.len(), 76844);
                     assert_eq!(&wave[..4], b"RIFF");
                     assert_eq!(&wave[36..40], b"data");
                     assert_eq!(data.as_object().unwrap().len(), 3);
@@ -258,7 +282,7 @@ mod tests {
                     assert!(!field(&data, "instruction").contains(code));
                     assert!(
                         wave[44..]
-                            .as_chunks::<14400>()
+                            .as_chunks::<19200>()
                             .0
                             .iter()
                             .all(|chunk| chunk.iter().any(|x| *x != 128))

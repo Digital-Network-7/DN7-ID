@@ -23,3 +23,15 @@ test('release executes the previous packaged SDK against current ID login and lo
  const ci=readFileSync('.github/workflows/release.yml','utf8')
  assert.ok(ci.includes('node .github/scripts/previous-sdk.mjs'),'must execute the registered SDK in CI')
 })
+
+test('PostgreSQL can read only the isolated role fixtures from the release runner',()=>{
+ const ci=readFileSync('.github/workflows/release.yml','utf8')
+ const fixture=readFileSync('tests/flows.rs','utf8')
+ const run=ci.split('\n').find(l=>l.includes('docker run')&&l.includes('--name dn7-pg '))
+ assert.ok(run?.includes('--mount "type=bind,source=$pg_init,target=$pg_init,readonly"'),'server-side pg_read_file requires the read-only fixture mount')
+ assert.ok(ci.includes('pg_init="$GITHUB_WORKSPACE/.local/pg-init-fixtures"'))
+ assert.ok(ci.includes('mkdir -m 0711 "$pg_init"'))
+ assert.ok(fixture.includes('.join(".local/pg-init-fixtures")'))
+ assert.ok(fixture.includes('["pg-app", "pg-runtime"].map('))
+ assert.ok(ci.includes('app14_ initial_sql_runtime_role_and_oidc'))
+})

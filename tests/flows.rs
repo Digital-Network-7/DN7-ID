@@ -1195,11 +1195,23 @@ async fn initial_sql_runtime_role_and_oidc() {
         .execute(&f.root)
         .await
         .unwrap();
+    // pg_read_file runs on the server. CI exposes this directory read-only at
+    // the same path, never the whole host directory with the identity keys.
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".local/pg-init-fixtures");
+    std::fs::create_dir_all(&fixtures).unwrap();
+    let inputs = ["pg-app", "pg-runtime"].map(|name| {
+        let dest = fixtures.join(format!("{suffix}-{name}"));
+        std::fs::hard_link(private.join(name), &dest).unwrap();
+        dest
+    });
     let sql = read("init.sql")
         .replace("dn7id", &db)
         .replace("dn7_app", &service)
         .replace("dn7_runtime", &runtime)
-        .replace("/run/secrets", private.to_str().unwrap());
+        .replace(
+            "/run/secrets/",
+            &format!("{}/{suffix}-", fixtures.display()),
+        );
     let mut psql = Command::new(std::env::var("DN7_PSQL").unwrap_or_else(|_| "psql".into()));
     let mut child = psql
         .env("PGHOST", root.host_str().unwrap())
@@ -1219,7 +1231,11 @@ async fn initial_sql_runtime_role_and_oidc() {
         .unwrap()
         .write_all(sql.as_bytes())
         .unwrap();
-    assert!(child.wait().unwrap().success(), "container init SQL");
+    let status = child.wait().unwrap();
+    for path in inputs {
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(status.success(), "container init SQL");
     let login = |role: &str, file: &str| {
         let mut url = root.clone();
         url.set_username(role).unwrap();

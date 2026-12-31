@@ -223,7 +223,11 @@ jobs:
           POSTGRES_PASSWORD=$(openssl rand -hex 24)
           export POSTGRES_PASSWORD
           echo "::add-mask::$POSTGRES_PASSWORD"
-          docker run -d --rm --name dn7-pg -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD postgres:17-bookworm
+          # pg_read_file runs in PostgreSQL, on the other side of the container boundary.
+          # Allow traversal of an otherwise empty fixture mount, never the runner's private directory.
+          pg_init="$GITHUB_WORKSPACE/.local/pg-init-fixtures"
+          mkdir -m 0711 "$pg_init"
+          docker run -d --rm --name dn7-pg --mount "type=bind,source=$pg_init,target=$pg_init,readonly" -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD postgres:17-bookworm
           trap 'if [[ -n "${pid:-}" ]]; then kill "$pid" || true; fi; docker stop dn7-pg dn7-redis >/dev/null || true' EXIT
           docker run -d --rm --name dn7-redis -p 127.0.0.1:16379:6379 redis:7.4-bookworm
           timeout 90 bash -c 'until docker exec dn7-pg pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'

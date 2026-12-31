@@ -5,7 +5,7 @@ async fn register(owner: &mut Browser, pool: &PgPool, name: &str, internal: bool
         "name":name,"product":"DN7","app_type":if internal {"internal"} else {"authorized"},
         "home":"https://app.example.org/","callbacks":["https://app.example.org/login"],
         "enabled":true,"policy":"any",
-        "groups":[roles::group(owner,"admin").await["id"],roles::group(owner,"operator").await["id"]]
+        "groups":[roles::administrator(owner).await["id"],roles::create(owner,name).await["id"]]
     });
     if internal {
         form["webhook"] = json!("https://app.example.org/events");

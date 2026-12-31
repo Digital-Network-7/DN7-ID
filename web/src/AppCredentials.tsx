@@ -1,8 +1,9 @@
-import {useEffect,useState,type FormEvent} from 'react'
-import {Clock3,KeyRound,Laptop} from 'lucide-react'
+import {useEffect,useId,useRef,useState,type FormEvent,type KeyboardEvent} from 'react'
+import {Clock3,KeyRound,Laptop,LockKeyhole} from 'lucide-react'
 import {api,date,type Row,useAction,useDN7} from './api'
 import {language,tr} from './locale'
 import {Clip,Confirm,Dialog,Notice,Submit} from './ui'
+import './credentials.css'
 
 type DebugClient={id:string;enabled:boolean;expires_at:string;callbacks:string[]}
 type DebugAction='enable'|'disable'|'renew'|'reveal'|'save'|'rotate'
@@ -31,34 +32,49 @@ function Value({value,name='Client ID'}:{value:string;name?:string}){
   </div>
 }
 
-function DebugCredentials({app,reload}:{app:Row;reload:()=>void}){
+function DebugCredentials({app,reload,active}:{app:Row;reload:()=>void;active:boolean}){
   const {toast}=useDN7()
   const debug:DebugClient|undefined=app.debug
   const task=useAction()
   const [urls,change]=useState<string|null>(null)
   const [secret,show]=useState<string>()
+  const disclosure=useRef(0)
   const [confirm,ask]=useState<'disable'|'rotate'>()
   const original=debug?.callbacks.join('\n')??''
   const callbacks=(urls??original).split('\n').map(line=>line.trim()).filter(Boolean)
   const modified=callbacks.join('\n')!==original
-  const remaining=useRemaining(debug?.expires_at)
+  const remaining=useRemaining(active?debug?.expires_at:undefined)
   const needsRenewal=!!debug&&!remaining
   const action=confirm==='disable'?tr('关闭调试'):tr('轮换调试密钥')
-  // Keep the value in this dialog only. Reopening always requires a fresh disclosure.
+  // Keep callback edits across tabs, but discard secrets and late reveal responses.
+  useEffect(()=>{
+    if(!active){show(undefined);return}
+    function clear(){disclosure.current++;show(undefined)}
+    function visibility(){if(document.hidden)clear()}
+    window.addEventListener('pagehide',clear)
+    document.addEventListener('visibilitychange',visibility)
+    return ()=>{
+      disclosure.current++
+      window.removeEventListener('pagehide',clear)
+      document.removeEventListener('visibilitychange',visibility)
+    }
+  },[active])
   useEffect(()=>{
     if(!secret)return
-    const clear=()=>show(undefined)
-    const timeout=setTimeout(clear,60000)
-    window.addEventListener('pagehide',clear)
-    return ()=>{clearTimeout(timeout);window.removeEventListener('pagehide',clear)}
+    const timeout=setTimeout(()=>show(undefined),60000)
+    return ()=>clearTimeout(timeout)
   },[secret])
   function run(action:DebugAction){
     const withUrls=action==='save'||(action==='enable'&&!debug)
     if(action!=='reveal')show(undefined)
     void task.run(async()=>{
+      const request=disclosure.current
       const result=await api('admin/apps/debug',{id:app.id,action,...(withUrls?{callbacks}:{})})
       ask(undefined)
-      if(action==='reveal'){show(result.secret);return}
+      if(action==='reveal'){
+        if(request===disclosure.current&&!document.hidden)show(result.secret)
+        return
+      }
       if(withUrls)change(null)
       toast(tr('应用设置已更新'))
       reload()
@@ -68,17 +84,17 @@ function DebugCredentials({app,reload}:{app:Row;reload:()=>void}){
     e.preventDefault()
     if(callbacks.length&&(!debug||modified))run(debug?'save':'enable')
   }
+  if(!active)return null
   return <section className="app-credential-section">
-    <div className="between">
-      <h3><Laptop size={17}/>{tr('本地调试')}</h3>
+    <div className="between credential-summary">
+      <small>{tr('使用真实账号和独立凭据，仅可读取基础资料和身份组。调试退出不影响正式登录。')}</small>
       <span className={'badge '+(needsRenewal?'warning':debug?.enabled?'success':'')}>{debugStatus(debug)}</span>
     </div>
-    <small>{tr('使用真实账号和独立凭据，仅可读取基础资料和身份组。调试退出不影响正式登录。')}</small>
     {!app.enabled&&<Notice>{tr('应用已暂停，启用应用后才能登录。')}</Notice>}
     {debug&&<>
       <Value value={debug.id}/>
       <div className="app-disclosure">
-        {secret?<Value value={secret} name="Client Secret"/>:<span className="muted">Client Secret · ••••••••</span>}
+        {secret?<Value value={secret} name="Client Secret"/>:<div className="app-value"><small>Client Secret</small><code aria-hidden="true">••••••••</code></div>}
         <button type="button" className="text-btn" disabled={task.busy} onClick={()=>secret?show(undefined):run('reveal')}>
           {secret?tr('隐藏'):tr('查看')}
         </button>
@@ -118,22 +134,56 @@ function DebugCredentials({app,reload}:{app:Row;reload:()=>void}){
 export function AppCredentials({app,close,ask,reload}:{
   app:Row;close:()=>void;ask:(action:'rotate'|'revoke')=>void;reload:()=>void
 }){
-  const previous=useRemaining(app.previous_until,60000)
+  const internal=app.app_type==='internal'
+  const [debug,selectDebug]=useState(false)
+  const id=useId()
+  const productionTab=useRef<HTMLButtonElement>(null)
+  const debugTab=useRef<HTMLButtonElement>(null)
+  const previous=useRemaining(debug?undefined:app.previous_until,60000)
+  function navigate(e:KeyboardEvent<HTMLDivElement>){
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return
+    e.preventDefault()
+    const next=e.key==='Home'?false:e.key==='End'?true:!debug
+    const target=next?debugTab:productionTab
+    selectDebug(next)
+    target.current?.focus()
+  }
   return <Dialog title={tr('管理凭据')} close={close} wide>
     <div className="app-credentials">
-      <section className="app-credential-section">
-        <h3><KeyRound size={17}/>{tr('正式凭据')} · <bdi>{app.name}</bdi></h3>
-        <Value value={app.id}/>
-        <div className="between app-expiry">
-          <small>{tr('正式密钥仅在创建或轮换时显示一次。')}</small>
-          <button type="button" className="text-btn" onClick={()=>ask('rotate')}>{tr('轮换密钥')}</button>
-        </div>
-        {previous>0&&<div className="between app-expiry">
-          <small><Clock3 size={14}/>{tr('旧密钥有效期至')} <time dateTime={app.previous_until}>{date(app.previous_until)} · {new Intl.RelativeTimeFormat(language).format(Math.ceil(previous/60000),'minute')}</time></small>
-          <button type="button" className="text-btn negative" onClick={()=>ask('revoke')}>{tr('吊销旧密钥')}</button>
-        </div>}
-      </section>
-      {app.app_type==='internal'&&<DebugCredentials app={app} reload={reload}/>}
+      <div className="between credential-heading">
+        <h3 className="grow"><bdi>{app.name}</bdi></h3>
+        <span className="badge">{internal?tr('内部应用'):tr('授权应用')}</span>
+      </div>
+      {internal&&<div className="app-types credential-tabs" role="tablist" aria-label={tr('管理凭据')} onKeyDown={navigate}>
+        <button type="button" role="tab" ref={productionTab} id={id+'-production'} aria-controls={id+'-production-panel'}
+          aria-selected={!debug} tabIndex={debug?-1:0} onClick={()=>selectDebug(false)}>
+          <KeyRound aria-hidden/>{tr('正式凭据')}
+        </button>
+        <button type="button" role="tab" ref={debugTab} id={id+'-debug'} aria-controls={id+'-debug-panel'}
+          aria-selected={debug} tabIndex={debug?0:-1} onClick={()=>selectDebug(true)}>
+          <Laptop aria-hidden/>{tr('本地调试')}
+        </button>
+      </div>}
+      <div id={id+'-production-panel'} hidden={debug} role={internal?'tabpanel':undefined} aria-labelledby={internal?id+'-production':undefined}>
+        {!debug&&<section className="app-credential-section">
+          {!internal&&<h3><KeyRound size={17} aria-hidden/>{tr('正式凭据')}</h3>}
+          <Value value={app.id}/>
+          <div className="between credential-secret">
+            <div className="grow">
+              <strong><LockKeyhole size={14} aria-hidden/>Client Secret</strong>
+              <small>{tr('正式密钥仅在创建或轮换时显示一次。')}</small>
+            </div>
+            <button type="button" className="secondary" onClick={()=>ask('rotate')}>{tr('轮换密钥')}</button>
+          </div>
+          {previous>0&&<div className="between app-expiry">
+            <small><Clock3 size={14}/>{tr('旧密钥有效期至')} <time dateTime={app.previous_until}>{date(app.previous_until)} · {new Intl.RelativeTimeFormat(language).format(Math.ceil(previous/60000),'minute')}</time></small>
+            <button type="button" className="text-btn negative" onClick={()=>ask('revoke')}>{tr('吊销旧密钥')}</button>
+          </div>}
+        </section>}
+      </div>
+      {internal&&<div id={id+'-debug-panel'} role="tabpanel" aria-labelledby={id+'-debug'} hidden={!debug}>
+        <DebugCredentials app={app} reload={reload} active={debug}/>
+      </div>}
     </div>
   </Dialog>
 }

@@ -1,13 +1,157 @@
 use super::*;
 
-pub(super) async fn group(owner: &mut Browser, code: &str) -> Value {
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn upgrade_removes_only_original_unused_groups() {
+    let f = Instance::start().await;
+    let mut tx = f.state.pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE SCHEMA before_uuid; SET LOCAL search_path TO before_uuid;
+        CREATE TABLE _sqlx_migrations(version bigint,success boolean,installed_on timestamptz);
+        INSERT INTO _sqlx_migrations VALUES(14,true,now());",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let migrations = sqlx::migrate!("./migrations");
+    for m in migrations.iter().filter(|m| m.version < 23) {
+        sqlx::raw_sql(&m.sql).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::raw_sql("INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner,totp)
+        VALUES(10001,'first','初任','fixture','1','1',true,'fixture');
+        INSERT INTO memberships(role_id,user_id) SELECT id,10001 FROM roles WHERE code='maintenance';
+        INSERT INTO clients(id,product,name,secret_hash,home,callbacks,app_type,sector)
+            VALUES ('legacy','test','old','fixture','https://service.example.org',ARRAY['https://service.example.org/callback'],'authorized','service.example.org');
+        INSERT INTO client_roles SELECT 'legacy',id FROM roles WHERE code='operator';
+        UPDATE roles SET name='新名称' WHERE code='developer';
+        DELETE FROM roles WHERE code='tester';
+        INSERT INTO roles(code,name,created_at) VALUES('tester','内测用户',now()+interval '1 minute');
+        CREATE TEMP TABLE expected AS SELECT id,code,name FROM roles WHERE code<>'support';")
+        .execute(&mut *tx).await.unwrap();
+    let migration = migrations.iter().find(|m| m.version == 23).unwrap();
+    sqlx::raw_sql(&migration.sql)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let preserved: bool = sqlx::query_scalar(
+        "SELECT
+        NOT EXISTS (SELECT FROM expected FULL JOIN roles USING(id,code,name)
+                    WHERE expected.id IS NULL OR roles.id IS NULL)
+        AND (SELECT count(*)=1 AND bool_and(code='admin') FROM roles WHERE builtin)
+        AND (SELECT count(*)=2 FROM memberships)
+        AND (SELECT count(*)=1 FROM client_roles)
+        AND (SELECT dn7_effective_groups(10001)->1->>'code'='maintenance')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(preserved);
+
+    let migration = migrations.iter().find(|m| m.version == 24).unwrap();
+    sqlx::raw_sql(&migration.sql)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let uuid_only: bool = sqlx::query_scalar(
+        "SELECT
+        NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='roles'::regclass
+                    AND attname='code' AND NOT attisdropped)
+        AND NOT EXISTS (SELECT FROM expected FULL JOIN roles USING(id,name)
+                        WHERE expected.id IS NULL OR roles.id IS NULL)
+        AND (SELECT id FROM roles WHERE builtin)=(SELECT id FROM expected WHERE code='admin')
+        AND (SELECT role_id FROM client_roles WHERE client_id='legacy')=
+            (SELECT id FROM expected WHERE code='operator')
+        AND dn7_effective_groups(10001)=(
+            SELECT jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY id)
+            FROM expected WHERE code IN ('admin','maintenance'))",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(uuid_only);
+    tx.rollback().await.unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn uuid_groups_are_server_assigned_and_have_no_editable_alias() {
+    let f = Instance::start().await;
+    let mut admin = f.owner().await;
+    let before = admin.get("admin/groups", 200).await;
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    assert_eq!(before["items"][0]["name"], "管理员");
+    assert_eq!(before["items"][0]["builtin"], true);
+    assert!(before["items"][0].get("code").is_none());
+
+    let item = admin
+        .post("admin/groups", json!({"name":"设计组"}), 200)
+        .await;
+    let id = item["id"].clone();
+    Uuid::parse_str(id.as_str().unwrap()).unwrap();
+    let renamed = admin
+        .post("admin/groups", json!({"name":"设计团队","id":id}), 200)
+        .await;
+    assert_eq!(renamed["id"], id);
+    admin
+        .post("admin/groups", json!({"id":null,"name":"意外新增"}), 400)
+        .await;
+    admin
+        .post(
+            "admin/groups",
+            json!({"id":Uuid::new_v4(),"name":"伪造组"}),
+            409,
+        )
+        .await;
+    let after = admin.get("admin/groups", 200).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 2);
+    assert_eq!(after["items"][1]["name"], "设计团队");
+    assert!(after["items"][1].get("code").is_none());
+    admin
+        .post("admin/groups/delete", json!({"id":id}), 200)
+        .await;
+    let next = admin
+        .post(
+            "admin/groups",
+            json!({"name":"设计团队","code":"admin"}),
+            200,
+        )
+        .await;
+    assert_ne!(id, next["id"]);
+    assert_eq!(
+        admin.get("admin/groups", 200).await["items"][1]["builtin"],
+        false
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn overview_only_shows_the_latest_non_login_event() {
+    let f = Instance::start().await;
+    let mut admin = f.owner().await;
+    sqlx::query("INSERT INTO audit(action) VALUES('test.earlier'),('test.latest'),('login')")
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let data = admin.get("admin/overview", 200).await;
+    assert_eq!(data["recent"].as_array().unwrap().len(), 1);
+    assert_eq!(data["recent"][0]["action"], "test.latest");
+    f.close().await;
+}
+
+pub(super) async fn administrator(owner: &mut Browser) -> Value {
     owner.get("admin/groups", 200).await["items"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|g| g["code"] == code)
+        .find(|g| g["builtin"] == true)
         .unwrap()
         .clone()
+}
+
+pub(super) async fn create(owner: &mut Browser, name: &str) -> Value {
+    owner.post("admin/groups", json!({"name":name}), 200).await
 }
 
 #[tokio::test]
@@ -15,22 +159,16 @@ pub(super) async fn group(owner: &mut Browser, code: &str) -> Value {
 async fn builtins_and_manual_grants_do_not_override_owner_membership() {
     let f = Instance::start().await;
     let mut owner = f.owner().await;
-    let admin = group(&mut owner, "admin").await;
+    let admin = administrator(&mut owner).await;
     let id = &admin["id"];
     let path = format!("admin/groups/{}", id.as_str().unwrap());
-    for role in [&admin, &group(&mut owner, "maintenance").await] {
-        assert_eq!(role["builtin"], true);
-        owner
-            .post(
-                "admin/groups",
-                json!({"id":role["id"],"code":role["code"],"name":"新名称"}),
-                409,
-            )
-            .await;
-        owner
-            .post("admin/groups/delete", json!({"id":role["id"]}), 409)
-            .await;
-    }
+    assert_eq!(admin["builtin"], true);
+    owner
+        .post("admin/groups", json!({"id":id,"name":"新名称"}), 409)
+        .await;
+    owner
+        .post("admin/groups/delete", json!({"id":id}), 409)
+        .await;
     assert_eq!(admin["members"], 1);
     let initial = owner.get(&path, 200).await;
     assert_eq!(initial["items"][0]["id"], 10001);
@@ -72,19 +210,11 @@ async fn builtins_and_manual_grants_do_not_override_owner_membership() {
         )
         .await;
     assert_eq!(owner.get(&path, 200).await, initial);
-    let developer = group(&mut owner, "developer").await;
-    assert_eq!(developer["members"], 0);
+    let developer = create(&mut owner, "开发人员").await;
     owner
         .post(
             "admin/groups",
-            json!({"id":developer["id"],"name":"工程师","code":"dev"}),
-            409,
-        )
-        .await;
-    owner
-        .post(
-            "admin/groups",
-            json!({"id":developer["id"],"name":"工程师","code":"developer"}),
+            json!({"id":developer["id"],"name":"工程师"}),
             200,
         )
         .await;
@@ -100,7 +230,7 @@ async fn builtins_and_manual_grants_do_not_override_owner_membership() {
             .as_array()
             .unwrap()
             .len(),
-        5
+        1
     );
     f.close().await;
 }
@@ -116,7 +246,7 @@ async fn owner_access_follows_transfer_and_expired_manual_grant() {
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let admin = group(&mut owner, "admin").await;
+    let admin = administrator(&mut owner).await;
     let app=owner.post("admin/apps",json!({"app_type":"internal","product":"DN7","name":"管理员工具","groups":[admin["id"]],
         "enabled":true,"policy":"any","home":"https://app.example.org/","callbacks":["https://app.example.org/end"]}),200).await;
     let cid = app["id"].as_str().unwrap();

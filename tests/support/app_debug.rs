@@ -9,7 +9,7 @@ async fn login(app: &Site, f: &Instance, user: &mut Browser) -> Value {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn internal_flags_are_live_and_private() {
     let (f, mut owner, mut user, own, other) = sites().await;
-    let admin = roles::group(&mut owner, "admin").await;
+    let admin = roles::administrator(&mut owner).await;
     let a = login(&own, &f, &mut owner).await;
     let b = login(&own, &f, &mut user).await;
     let uid = user.get("session", 200).await["user"]["id"]
@@ -195,7 +195,7 @@ async fn owner_transfer_without_group_delta_still_notifies_each_party_once() {
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
         .unwrap();
-    let role = roles::group(&mut owner, "admin").await;
+    let role = roles::administrator(&mut owner).await;
     for id in [uid, 10001] {
         owner
             .post(

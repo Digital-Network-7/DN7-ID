@@ -61,7 +61,7 @@ export function DebugGuide(){
   return <>
     <p>本地应用可直接使用真实 DN7 ID 账号和已有登录。调试使用同一个签发方和授权码流程，无需在应用中另建账号。</p>
     <ol className="doc-steps">
-      <li><strong>登记本机或局域网回调</strong><p>在内部应用卡片的「管理凭据」中打开「本地调试」。登记 1 至 32 条 HTTPS 地址。使用受浏览器信任的证书，协议、主机、端口、路径和查询串都必须完整匹配。</p>
+      <li><strong>登记本机或局域网回调</strong><p>点击内部应用卡片的「管理凭据」，从默认的「正式凭据」切换到「本地调试」。登记 1 至 32 条 HTTPS 地址。使用受浏览器信任的证书，协议、主机、端口、路径和查询串都必须完整匹配。</p>
         <Example title="本机回调示例" value="https://localhost:8443/admin/oidc/callback"/>
         <p>支持 localhost、IPv4 与 IPv6 回环地址，以及 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、fc00::/7。跨设备访问时填写浏览器可到达的私网地址。</p></li>
       <li><strong>后端单独配置调试凭据</strong><p>每个内部应用仅有一组，默认关闭，有效期 30 天，可续期。应用暂停时调试登录也会停用。站主可以再次查看调试密钥。正式与调试的 Client ID、密钥、回调和令牌均须分开使用。请隔离本地业务数据，避免把密钥写入前端或版本库。</p></li>
@@ -109,7 +109,7 @@ export function ClaimsGuide({type}:{type:AppType}){
       ['openid','sub 是十进制数字 ID 字符串，id 是对应数值。另有 preferred_username、nickname、picture、email_verified 和 mfa_enabled。数字 ID 请使用 64 位整数或十进制字符串保存。'],
       ['super_admin','布尔值。当前用户是否为 DN7 ID 站主。身份随站主移交而变化，不能按固定数字 ID 判断。'],
       ['admin','布尔值。当前用户是否为内置管理员组的有效成员。站主自动入组，其他管理员不因此成为站主。'],
-      ['groups','当前用户全部有效身份组。以后新建的组也会在用户加入后自动出现。按 code 排序，每项仅含 id（UUID）、code 和 name。无组时返回 []。已过期的资格在查询时排除，不返回到期时间。'],
+      ['groups','当前用户全部有效身份组。以后新建的组也会在用户加入后自动出现。按 UUID 升序排列，每项仅含 id（UUID）和 name。无组时返回 []。已过期的资格在查询时排除，不返回到期时间。'],
       ['email','完整已验证邮箱 email，未绑定时为 null。'],
       ['registered','返回注册时间 registered_at。'],
       ['profile.write','申请后可修改统一昵称和头像，保存前仍须用户确认。'],
@@ -140,9 +140,10 @@ export function SessionGuide(props:Context){
     <h3>获取全部身份组</h3>
     <p>仅已启用的内部应用可在后端使用正式 Client ID 和 Client Secret 发起 HTTP Basic 认证。无需用户登录、用户令牌或额外授权。请勿在浏览器提交应用密钥。</p>
     <Example title="查询身份组目录" value={'GET '+issuer+'/api/v1/app/groups\nAuthorization: Basic BASE64_CREDENTIALS'}/>
-    <Example title="响应示例（节选）" value={JSON.stringify({items:[{id:'b80462c8-3027-48d9-a417-5fb104bd194f',code:'admin',name:'管理员'},{id:'ddbacdf0-7b0a-44c5-922c-46c04d13d601',code:'tester',name:'内测用户'}]},null,2)}/>
-    <p><code>items</code> 按 <code>code</code> 升序列出全部组，包括内置组、自定义组和空组。没有组时返回空数组。每项仅有 UUID、标识和名称。凭据缺失或错误、应用停用、调试凭据或授权应用调用均返回 <code>401 invalid_client</code>。</p>
-    <p>在安装向导和设置中加载目录，首次可按 <code>code=admin</code> 预选，保存选定组的 UUID。改名不影响关联。原组删除后应停用对应规则，要求重新选择，避免同名新组继承旧权限。</p>
+    <Example title="响应示例（节选）" value={JSON.stringify({items:[{id:'2ee3a313-e37e-4cfe-a6cf-9ae38639d394',name:'管理员'},{id:'d8d7cffa-77ad-4c9a-9f5e-530ff7cac10a',name:'示例身份组'}]},null,2)}/>
+    <p><code>items</code> 按 UUID 升序列出管理员组和所有自定义组，包括空组。每项仅含 <code>id</code>（UUID）和 <code>name</code>。没有组时返回空数组。凭据缺失或错误、应用停用、调试凭据或授权应用调用均返回 <code>401 invalid_client</code>。</p>
+    <p>管理员是唯一内置组。请读取 UserInfo 或令牌内省返回的 <code>admin</code> 布尔值判断管理员身份。组名和目录顺序都不能作为判断依据。</p>
+    <p>在安装向导和设置中加载目录，展示 <code>name</code>，只按 <code>id</code> 绑定。改名不影响关联。原组删除后应停用对应规则，要求重新选择，避免同名新组继承旧权限。</p>
     <h3>DN7 Drive 如何区分普通功能和管理操作</h3>
       <p>只登记一个内部应用。若使用内置管理员组，校验本次内省的 <code>admin=true</code>。若允许选用其他组，则精确匹配已保存的组 UUID 与 <code>groups[].id</code>，无需再请求 UserInfo。</p>
       <p>仅判断 <code>groups.length &gt; 0</code> 会误放行其他组的成员。用户失去管理员组资格后，拒绝管理操作，保留普通登录。</p>

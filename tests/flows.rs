@@ -234,7 +234,7 @@ async fn private_app_grant_and_revocation() {
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let group = roles::group(&mut admin, "operator").await;
+    let group = roles::create(&mut admin, "运营组").await;
     let gid = group["id"].as_str().unwrap();
     let redirect = "https://dist.example.org/callback";
     let spec = json!({"app_type":"internal","product":"分发服务","name":"管理端","environment":"production","policy":"any","groups":[gid],"enabled":true,"home":"https://dist.example.org/","callbacks":[redirect]});
@@ -323,7 +323,7 @@ async fn private_app_grant_and_revocation() {
         200,
     )
     .await;
-    assert_eq!(info["groups"][0]["code"], "operator");
+    assert_eq!(info["groups"][0]["id"], gid);
     assert!(info["email"].is_null());
     assert!(info["registered_at"].is_string());
     employee
@@ -341,7 +341,7 @@ async fn private_app_grant_and_revocation() {
         200,
     )
     .await;
-    assert_eq!(info["groups"][0]["code"], "operator");
+    assert_eq!(info["groups"], json!([{"id":gid,"name":"运营组"}]));
     assert!(info["registered_at"].is_string());
     assert_eq!(
         protocol(
@@ -448,11 +448,7 @@ async fn private_app_grant_and_revocation() {
             .is_empty()
     );
     let other = admin
-        .post(
-            "admin/groups",
-            json!({"code":"manager","name":"管理组"}),
-            200,
-        )
+        .post("admin/groups", json!({"name":"管理组"}), 200)
         .await;
     let mut change = spec.clone();
     change["id"] = json!(cid);
@@ -508,7 +504,7 @@ async fn private_app_grant_and_revocation() {
     .await;
     assert_eq!(after["active"], true);
     assert_eq!(after["groups"].as_array().unwrap().len(), 1);
-    assert_eq!(after["groups"][0]["code"], "manager");
+    assert_eq!(after["groups"][0]["id"], other["id"]);
     assert_eq!(employee.get("session", 200).await["user"]["id"], uid);
     let silent = f
         .router
@@ -761,7 +757,7 @@ async fn routine_service_contract() {
         .await;
     assert_eq!(meta["issuer"], ORIGIN);
     let groups = admin.get("admin/groups", 200).await;
-    assert_eq!(groups["items"].as_array().unwrap().len(), 6);
+    assert_eq!(groups["items"].as_array().unwrap().len(), 1);
     let uid = user
         .post("auth/register", registration("Riverside"), 200)
         .await["user"]["id"]
@@ -1449,8 +1445,8 @@ async fn transfer_is_atomic_and_keeps_group_membership_independent() {
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let operator = roles::group(&mut admin, "operator").await;
-    let admins = roles::group(&mut admin, "admin").await;
+    let operator = roles::create(&mut admin, "运营组").await;
+    let admins = roles::administrator(&mut admin).await;
     let expiry = chrono::Utc::now() + chrono::Duration::days(1);
     admin
         .post(
@@ -2761,11 +2757,7 @@ async fn internal_signup_returns_an_authorization_code_without_exposing_identity
     let mut admin = f.owner().await;
     let mut person = f.browser();
     let group = admin
-        .post(
-            "admin/groups",
-            json!({"code":"publisher","name":"发布人"}),
-            200,
-        )
+        .post("admin/groups", json!({"name":"发布人"}), 200)
         .await;
     let callback = "https://portal.example.org/return";
     let mut config = json!({"app_type":"internal","product":"DN7","name":"发布平台","policy":"any","groups":[group["id"]],"enabled":true,

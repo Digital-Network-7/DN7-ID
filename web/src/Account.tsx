@@ -42,8 +42,8 @@ function ReturnLink(){
  })}>{tr("返回来源应用")} <ArrowRight/></button>
 }
 const pages=uiLabels([
-  ['overview','个人资料',UserRound],['security','账号安全',ShieldCheck],
-  ['devices','登录设备',MonitorSmartphone],['grants','关联应用',Fingerprint],['history','安全记录',History],
+  ['overview','个人资料',UserRound,'资料'],['security','账号安全',ShieldCheck,'安全'],
+  ['devices','登录设备',MonitorSmartphone,'设备'],['grants','关联应用',Fingerprint,'应用'],['history','安全记录',History,'记录'],
 ] as const)
 const devices:Record<string,string>=uiLabels({desktop_web:'电脑网页端',phone_web:'手机网页端',tablet_web:'平板网页端'})
 
@@ -56,14 +56,23 @@ export default function Account({user,section}:{user:User;section:string}){
  }
  // Older application links can still target /account/profile.
  const key=section==='profile'||!Object.hasOwn(views,section)?'overview':section
+ const compactLabels=!language.startsWith('zh')
  return <main className="account-main" data-workspace="" tabIndex={-1}>
-   <nav className="tabs" aria-label={tr("账号中心")}>{pages.map(([k,n,Icon])=><a key={k} href={base+(k==='overview'?'':k)} aria-current={k===key?'page':undefined}><Icon/>{n}</a>)}</nav>
-   <Fragment key={revision}>
-     <ReturnLink/>
-     <AppealAlert/>
-     {views[key]}
-   </Fragment>
-   <footer><span>{tr("第七网络 · 账号中心")}</span><div><a href="/terms">{tr("用户协议")}</a><a href="/privacy">{tr("隐私政策")}</a><RegistrationMark/></div></footer>
+   <nav className="tabs" aria-label={tr("账号中心")}>
+    {pages.map(([k,name,Icon,short])=><a key={k} href={base+(k==='overview'?'':k)} aria-current={k===key?'page':undefined}
+      aria-label={compactLabels?name:undefined}>
+      <Icon aria-hidden/>
+      {compactLabels?<><span className="tab-long">{name}</span><span className="tab-compact" aria-hidden="true">{short}</span></>:name}
+    </a>)}
+   </nav>
+   <div className="account-body">
+     <Fragment key={revision}>
+       <ReturnLink/>
+       <AppealAlert/>
+       {views[key]}
+     </Fragment>
+     <footer><span>{tr("第七网络 · 账号中心")}</span><div><a href="/terms">{tr("用户协议")}</a><a href="/privacy">{tr("隐私政策")}</a><RegistrationMark/></div></footer>
+   </div>
  </main>
 }
 function Profile({user:u}:{user:User}){

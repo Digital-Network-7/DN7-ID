@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {act,createElement as h} from 'react'
 import {createRoot} from 'react-dom/client'
 import {createServer} from 'vite'
-import {setupHost} from './host.ts'
+import {setupHost,type Host} from './host.ts'
 
 const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
 after(()=>server.close())
@@ -12,8 +12,18 @@ const {RouteContext}=await server.ssrLoadModule('/src/router.ts')
 const {default:Admin}=await server.ssrLoadModule('/src/Admin.tsx')
 const {default:Account}=await server.ssrLoadModule('/src/Account.tsx')
 
+function text(el:Host):string{return el.textContent+el.children.map(text).join('')}
+
 function mount(t:TestContext,section:string,tab='',reply?:(url:URL)=>Response|Promise<Response>){
   const {body,doc}=setupHost(t)
+  if(section==='groups'){
+    const create=doc.createElement.bind(doc)
+    Object.assign(doc,{getElementById:()=>null,createElement:(tag:string)=>{
+      const el=create(tag)
+      if(tag==='dialog')Object.assign(el,{showModal(){},close(){}})
+      return el
+    }})
+  }
   const container=body.appendChild(doc.createElement('div'))
   const root=createRoot(container as unknown as HTMLElement)
   const user={id:10001,nickname:'Test',owner:true}
@@ -75,6 +85,34 @@ for(const [section,tab,path,view] of [
     await list.close()
   })
 }
+
+test('overview shows one event even when a previous server sends a longer list',async t=>{
+  const list=mount(t,'overview','',()=>Response.json({users:1,apps:2,sessions:3,alerts:0,trend:[],
+    recent:['test.latest','test.previous'].map((action,id)=>({action,id,at:'2026-01-01T00:00:00Z'}))}))
+  await list.render()
+  const main=list.container.all('main')[0]
+  assert.match(text(main),/test\.latest/)
+  assert.doesNotMatch(text(main),/test\.previous/)
+  assert.ok(main.all('a').some(a=>a.attrs.get('href')==='/admin/audit'))
+  await list.close()
+})
+
+test('group creation needs only a name and details show its UUID',async t=>{
+  const id='1ceaa141-9e95-4ead-8e1a-5e3a9249f88e'
+  const list=mount(t,'groups','',url=>Response.json(url.pathname.endsWith('/groups')?
+    {items:[{id,name:'设计组',members:0,apps:0}]}:{items:[],apps:[]}))
+  await list.render()
+  const button=(name:string)=>list.container.all('button').find(b=>text(b).includes(name))!
+  await act(async()=>button('设计组').fire('click'))
+  assert.ok(text(list.container.all('main')[0]).includes(id))
+  for(const label of ['改名','创建身份组']){
+    await act(async()=>button(label).fire('click'))
+    const dialog=list.container.all('dialog')[0]
+    assert.deepEqual(dialog.all('input').map(i=>(i as Host&{name:string}).name),['name'])
+    await act(async()=>dialog.all('button')[0].fire('click'))
+  }
+  await list.close()
+})
 
 test('operation log still has its own page controls',async t=>{
   const list=mount(t,'audit')

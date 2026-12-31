@@ -96,15 +96,16 @@ async fn only_enabled_internal_clients_can_check_their_own_live_grants() {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn internal_platform_access_is_independent_of_membership_without_a_session() {
     let (f, mut owner, app, uid) = setup().await;
-    sqlx::query(
-        "INSERT INTO client_roles SELECT $1,id FROM roles WHERE code IN ('developer','tester')",
-    )
-    .bind(&app.id)
-    .execute(&f.state.pool)
-    .await
-    .unwrap();
-    let developer = roles::group(&mut owner, "developer").await;
-    let tester = roles::group(&mut owner, "tester").await;
+    let developer = roles::create(&mut owner, "开发人员").await;
+    let tester = roles::create(&mut owner, "内测用户").await;
+    for group in [&developer, &tester] {
+        sqlx::query("INSERT INTO client_roles(client_id,role_id) VALUES ($1,$2)")
+            .bind(&app.id)
+            .bind(Uuid::parse_str(group["id"].as_str().unwrap()).unwrap())
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+    }
     owner
         .post(
             "admin/groups/member",

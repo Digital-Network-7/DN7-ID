@@ -276,6 +276,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.6 ]]; then
+              echo '**内部应用接入变更**　组目录、UserInfo 和令牌内省中的组对象仅保留 `id` 与 `name`。请按 UUID 关联，使用内置管理员组时检查 `admin`。'
+              echo
+              echo '升级前请核对应用自行保存的身份组 UUID。迁移 0023 清理未使用且未改名的原始预置组，迁移 0024 删除 `code` 列。旧程序无法直接使用升级后的数据库。'
+              echo
+              echo '手机账号导航同时显示五个入口，优化了折叠屏布局。弹窗顶部固定，内部应用凭据分为正式凭据和本地调试，后台总览仅展示最新一条事件。'
+              echo
+            fi
             if [[ "$tag" == v0.1.5 ]]; then
               echo '**升级前请核对安装说明中的反向代理和数据库配置。** 生产环境请分离日常运行与数据库迁移角色。'
               echo

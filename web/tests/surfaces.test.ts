@@ -430,6 +430,13 @@ test('language changes apply only to UI labels and do not translate user or prot
    const login=render(Auth,{})
    const consent=render(Consent,{request:{app:site,requested:['openid','email'],approved:[],scopes:['email'],required:[]},decide:()=>{}})
    assert.ok(html.includes(locale.tr('个人资料')))
+   const nav=html.match(/<nav class="tabs"[^>]*>(.*?)<\/nav>/s)?.[1]??''
+   assert.equal(nav.match(/<a /g)?.length,5)
+   assert.equal(nav.match(/aria-current="page"/g)?.length,1)
+   if(!language.startsWith('zh')){
+     assert.equal(nav.match(/class="tab-compact" aria-hidden="true"/g)?.length,5,language)
+     for(const key of ['资料','安全','设备','应用','记录'])assert.ok(nav.includes(locale.tr(key)),key)
+   }
    assert.doesNotMatch(html,/class="[^"]*preferences|role="combobox"|语言和时区|Language and time zone/)
    assert.match(html,/title="账号安全"/)
    assert.ok(consent.includes('账号安全'))

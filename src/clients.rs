@@ -103,7 +103,7 @@ fn uuid(v: &Value) -> Result<Uuid> {
 }
 async fn groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     s.admin(&h).await?;
-    let items=sqlx::query_scalar::<_,Value>("SELECT to_jsonb(r)||jsonb_build_object('members',(SELECT count(*) FROM memberships WHERE role_id=r.id AND (expires_at IS NULL OR expires_at>now())),'apps',(SELECT count(*) FROM client_roles WHERE role_id=r.id)) FROM roles r ORDER BY r.builtin DESC,r.created_at,r.code")
+    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',r.id,'name',r.name,'builtin',r.builtin,'created_at',r.created_at,'members',(SELECT count(*) FROM memberships WHERE role_id=r.id AND (expires_at IS NULL OR expires_at>now())),'apps',(SELECT count(*) FROM client_roles WHERE role_id=r.id)) FROM roles r ORDER BY r.builtin DESC,r.created_at,r.id")
        .fetch_all(&s.pool).await?;
     Ok(Json(json!({"items":items})))
 }
@@ -127,27 +127,18 @@ async fn members(
 async fn create_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let admin = s.admin(&h).await?;
     let label = required(&v, "name", 48)?;
-    let code = required(&v, "code", 48)?.to_ascii_lowercase();
-    if !code
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-    {
-        return Err(bad("标识只接受英文字母、数字、连字符和下划线"));
-    }
-    let id = if v["id"].is_string() {
+    let id = if v.get("id").is_some() {
         sqlx::query_scalar::<_, Uuid>(
-            "UPDATE roles SET name=$1 WHERE id=$2 AND code=$3 AND NOT builtin RETURNING id",
+            "UPDATE roles SET name=$1 WHERE id=$2 AND NOT builtin RETURNING id",
         )
         .bind(label)
         .bind(uuid(&v)?)
-        .bind(&code)
         .fetch_optional(&s.pool)
         .await?
-        .ok_or_else(|| conflict("内置身份组不能改名，身份组标识创建后不可更改"))?
+        .ok_or_else(|| conflict("内置身份组不能改名或身份组不存在"))?
     } else {
-        sqlx::query_scalar::<_, Uuid>("INSERT INTO roles(name,code) VALUES($1,$2) RETURNING id")
+        sqlx::query_scalar::<_, Uuid>("INSERT INTO roles(name) VALUES($1) RETURNING id")
             .bind(label)
-            .bind(&code)
             .fetch_one(&s.pool)
             .await?
     };
@@ -156,7 +147,7 @@ async fn create_group(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
         "admin.group",
         Some(&id.to_string()),
         ip(&h),
-        json!({"code":code}),
+        json!({"name":label}),
     )
     .await?;
     Ok(Json(json!({"id":id})))

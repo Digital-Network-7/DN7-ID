@@ -272,12 +272,27 @@ footer,footer a{color:var(--muted);font-size:12px;font-weight:400}
 .badge{display:inline-flex;font-size:12px;font-weight:560;color:var(--muted);border-radius:8px;padding:4px 9px;background:var(--subtle);line-height:1.55;white-space:nowrap}
 .badge.success{color:var(--success);background:var(--success-bg)}
 .badge.warning{color:var(--warning);background:var(--warn-bg)}
-dialog{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 40px);border:1px solid var(--line);border-radius:22px;padding:26px;background:var(--paper);color:var(--text);box-shadow:var(--shadow);overscroll-behavior:contain;overflow:auto}
+/* Anchor to the small viewport so browser chrome only changes the available scroll space. */
+dialog{
+  --dialog-top:max(calc(12px + env(safe-area-inset-top,0px)),min(10svh,96px));
+  --dialog-bottom:calc(12px + env(safe-area-inset-bottom,0px));
+  --dialog-pad:26px;--dialog-gap:18px;
+  position:fixed;inset:var(--dialog-top) 0 auto;margin:0 auto;
+  width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - var(--dialog-top) - var(--dialog-bottom));
+  border:1px solid var(--line);border-radius:22px;padding:0 var(--dialog-pad) var(--dialog-pad);
+  background:var(--paper);color:var(--text);box-shadow:var(--shadow);overscroll-behavior:contain;overflow:auto;
+  scroll-padding-block-start:calc(var(--dialog-pad) + 52px + var(--dialog-gap))
+}
 dialog.wide{width:min(650px,calc(100vw - 32px))}
 dialog::backdrop{background:#050d2455;backdrop-filter:blur(5px)}
 body:has(dialog[open]){overflow:hidden}
-.modal-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
-.modal-title h2{font-size:19px}
+.modal-title{
+  position:sticky;top:0;z-index:3;background:var(--paper);
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-inline:calc(0px - var(--dialog-pad));padding:var(--dialog-pad) var(--dialog-pad) var(--dialog-gap)
+}
+.modal-title h2{font-size:19px;overflow-wrap:anywhere}
+.modal-title .icon{flex:none}
 .body-copy{margin-bottom:22px;line-height:1.8;color:var(--muted);overflow-wrap:anywhere}
 .body-copy p+.field{margin-top:14px}
 dialog>.end{margin-top:20px}
@@ -441,6 +456,13 @@ tbody tr:hover{background:var(--subtle)}
 .steps .active,.steps .done{color:var(--brand)}
 .steps .active b{color:#fff;background:#345ce3;border-color:#345ce3}
 .group-layout{grid-template-columns:minmax(230px,1fr) minmax(0,2fr);align-items:start}
+.group-title{flex-wrap:wrap}
+.group-title>.grow{min-width:0;flex:1 1 272px;overflow-wrap:anywhere}
+.group-uuid{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;margin-top:4px}
+.group-uuid code{min-width:0;overflow-wrap:anywhere}
+.group-uuid .text-btn{flex:none;padding:4px;color:inherit}
+.group-uuid .text-btn:hover{color:var(--brand)}
+.group-uuid .text-btn svg{width:14px;height:14px}
 .group-list{overflow:auto;max-height:70vh}
 .group-list .setting{padding:16px}
 .mobile-only,.backdrop{display:none}
@@ -553,8 +575,7 @@ tbody tr:hover{background:var(--subtle)}
  .options{grid-template-columns:1fr}
  .steps{gap:2px}
  .steps span{flex-direction:column;font-size:11px}
- dialog{padding:19px}
- .modal-title{margin-bottom:14px}
+ dialog{--dialog-pad:19px;--dialog-gap:14px}
  .metric{padding:14px}
  .metric .setting-icon{height:26px;width:26px}
  .metric .between:first-child{gap:1px;font-size:12px}
@@ -564,6 +585,111 @@ tbody tr:hover{background:var(--subtle)}
  .account-main footer div{gap:12px}
  .account-main footer a{font-size:11px}
  .sidebar-top{height:62px}
+}
+@media(max-height:480px){
+ dialog{--dialog-top:calc(8px + env(safe-area-inset-top,0px));--dialog-pad:14px;--dialog-gap:10px}
+}
+/* The account has five persistent destinations. The admin event tabs have
+   their own scrolling behavior and must not inherit this layout. */
+.account-main .tab-compact{display:none}
+@media(max-width:760px),(pointer:coarse) and (max-width:1000px){
+ .account-main>.tabs{
+   display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:stretch;
+   gap:4px;overflow:visible;white-space:normal;margin-bottom:18px;padding:0
+ }
+ .account-main>.tabs a{
+   justify-content:center;min-width:0;min-height:44px;padding:8px 3px;gap:6px;
+   white-space:normal;overflow-wrap:anywhere;text-align:center;line-height:1.35
+ }
+ .account-main>.tabs a:focus-visible{outline-offset:-2px}
+ .account-main .tab-long{display:none}
+ .account-main .tab-compact{display:block;min-width:0}
+}
+@media(max-width:560px){
+ .account-main>.tabs{gap:2px}
+ .account-main>.tabs a{
+   flex-direction:column;gap:5px;padding:8px 1px;
+   font-size:clamp(12px,3.2vw,13px)
+ }
+ .account-main>.tabs svg{width:19px;height:19px}
+}
+/* Fold/unfold and split view change the available space in place. Keep
+   normal page flow and let the current form or route stay mounted. */
+@media(pointer:coarse) and (max-width:1000px){
+ :root{
+   --safe-side:max(env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));
+   --screen-gutter:max(18px,calc(var(--safe-side) + 8px))
+ }
+ .account-main{
+   width:min(940px,calc(100% - 2 * var(--screen-gutter)));
+   padding-bottom:env(safe-area-inset-bottom,0px)
+ }
+ .account-head{padding-top:env(safe-area-inset-top,0px)}
+ .account-head>div,.admin-top{padding-inline:var(--screen-gutter)}
+ .admin-top{height:auto;min-height:calc(63px + env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px)}
+ .admin-content{padding-inline:var(--screen-gutter);padding-bottom:max(40px,env(safe-area-inset-bottom,0px))}
+ .sidebar{
+   padding-left:max(14px,env(safe-area-inset-left,0px));
+   padding-block:env(safe-area-inset-top,0px) max(16px,env(safe-area-inset-bottom,0px))
+ }
+ .auth-shell{
+   padding-inline:env(safe-area-inset-left,0px) env(safe-area-inset-right,0px);
+   padding-block:env(safe-area-inset-top,0px) env(safe-area-inset-bottom,0px)
+ }
+ dialog{max-width:calc(100vw - 2 * var(--screen-gutter))}
+ .user-menu .dropdown{max-height:calc(100dvh - 90px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow-y:auto}
+ .field input:not([type=checkbox]),.field textarea,.search input:not([type=checkbox]){font-size:16px}
+ .quick-link{overflow-wrap:anywhere}
+ .registered time{white-space:normal}
+}
+@media(pointer:coarse) and (max-width:1000px) and (max-height:640px){
+ .auth-head,.auth-shell footer{padding-block:14px}
+ .auth-wrap,.hero{min-height:0}
+ .hero-caption{padding-top:24px}
+ .hero h2{margin-top:16px}
+ .orbits{min-height:212px}
+ .hero-bottom{padding-block:14px 22px}
+ .auth-wrap .auth-panel{padding-block:20px}
+ .auth-panel form{gap:12px}
+ .auth-panel .intro{margin-bottom:14px}
+ .auth-links,.secure-note{margin-top:14px}
+ .account-main{padding-top:12px}
+ .account-main>.tabs{margin-bottom:12px}
+}
+@media(pointer:coarse) and (max-height:460px) and (max-width:1000px){
+ .account-head>div{height:52px}
+ .admin-top{min-height:calc(52px + env(safe-area-inset-top,0px))}
+ .profile-hero{min-height:0;padding-block:15px}
+ .auth-head,.auth-shell footer{padding-block:10px}
+}
+/* Optional book posture. Each half is a separate reading column when the
+   browser supplies segments. Continuous displays keep the grid above. */
+@media(horizontal-viewport-segments:2) and (min-width:761px) and (max-width:1000px){
+ .account-main{
+   display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;
+   column-gap:calc(32px + env(viewport-segment-left 1 0,50vw) - env(viewport-segment-right 0 0,50vw))
+ }
+ .account-main>.tabs{
+   position:sticky;top:calc(90px + env(safe-area-inset-top,0px));
+   display:flex;flex-direction:column;align-items:stretch;max-height:calc(100dvh - 112px - env(safe-area-inset-top,0px));overflow-y:auto
+ }
+ .account-main>.tabs a{justify-content:flex-start;padding-inline:14px}
+ .account-main .tab-long{display:inline}
+ .account-main .tab-compact{display:none}
+ .account-body{min-width:0}
+ .account-main .quick-grid{grid-template-columns:1fr;gap:10px}
+ .account-main .quick-link{display:flex;align-items:center;gap:10px;padding:14px}
+ .account-main .quick-link>svg:first-child{margin:0;width:19px}
+ .account-main .quick-link>svg:last-child{display:none}
+ .account-main .quick-link strong{margin:0 0 0 auto;font-size:13px}
+ .account-main .profile-hero{padding:20px 16px;gap:12px;min-height:0}
+ .account-main .avatar.large{width:56px;height:56px}
+ .account-main .setting,.account-main .card-title{padding:16px;flex-wrap:wrap}
+ .auth-wrap{grid-template-columns:1fr 1fr;column-gap:24px}
+ dialog{left:env(viewport-segment-left 1 0,50vw);max-width:calc(env(viewport-segment-width 1 0,50vw) - 32px)}
+}
+@media(vertical-viewport-segments:2) and (min-height:660px){
+ dialog{--dialog-top:calc(12px + env(safe-area-inset-top,0px));max-height:calc(env(viewport-segment-height 0 0,50dvh) - var(--dialog-top) - 12px)}
 }
 @media(prefers-reduced-motion:reduce){
  *,*::after,*::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}

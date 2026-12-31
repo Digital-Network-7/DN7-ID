@@ -140,7 +140,7 @@ function Dashboard(){
     </section>
   </div>
   <section className="card"><div className="card-title"><h2>{tr("近期事件")}</h2><a href="/admin/audit">{tr("操作日志")} <ArrowRight/></a></div>
-   {!d.recent?.length?<div className="empty">{tr("暂无事件")}</div>:d.recent.map((r:Row)=><Setting key={r.id} icon={<Activity/>} title={events[r.action]||r.action} description={r.user_id?tr('用户 ')+r.user_id:tr('系统')} action={<small>{date(r.at)}</small>}/>)}
+   {!d.recent?.length?<div className="empty">{tr("暂无事件")}</div>:d.recent.slice(0,1).map((r:Row)=><Setting key={r.id} icon={<Activity/>} title={events[r.action]||r.action} description={r.user_id?tr('用户 ')+r.user_id:tr('系统')} action={<small>{date(r.at)}</small>}/>)}
   </section>
  </div>
 }
@@ -271,10 +271,11 @@ function Groups(){
       <span className="setting-icon"><UsersRound/></span><div className="grow"><strong>{r.builtin?tr(r.name):r.name}</strong><small>{formatNumber(r.members)} {tr("人 ·")} {formatNumber(r.apps)} {tr("个应用用于准入")}</small></div><ChevronRight size={17}/>
     </button>):<Loading error={groups.error} retry={groups.reload}/>}</div>
     <div className="card">{!role?<div className="empty"><Group/>{tr("选择身份组查看成员和关联应用")}</div>:<>
-      <div className="card-title"><div><h2>{role.builtin?tr(role.name):role.name}</h2><small>{role.code}</small></div>
+      <div className="card-title group-title"><div className="grow"><h2>{role.builtin?tr(role.name):role.name}</h2>
+        <div className="group-uuid"><code>{role.id}</code><Clip text={role.id} subject=" UUID"/></div></div>
        {role.builtin?<span className="badge">{tr("内置身份组")}</span>:<div className="actions"><button className="text-btn" onClick={()=>open('edit')}>{tr("改名")}</button>
        <button className="icon negative" title={role.apps?tr('请先解除应用关联'):tr('删除')} disabled={!!role.apps} onClick={()=>open('delete')}><Trash2/></button></div>}</div>
-      {role.builtin&&role.code==='admin'&&<Setting title={tr("站主自动加入")} description={tr("手动授权在移交后仍按原期限生效。仅限站主的应用请单独设置身份组。")}/>}
+      {role.builtin&&<Setting title={tr("站主自动加入")} description={tr("手动授权在移交后仍按原期限生效。仅限站主的应用请单独设置身份组。")}/>}
       <Setting title={tr("使用此组限制登录的应用")} description={members.data?.apps.map(a=>a.product+' · '+a.name).join(separator())||tr('暂无关联')}/>
       <div className="card-title"><h2>{tr("成员 ·")} {formatNumber(role.members)}</h2><button className="secondary" onClick={()=>open('add')}><UserRoundPlus/>{tr("添加成员")}</button></div>
       {!members.data?<Loading error={members.error} retry={members.reload}/>:members.data.items.length?members.data.items.map(row=>
@@ -286,8 +287,7 @@ function Groups(){
   </div>
   {mode&&<Dialog title={mode==='create'?tr('创建身份组'):mode==='edit'?tr('修改名称'):mode==='delete'?tr('删除身份组'):mode==='remove'?tr('移除手动授权'):chosen?.manual?tr('修改手动授权期限'):tr('添加手动授权')} close={()=>open('')}>
    <form className="stack" onSubmit={submit}>
-    {['create','edit'].includes(mode)&&<><Field label={tr("组名称")} name="name" defaultValue={mode==='edit'?role?.name:''} required/>
-       <Field label={tr("唯一标识")} name="code" defaultValue={mode==='edit'?role?.code:''} readOnly={mode==='edit'} required hint={tr("字母、数字、连字符或下划线，创建后固定")}/></>}
+    {['create','edit'].includes(mode)&&<Field label={tr("组名称")} name="name" defaultValue={mode==='edit'?role?.name:''} required/>}
     {mode==='add'&&<><Field label={tr("数字用户 ID")} type="number" name="uid" min={10001} defaultValue={chosen?.id} readOnly={!!chosen} required/>
        <Deadline title={tr("有效期至")} hint={tr("留空为永久有效。修改后立即生效。")}/></>}
     {mode==='remove'&&<p>{tr("确认移除")} {chosen?.nickname} {tr("在「")}{role?.name}{tr("」的手动授权？")}{chosen?.automatic?tr('站主自动资格将保留。'):tr('相关应用将重新鉴权。')}</p>}

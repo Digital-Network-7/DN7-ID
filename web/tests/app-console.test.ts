@@ -21,7 +21,7 @@ function button(box:Host,label:string){
   return el
 }
 async function click(box:Host,label:string){await act(async()=>button(box,label).fire('click'))}
-async function mount(t:TestContext,app:Record<string,unknown>=demo){
+async function mount(t:TestContext,app:Record<string,unknown>=demo,delayReveal?:Promise<void>){
   t.after(async()=>{await act(()=>root.unmount())})
   const {body,doc}=setupHost(t)
   const create=doc.createElement.bind(doc)
@@ -40,7 +40,11 @@ async function mount(t:TestContext,app:Record<string,unknown>=demo){
     }
     const data=JSON.parse(String(init.body))
     calls.push([route,data])
-    if(route==='apps/debug')return Response.json({id:'dn7_developer',secret:'revealed-on-demand'})
+    if(route==='apps/debug'&&data.action==='reveal'){
+      await delayReveal
+      return Response.json({id:'dn7_developer',secret:'revealed-on-demand'})
+    }
+    if(route==='apps/change'&&data.action==='rotate')return Response.json({id:app.id,secret:'production-once'})
     if(route==='apps/preview')return Response.json({preview:'form-ticket'})
     return Response.json({ok:true})
   })
@@ -93,6 +97,8 @@ test('authorized clients keep their access settings and have no local credential
   await click(box,'授权应用')
   await click(box,'管理凭据')
   assert.doesNotMatch(text(dialog()),/调试/)
+  assert.match(text(dialog()),/dn7_forum/)
+  assert.equal(dialog().all('button').some(b=>b.attrs.get('role')==='tab'),false)
   await click(dialog(),'关闭')
   await click(box,'编辑')
   const advance=async()=>act(async()=>dialog().all('form')[0].fire('submit'))
@@ -112,7 +118,11 @@ test('cards show the app icon and keep rotation and disclosure off the list',asy
   assert.equal(card.all('img')[0].attrs.get('referrerPolicy')??card.all('img')[0].attrs.get('referrerpolicy'),'no-referrer')
   assert.equal(card.all('button').some(b=>b.attrs.get('title')==='轮换密钥'),false)
   await click(card,'管理凭据')
+  assert.match(text(dialog()),/dn7_example/)
+  assert.doesNotMatch(text(dialog()),/dn7_developer|查看|续期/)
+  await click(dialog(),'本地调试')
   assert.match(text(dialog()),/dn7_developer/)
+  assert.doesNotMatch(text(dialog()),/dn7_example|轮换密钥/)
   assert.deepEqual(calls,[])
   await click(dialog(),'查看')
   assert.deepEqual(calls,[['apps/debug',{id:'dn7_example',action:'reveal'}]])
@@ -121,16 +131,84 @@ test('cards show the app icon and keep rotation and disclosure off the list',asy
   assert.doesNotMatch(text(dialog()),/revealed-on-demand/)
   await click(dialog(),'关闭')
   await click(card,'管理凭据')
-  assert.doesNotMatch(text(dialog()),/revealed-on-demand/)
+  assert.match(text(dialog()),/dn7_example/)
+  assert.doesNotMatch(text(dialog()),/dn7_developer|revealed-on-demand/)
   await click(dialog(),'轮换密钥')
   assert.match(text(dialog()),/一小时/)
   await click(dialog(),'取消')
   assert.equal(calls.length,1)
 })
 
+test('credential tabs support keyboard navigation and preserve callbacks without retaining revealed secrets',async t=>{
+  const {box,dialog,calls}=await mount(t)
+  await click(box,'管理凭据')
+  const production=button(dialog(),'正式凭据'),debug=button(dialog(),'本地调试')
+  function selected(active:Host,inactive:Host){
+    assert.equal(active.attrs.get('role'),'tab')
+    assert.equal(active.attrs.get('aria-selected'),'true')
+    assert.equal(inactive.attrs.get('aria-selected'),'false')
+    const panel=dialog().all('div').find(node=>node.attrs.get('id')===active.attrs.get('aria-controls'))
+    assert.equal(panel?.attrs.get('role'),'tabpanel')
+    assert.equal(panel?.attrs.get('aria-labelledby'),active.attrs.get('id'))
+  }
+  selected(production,debug)
+  await act(async()=>production.fire('keydown','ArrowRight'))
+  selected(debug,production)
+  assert.ok(Reflect.get(box.ownerDocument,'activeElement')===debug)
+  const area=dialog().all('textarea')[0]
+  area.value=local[0]
+  await act(async()=>area.fire('input'))
+  await click(dialog(),'查看')
+  assert.match(text(dialog()),/revealed-on-demand/)
+  await act(async()=>debug.fire('keydown','Home'))
+  selected(production,debug)
+  assert.ok(Reflect.get(box.ownerDocument,'activeElement')===production)
+  assert.doesNotMatch(text(dialog()),/dn7_developer|revealed-on-demand/)
+  await act(async()=>production.fire('keydown','End'))
+  selected(debug,production)
+  assert.doesNotMatch(text(dialog()),/revealed-on-demand/)
+  assert.deepEqual(calls,[['apps/debug',{id:'dn7_example',action:'reveal'}]])
+  await act(async()=>dialog().all('form')[0].fire('submit'))
+  assert.deepEqual(calls.at(-1),['apps/debug',{action:'save',id:'dn7_example',callbacks:[local[0]]}])
+  await act(async()=>debug.fire('keydown','ArrowLeft'))
+  selected(production,debug)
+})
+
+test('late debug disclosures cannot restore a secret after switching tabs',async t=>{
+  let respond!:()=>void
+  const pending=new Promise<void>(resolve=>{respond=resolve})
+  const {box,dialog}=await mount(t,demo,pending)
+  await click(box,'管理凭据')
+  await click(dialog(),'本地调试')
+  await click(dialog(),'查看')
+  await click(dialog(),'正式凭据')
+  await click(dialog(),'本地调试')
+  await act(async()=>respond())
+  assert.doesNotMatch(text(dialog()),/revealed-on-demand/)
+  assert.equal(button(dialog(),'查看').disabled,false)
+  await click(dialog(),'查看')
+  assert.match(text(dialog()),/revealed-on-demand/)
+  await act(async()=>{window.dispatchEvent(new Event('pagehide'))})
+  assert.doesNotMatch(text(dialog()),/revealed-on-demand/)
+})
+
+test('production rotation opens a dedicated one-time disclosure outside the tabs',async t=>{
+  const {box,dialog,calls}=await mount(t)
+  await click(box,'管理凭据')
+  await click(dialog(),'轮换密钥')
+  await click(dialog(),'轮换密钥')
+  assert.deepEqual(calls,[['apps/change',{id:'dn7_example',action:'rotate',confirm:true,name:''}]])
+  assert.match(text(dialog()),/production-once/)
+  assert.doesNotMatch(text(dialog()),/本地调试/)
+  await click(dialog(),'已安全保存')
+  await click(box,'管理凭据')
+  assert.doesNotMatch(text(dialog()),/production-once/)
+})
+
 test('expired debug credentials can be renewed without changing the production secret',async t=>{
   const {box,dialog,calls}=await mount(t,{...demo,debug:{...demo.debug,enabled:false,expires_at:'2001-01-01T00:00:00Z'}})
   await click(box,'管理凭据')
+  await click(dialog(),'本地调试')
   assert.match(text(dialog()),/已过期/)
   assert.equal(button(dialog(),'启用调试').disabled,true)
   await click(dialog(),'续期 30 天')
@@ -159,6 +237,7 @@ test('closing the card menu restores focus, and pause and delete require confirm
 test('first-time setup sends only local callbacks and the parent client identifier',async t=>{
   const {box,calls,dialog}=await mount(t,{...demo,debug:null})
   await click(box,'管理凭据')
+  await click(dialog(),'本地调试')
   assert.ok(button(dialog(),'启用调试').disabled)
   const area=dialog().all('textarea')[0]
   area.value=' '+local[0]+'\n\n'+local[1]+' '
@@ -171,6 +250,7 @@ test('first-time setup sends only local callbacks and the parent client identifi
 test('debug rotation and disabling require confirmation and always use the parent ID',async t=>{
   const {box,calls,dialog}=await mount(t)
   await click(box,'管理凭据')
+  await click(dialog(),'本地调试')
   for(const [action,label] of [['rotate','轮换调试密钥'],['disable','关闭调试']]){
     const before=calls.length
     await click(dialog(),label)
@@ -184,6 +264,7 @@ test('debug rotation and disabling require confirmation and always use the paren
 test('a change to debug callbacks warns before invalidating debug sessions',async t=>{
   const {box,calls,dialog}=await mount(t)
   await click(box,'管理凭据')
+  await click(dialog(),'本地调试')
   const area=dialog().all('textarea')[0]
   area.value=local[0]
   await act(async()=>area.fire('input'))
@@ -206,6 +287,7 @@ test('the local secret disappears automatically a minute after explicit disclosu
   t.mock.timers.enable({apis:['setTimeout']})
   const {box,dialog}=await mount(t)
   await click(box,'管理凭据')
+  await click(dialog(),'本地调试')
   await click(dialog(),'查看')
   assert.match(text(dialog()),/revealed-on-demand/)
   await act(async()=>t.mock.timers.tick(60_001))

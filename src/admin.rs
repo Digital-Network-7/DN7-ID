@@ -19,7 +19,7 @@ async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
          AND a.at < ((d+1)::timestamp AT TIME ZONE $1)) AS n
        FROM (SELECT (now() AT TIME ZONE $1)::date - i AS d FROM generate_series(0,13) i) days) AS activity),
        'recent',(SELECT coalesce(jsonb_agg(to_jsonb(a)),'[]') FROM
-       (SELECT id,action,user_id,at FROM audit WHERE action<>'login' ORDER BY at DESC LIMIT 8) a))")
+       (SELECT id,action,user_id,at FROM audit WHERE action<>'login' ORDER BY at DESC,id DESC LIMIT 1) a))")
        .bind(timezone).fetch_one(&s.pool).await?;
     Ok(Json(data))
 }

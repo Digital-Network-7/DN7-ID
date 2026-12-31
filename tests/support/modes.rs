@@ -226,7 +226,11 @@ fn claims(tokens: &Value) -> Value {
         .unwrap();
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
 }
-async fn assert_internal_groups(f: &Instance, app: &Site, token: &Value, expected: Value) {
+async fn assert_internal_groups(f: &Instance, app: &Site, token: &Value, mut expected: Value) {
+    expected
+        .as_array_mut()
+        .unwrap()
+        .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     assert_eq!(app.info(f, token).await["groups"], expected);
     let inspected = app.inspect(f, token).await;
     assert_eq!(inspected["active"], true);
@@ -245,16 +249,16 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
     assert!(claims(&token).get("groups").is_none());
     assert_internal_groups(&f, &drive, &token, json!([])).await;
 
-    let managers = roles::group(&mut admin, "admin").await;
-    let admin_group = json!({"id":managers["id"],"code":"admin","name":"管理员"});
+    let managers = roles::administrator(&mut admin).await;
+    let admin_group = json!({"id":managers["id"],"name":"管理员"});
     let new = admin
         .post(
             "admin/groups",
-            json!({"code":"drive_dev","name":"网盘开发"}),
+            json!({"name":"网盘开发","code":"admin","builtin":true}),
             200,
         )
         .await;
-    let mut custom = json!({"id":new["id"],"code":"drive_dev","name":"网盘开发"});
+    let mut custom = json!({"id":new["id"],"name":"网盘开发"});
     for g in [&custom, &admin_group] {
         admin
             .post(
@@ -265,6 +269,7 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
             .await;
     }
     assert_internal_groups(&f, &drive, &token, json!([admin_group, custom])).await;
+    assert_eq!(drive.info(&f, &token).await["admin"], true);
     user.get("admin/groups", 403).await;
     let ext_code = external.approve(&mut user, "openid", Some(&[])).await;
     let ext = external.exchange(&f, &ext_code, 200).await;
@@ -281,6 +286,14 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
     custom["name"] = json!("网盘研发");
     admin.post("admin/groups", custom.clone(), 200).await;
     assert_internal_groups(&f, &drive, &token, json!([custom])).await;
+    // The custom group was created with extra fields, neither can confer admin status.
+    for response in [
+        drive.info(&f, &token).await,
+        drive.inspect(&f, &token).await,
+    ] {
+        assert_eq!(response["admin"], false);
+        assert_eq!(response["super_admin"], false);
+    }
     let fresh = drive.approve(&mut user, "openid", None).await;
     assert!(!fresh.is_empty());
     sqlx::query("UPDATE memberships SET manual_expires_at=now() WHERE user_id=$1")
@@ -324,8 +337,8 @@ async fn internal_apps_keep_access_when_legacy_groups_change() {
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
         .unwrap();
-    let dev = roles::group(&mut admin, "developer").await;
-    let tester = roles::group(&mut admin, "tester").await;
+    let dev = roles::create(&mut admin, "开发人员").await;
+    let tester = roles::create(&mut admin, "内测用户").await;
     for g in [&dev, &tester] {
         admin
             .post(
@@ -349,8 +362,8 @@ async fn internal_apps_keep_access_when_legacy_groups_change() {
             &app,
             &token,
             json!([
-                {"id":dev["id"],"code":"developer","name":"开发人员"},
-                {"id":tester["id"],"code":"tester","name":"内测用户"}
+                {"id":dev["id"],"name":"开发人员"},
+                {"id":tester["id"],"name":"内测用户"}
             ]),
         )
         .await;
@@ -368,7 +381,7 @@ async fn internal_apps_keep_access_when_legacy_groups_change() {
             &f,
             &app,
             &token,
-            json!([{"id":dev["id"],"code":"developer","name":"开发人员"}]),
+            json!([{"id":dev["id"],"name":"开发人员"}]),
         )
         .await;
     }
@@ -391,8 +404,8 @@ async fn live_groups_events_only_reach_current_internal_grants() {
     let retired = Site::register(&mut admin, retired).await;
     sqlx::query("INSERT INTO grants(user_id,client_id,revoked_at) SELECT $1,id,CASE WHEN id=$2 THEN now() END FROM clients")
         .bind(uid).bind(&retired.id).execute(&f.state.pool).await.unwrap();
-    let group = roles::group(&mut admin, "developer").await;
-    let changed = json!({"id":group["id"],"code":"developer","name":"开发团队"});
+    let group = roles::create(&mut admin, "开发人员").await;
+    let changed = json!({"id":group["id"],"name":"开发团队"});
     admin
         .post(
             "admin/groups/member",
@@ -1089,7 +1102,7 @@ async fn online_authorization_admission_and_activity_are_independent() {
     let me = b.get("session", 200).await["user"].clone();
     let uid = me["id"].as_i64().unwrap();
     let role = admin
-        .post("admin/groups", json!({"name":"编辑","code":"editor"}), 200)
+        .post("admin/groups", json!({"name":"编辑"}), 200)
         .await;
     let mut form = app_config("news");
     form["policy"] = json!("any");
@@ -1285,24 +1298,12 @@ async fn internal_group_directory_requires_only_enabled_internal_credentials() {
     let groups = read().await;
     assert_eq!(groups.as_object().unwrap().len(), 1);
     let rows = groups["items"].as_array().unwrap();
+    let manager = roles::administrator(&mut admin).await;
     assert_eq!(
-        rows.iter()
-            .map(|r| r["code"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        [
-            "admin",
-            "developer",
-            "maintenance",
-            "operator",
-            "support",
-            "tester"
-        ]
+        groups["items"],
+        json!([{"id":manager["id"],"name":"管理员"}])
     );
-    for r in rows {
-        assert_eq!(r.as_object().unwrap().len(), 3);
-        Uuid::parse_str(r["id"].as_str().unwrap()).unwrap();
-        assert!(r["name"].is_string());
-    }
+    Uuid::parse_str(rows[0]["id"].as_str().unwrap()).unwrap();
     let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants")
         .fetch_one(&f.state.pool)
         .await
@@ -1312,34 +1313,43 @@ async fn internal_group_directory_requires_only_enabled_internal_credentials() {
         let response = protocol(&f.router, path, auth, &[], 401).await;
         assert_eq!(response["error"], "invalid_client");
     }
-    let spec = json!({"code":"a-demo","name":"空组"});
+    let spec = json!({"name":"空组","code":"admin"});
     let old = admin.post("admin/groups", spec.clone(), 200).await;
-    assert_eq!(
-        read().await["items"][0],
-        json!({"code":"a-demo","name":"空组","id":old["id"]})
-    );
-    admin
-        .post(
-            "admin/groups",
-            json!({"id":old["id"],"code":"a-demo","name":"改名称"}),
-            200,
-        )
-        .await;
-    assert_eq!(
-        read().await["items"][0],
-        json!({"code":"a-demo","name":"改名称","id":old["id"]})
-    );
-    let changed = sqlx::query("UPDATE roles SET id=gen_random_uuid() WHERE code='a-demo'")
-        .execute(&f.state.pool)
-        .await;
-    assert!(changed.is_err());
+    for name in ["空组", "改名称"] {
+        if name != "空组" {
+            admin
+                .post("admin/groups", json!({"id":old["id"],"name":name}), 200)
+                .await;
+        }
+        let mut expected = vec![rows[0].clone(), json!({"id":old["id"],"name":name})];
+        expected.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        assert_eq!(read().await["items"], json!(expected));
+    }
+    let old_id = Uuid::parse_str(old["id"].as_str().unwrap()).unwrap();
+    for sql in [
+        "UPDATE roles SET id=gen_random_uuid() WHERE id=$1",
+        "UPDATE roles SET builtin=true WHERE id=$1",
+    ] {
+        let err = sqlx::query(sql)
+            .bind(old_id)
+            .execute(&f.state.pool)
+            .await
+            .unwrap_err();
+        assert!(err.as_database_error().unwrap().is_check_violation());
+    }
     admin
         .post("admin/groups/delete", json!({"id":old["id"]}), 200)
         .await;
     assert_eq!(read().await, groups);
     let new = admin.post("admin/groups", spec, 200).await;
     assert_ne!(old["id"], new["id"]);
-    assert_eq!(read().await["items"][0]["id"], new["id"]);
+    assert!(
+        read().await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g == &json!({"id":new["id"],"name":"空组"}))
+    );
     admin
         .post(
             "admin/apps/change",
@@ -1376,8 +1386,8 @@ async fn group_events_ignore_legacy_rules_and_handle_expiration() {
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
         .unwrap();
-    let one = roles::group(&mut admin, "developer").await["id"].clone();
-    let two = roles::group(&mut admin, "tester").await["id"].clone();
+    let one = roles::create(&mut admin, "开发人员").await["id"].clone();
+    let two = roles::create(&mut admin, "内测用户").await["id"].clone();
     let mut config = app_config("any");
     config["app_type"] = json!("internal");
     config["groups"] = json!([one, two]);
@@ -1424,11 +1434,7 @@ async fn group_events_ignore_legacy_rules_and_handle_expiration() {
         assert!(take_topics(&f, app).await.is_empty());
     }
     admin
-        .post(
-            "admin/groups",
-            json!({"id":one,"code":"developer","name":"开发者"}),
-            200,
-        )
+        .post("admin/groups", json!({"id":one,"name":"开发者"}), 200)
         .await;
     for app in [&open, &any, &all] {
         assert_eq!(take_topics(&f, app).await, group);
@@ -1472,7 +1478,7 @@ async fn group_events_noop_and_revoked_grants_drop_pending_notifications() {
         .execute(&f.state.pool)
         .await
         .unwrap();
-    let gid = roles::group(&mut admin, "admin").await["id"].clone();
+    let gid = roles::administrator(&mut admin).await["id"].clone();
     for remove in [false, true] {
         admin
             .post(
@@ -1483,7 +1489,7 @@ async fn group_events_noop_and_revoked_grants_drop_pending_notifications() {
             .await;
     }
     assert!(take_topics(&f, &drive).await.is_empty());
-    let other = roles::group(&mut admin, "tester").await;
+    let other = roles::create(&mut admin, "内测用户").await;
     admin
         .post(
             "admin/groups/member",

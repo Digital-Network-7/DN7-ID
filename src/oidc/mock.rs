@@ -31,11 +31,12 @@ pub(super) async fn sample(
 }
 
 fn demo_group() -> Value {
-    json!({"id":"d8d7cffa-77ad-4c9a-9f5e-530ff7cac10a","code":"demo","name":"示例身份组"})
+    json!({"id":"d8d7cffa-77ad-4c9a-9f5e-530ff7cac10a","name":"示例身份组"})
 }
 
+const ADMIN_ID: &str = "2ee3a313-e37e-4cfe-a6cf-9ae38639d394";
 fn admin_group() -> Value {
-    json!({"id":"2ee3a313-e37e-4cfe-a6cf-9ae38639d394","code":"admin","name":"管理员"})
+    json!({"id":ADMIN_ID,"name":"管理员"})
 }
 
 fn internal_claims(body: &mut Value, scenario: &str) {
@@ -44,7 +45,7 @@ fn internal_claims(body: &mut Value, scenario: &str) {
     } else {
         json!([demo_group()])
     };
-    set_identity_claims(body, groups, scenario == "super_admin");
+    set_identity_claims(body, groups, scenario == "super_admin", ADMIN_ID);
 }
 
 fn example(raw: &str, origin: &str) -> Result<Response> {
@@ -245,7 +246,7 @@ mod tests {
                         .as_array()
                         .unwrap()
                         .iter()
-                        .any(|g| g["code"] == "admin"),
+                        .any(|g| g["id"] == ADMIN_ID),
                     admin
                 );
                 if admin {
@@ -313,14 +314,15 @@ mod tests {
         let directory = internal("endpoint=groups").await;
         let items = directory["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["code"], "admin");
-        assert_eq!(items[1]["code"], "demo");
+        assert_eq!(items[0]["id"], ADMIN_ID);
+        assert!(items[0]["id"].as_str() < items[1]["id"].as_str());
         assert_eq!(
             internal("endpoint=userinfo").await["groups"],
             json!([items[1]])
         );
         for item in items {
-            assert_eq!(item.as_object().unwrap().len(), 3);
+            assert_eq!(item.as_object().unwrap().len(), 2);
+            assert!(item.get("code").is_none());
             assert!(Uuid::parse_str(item["id"].as_str().unwrap()).is_ok());
             assert!(!item["name"].as_str().unwrap().is_empty());
         }

@@ -1,3 +1,4 @@
+import {Initializer,RustInstall} from './DocLab'
 import rustExample from '../../examples/dn7-internal.rs?raw'
 import {Example} from './DocsDemo'
 import {AddressList,ClaimsGuide,CodeFlow,Definitions,ErrorGuide,Extensions,SessionGuide,Standards} from './DocGuide'
@@ -94,12 +95,12 @@ export function Login() {
 
 export function SDKGuide(){
   return <>
-    <p>在应用后端准备 <code>/auth/dn7/start</code> 和 <code>/auth/dn7/complete</code>。下方示例中的 <code>/auth/login</code> 用于跳转到官方授权页。三个地址都由业务网站提供。</p>
-    <Example title="按顺序加载 SDK 和应用脚本" value={'<script defer src="https://id.dn7.cn/dn7-id.js"></script>\n<script defer src="/auth.js"></script>'}/>
+    <Initializer/>
     <Definitions rows={[
+      ['DN7ID.init','返回统一客户端，支持 silent、login、register、logout、officialLogout、retryLogout 和状态订阅。'],
       ['DN7ID.create',<>适合公开页、受保护页和 ID 小窗。用 <code>init({'{silent:true}'})</code> 在访客页检查登录，未登录时不打断访问。</>],
       ['DN7ID.custom','应用设计表单。传入 verify 容器、start、complete 和 onChange。页面挂载后调用 init()，先检查已有会话，未登录时自动运行 DN7 Verify。'],
-      ['start · complete','可以传同源 HTTPS 路径或异步函数。请求均使用 POST JSON。前者只能返回 ID 给出的请求描述，后者应返回 204 或 {"status":"complete"}。'],
+      ['start · complete','可以传同源 HTTPS 路径或异步函数。请求均使用 POST JSON。前者交付请求描述，登录完成时后者返回 204 或 {"status":"complete"}。自定义退出需返回确认结果及 reason。'],
       ['fallback','用业务后端发起一次新的顶层授权，适合恢复码、通行密钥不兼容或本地确认窗口受限的情况。不要复用用过的回执或授权码。'],
       ['destroy()','组件卸载时中止请求和通行密钥建议，关闭调试通道，移除验证组件。']
     ]}/>
@@ -122,7 +123,7 @@ await id.init({silent: true})    // 公开页
     <p><code>setTheme()</code> 只影响 iframe。公开页可选用 saveWatch、checkWatch、isGuest 和 onWatchResult 同步登录状态。不要在同一页同时启动两条自动登录流程。</p>
     <h3>应用自定义登录</h3>
     <p>调用 <code>DN7ID.custom()</code> 后保留一个专用空容器。现有 ID 会话有效时，SDK 直接交付回执。否则请等到 <code>ready</code> 再启用登录按钮。示例仅在访客页面挂载。</p>
-    <details className="doc-more" open><summary>原生 JavaScript · 密码和通行密钥</summary><Example title="原生登录表单" value={vanilla}/></details>
+    <details className="doc-more"><summary>原生 JavaScript · 密码和通行密钥</summary><Example title="原生登录表单" value={vanilla}/></details>
     <details className="doc-more"><summary>React · 登录和二次验证</summary><Example title="React 登录组件" value={react}/></details>
     <details className="doc-more"><summary>注册 · 邮箱、协议和设备验证</summary>
       <p>使用同一客户端切换到 <code>init('register')</code>。用户名和昵称由用户填写，密码框使用 new-password。用户主动勾选条款后传 accepted。若 <code>emailRequired</code> 为真或用户填写了邮箱，先发码再提交。更换邮箱需重新初始化。</p>
@@ -152,18 +153,20 @@ export function VerifyGuide(){
     ]}/>
     <h3>通行密钥与统一退出</h3>
     <p>登录名输入框声明 <code>autocomplete="username webauthn"</code> 以开启自动填充。按钮调用 <code>client.passkey()</code>。ID 通过 <code>/.well-known/webauthn</code> 发布已启用的正式应用来源，RP ID 保持 id.dn7.cn。浏览器不支持相关来源时可转官方页。管理员仍须动态验证，普通用户沿用每把密钥的设置。</p>
-    <p>正式应用退出请用 <code>DN7ID.create</code> 的 <code>logout()</code> 或跳转到 ID 退出页。用户在 ID 确认后再清理业务会话。调试应用仅退出本地会话。</p>
+    <p>自定义表单和静默登录也可以使用 <a href="#logout">自定义全域退出</a>。调试应用仅退出本应用。</p>
   </>
 }
 
 export function BackendGuide({origin}:{origin:string}){
   return <>
+    <RustInstall/>
+    <h3>自研后端协议</h3>
     <ol className="doc-steps">
       <li><strong>申请浏览器请求</strong><p>对应用自己的两个接口校验来源和 CSRF。用 Basic 和表单向 <code>/api/v1/app/browser</code> 提交登录参数。自定义表单加 <code>ui=custom</code>，小窗和静默模式省略该项。后端为每次请求独立生成 state、nonce 和 PKCE S256，绑定到当前访客会话。请求有效 5 分钟。</p></li>
       <li><strong>只交付请求描述</strong><p>自定义模式返回 action、ui、debug、origin、request 和 expires_in，小窗模式返回 action、origin、request 和 frame。密钥、verifier 和用户令牌仅留在后端。</p></li>
       <li><strong>一次性兑换</strong><p>SDK 只把 request 和 receipt 交给业务后端。原子取出对应的待处理请求，用同一客户端在 60 秒内向 <code>/api/v1/app/browser/result</code> 提交这两个字段。核对 action、state 和 iss。使用保存的 PKCE 校验值换码，验证 ID 令牌签名、签发方、受众、时间和 nonce。内省成功后原子替换访客会话，禁止覆盖已登录的账号。</p></li>
     </ol>
-    <details className="doc-more"><summary>Rust · 可编译的后端接入示例</summary>
+    <details className="doc-more"><summary>不使用后端 SDK 时的 Rust 登录示例</summary>
       <p>展示自定义登录的两个服务端方法。应用需自行接入路由、保管 Pending、处理并发和会话，并在每次受保护请求上核验当前权限。生产环境复用 HTTP 客户端和有时限的 JWKS 缓存。</p>
       <Example title="examples/dn7-internal.rs" value={rustExample}/>
     </details>

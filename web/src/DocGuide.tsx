@@ -22,7 +22,7 @@ export function AddressList(props:Context){
     ['公钥','GET',base+'/jwks'],
     ['令牌检查','POST',base+'/introspect'],
     ['令牌撤销','POST',base+'/revoke'],
-    ...(internal?[['登录组件','GET',issuer+'/dn7-id.js'],['相关来源','GET',issuer+'/.well-known/webauthn'],['自定义登录','POST · SDK',issuer+'/api/v1/auth/direct'],['申请登录或退出','POST · Basic',issuer+'/api/v1/app/browser'],['静默检查','POST · JSON',issuer+'/api/v1/auth/silent'],['兑换回执','POST · Basic',issuer+'/api/v1/app/browser/result'],['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
+    ...(internal?[['浏览器 SDK','GET','https://id.dn7.cn/dn7-id.js'],['类型声明','GET',issuer+'/dn7-id.d.ts'],['Cargo 索引','GET',issuer+'/sdk/cargo/config.json'],['自定义退出','POST · SDK',issuer+'/api/v1/auth/direct/logout'],['相关来源','GET',issuer+'/.well-known/webauthn'],['自定义登录','POST · SDK',issuer+'/api/v1/auth/direct'],['申请登录或退出','POST · Basic',issuer+'/api/v1/app/browser'],['静默检查','POST · SDK',issuer+'/api/v1/auth/silent'],['兑换回执','POST · Basic',issuer+'/api/v1/app/browser/result'],['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
   ]
   return <>
     <p>支持自动发现的客户端可通过签发方获取端点列表。手动配置时，从下表复制当前服务的地址。</p>
@@ -157,6 +157,7 @@ export function SessionGuide(props:Context){
       <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。合并并发请求，成功后一次替换两枚令牌。重复换码或重用旧刷新令牌会使该链失效。响应丢失时重新授权。</p>
       <p>正式应用的访客页可在静默请求中附加 <code>dn7_watch=true</code>。收到观察票据后由后端完整保管，不解析或截断，使用 Basic 认证，每 20 至 30 秒向 <code>/oauth/watch</code> POST 表单字段 <code>watch</code>。若 <code>changed=true</code>，停止轮询并重新发起授权。票据有效 12 小时，不能证明用户身份。</p>
       <h3>正式应用统一退出</h3>
+      <p>可在应用界面确认后使用 <a href="#logout">自定义全域退出</a>。下列两种方式由 DN7 ID 显示确认页。</p>
       <p>引导浏览器 GET 或表单 POST 到 <code>{issuer}/logout</code>。推荐传 <code>id_token_hint</code>、<code>client_id</code>、已登记的 <code>post_logout_redirect_uri</code> 和一次性 <code>state</code>。回调时再次校验 state。有效的旧会话提示不会结束新登录。</p>
       <p>也可携带 Bearer 令牌向 <code>/api/v1/app/logout</code> POST 空 JSON 对象，收到 <code>status=confirm</code> 后在顶层打开 <code>url</code>。确认链接有效 5 分钟。确认后退出当前浏览器内的 DN7 ID 和内部应用，其他设备不受影响。</p>
     </>:<>
@@ -174,7 +175,7 @@ export function Extensions(){
   return <>
     <p>以下 DN7 扩展仅适用于内部应用的正式凭据。资料和账号接口使用 Bearer 令牌，事件拉取与回执使用应用凭据。</p>
     <details className="doc-more"><summary>小窗和静默登录的参数</summary>
-      <p>静默检查与 iframe 共用一张正式浏览器请求，申请时省略 ui。后端接收 <code>action=login</code> 时生成独立 PKCE 参数。使用观察票据时附带 <code>dn7_watch=true</code>，后端保管返回的票据。退出用 <code>action=logout</code>、已登记的 redirect_uri 和当前用户的 token，确认后再兑换回执并检查 ended=true。</p>
+      <p>静默检查与 iframe 共用一张正式浏览器请求，申请时省略 ui。后端接收 <code>action=login</code> 时生成独立 PKCE 参数。使用观察票据时附带 <code>dn7_watch=true</code>，后端保管返回的票据。退出用 <code>action=logout</code>、已登记的 redirect_uri 和当前用户的 token，ID 小窗确认后再兑换回执并检查 ended=true。自定义退出另加 ui=custom，须区分 signed_out、already_ended 和 session_changed。</p>
     </details>
     <details className="doc-more"><summary>修改资料、查询用户与账号中心</summary>
       <p>修改统一资料前先取得本人确认，说明内部应用和获得对应授权的网站会在下次读取时取得新资料。账号安全设置由 DN7 ID 处理。</p>

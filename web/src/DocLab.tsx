@@ -1,0 +1,174 @@
+import {useEffect, useRef, useState} from 'react'
+import {ArrowUpRight, Check, CircleDashed, CircleCheck, FileCode2, LogOut, Play, ShieldCheck, Terminal} from 'lucide-react'
+import {Definitions} from './DocGuide'
+import {Example} from './DocsDemo'
+import {mockPath, runMock, type Scenario} from './docRequests'
+import {initializer, validPath, snippet, cargoConfig, cargoDependency, type Setup} from './sdkExamples'
+import {version} from '../../sdk/browser/protocol.ts'
+
+const modes=[['silent','静默检查'],['frame','ID 小窗'],['custom','自定义表单']] as const
+const flavors=[['js','JavaScript'],['react','React']] as const
+const note={
+  silent:'仅在访客页挂载。未登录时页面继续可用，不自动打开登录窗口。',
+  frame:'在用户点击后打开官方小窗，登录凭据由 ID 页面收集。',
+  custom:'为 DN7 Verify 留出空容器。SDK 返回 ready 后才启用凭据提交。'
+}
+export function Initializer(){
+  const [setup,set]=useState<Setup>({mode:'silent',flavor:'js',path:'/auth/dn7'})
+  const valid=validPath(setup.path)
+  return <>
+    <p>内部应用的浏览器操作统一使用官方 SDK。脚本跟随 ID 发布，仅提供当前版本。按顺序引用，避免异步加载顺序颠倒。</p>
+    <Example title="HTML · 应用入口" value={snippet}/>
+    <div className="sdk-builder">
+      <div className="sdk-panel-title"><FileCode2 size={17}/><strong>生成初始化代码</strong><code>v{version}</code></div>
+      <div className="sdk-choices">
+        <div role="group" aria-label="登录方式">
+          {modes.map(([mode,label])=><button key={mode} type="button" aria-pressed={mode===setup.mode} onClick={()=>set({...setup,mode})}>{label}</button>)}
+        </div>
+        <div role="group" aria-label="客户端框架">
+          {flavors.map(([flavor,label])=><button key={flavor} type="button" aria-pressed={flavor===setup.flavor} onClick={()=>set({...setup,flavor})}>{label}</button>)}
+        </div>
+      </div>
+      <label className="field">应用后端路径
+        <input autoComplete="off" value={setup.path} maxLength={96} spellCheck={false} aria-invalid={!valid}
+          onChange={e=>set({...setup,path:e.currentTarget.value})} aria-describedby="sdk-path-tip"/>
+      </label>
+      <p id="sdk-path-tip" role="status">{valid?note[setup.mode]:'请填写同源目录，如 /auth/dn7。仅支持字母、数字、短横线和下划线。'}</p>
+      {valid&&<Example title={setup.flavor==='react'?'Account.jsx':'auth.js'} value={initializer(setup)}/>}
+    </div>
+    <p>请仅在访客界面运行初始化。示例中的 app:signed-in 事件由应用监听，用于重新读取本地会话。路径只用于生成示例。应用需实现 <code>start</code> 和 <code>complete</code>，并校验自身的会话、请求来源和 CSRF。浏览器不接收 Client Secret、授权码、访问令牌或刷新令牌。</p>
+    <div className="sdk-links">
+      <a href="/dn7-id.d.ts" download>TypeScript 类型声明 <ArrowUpRight/></a>
+      <a href="/sdk/check-browser.mjs" download>CI 接入检查脚本 <ArrowUpRight/></a>
+      <a href="#simulator">模拟交互 <ArrowUpRight/></a>
+    </div>
+    <details className="doc-more"><summary>脚本加载、React 与持续集成</summary>
+      <p>下载当前 <code>dn7-id.d.ts</code> 并加入 TypeScript 的 include。使用 <code>DN7ID.react(React)</code> 提供的 useDN7ID、useCustomLogin 和 useSession。保持配置引用稳定，组件卸载时 Hook 自动清理实例。</p>
+      <p>允许从 https://id.dn7.cn 加载脚本并连接服务。使用小窗时还需允许 frame-src。若样式受 CSP 限制，将页面生成的 nonce 放在 SDK 的 script 标签上。禁止自托管副本或锁定历史版本。旧标签页遇到 sdk_required 时刷新页面。</p>
+      <Example title="CI · 在业务仓库检查前端源文件" value="node check-browser.mjs index.html src"/>
+      <p>检查脚本会提示缺少在线入口、私有接口直调及前端密钥等常见问题。客户端的版本号和协议标记可被复制。服务端会独立核对应用、来源、一次性请求和会话。</p>
+    </details>
+  </>
+}
+
+const logoutCode=`const routes = {
+  start: '/auth/dn7/start',
+  complete: '/auth/dn7/complete',
+  onLocalLogout: () => clearPrivateView()
+}
+
+async function signOut() {
+  // 只在用户确认后调用，应用可使用自己的确认框
+  if (!await confirmSignOut()) return
+  const result = await DN7ID.logout({ ...routes, confirmed: true })
+  if (result.status === 'pending') return showRetry(result.message)
+  if (result.status === 'session_changed') return showLoginButton()
+  if (result.status === 'complete') return showSignedOut()
+}
+
+// 用户点击重试时调用
+const retry = () => DN7ID.retryLogout(routes)`
+export function SignoutGuide(){
+  return <>
+    <p>静默登录、ID 小窗、自定义登录和顶层登录产生的正式内部应用会话都可使用。用户在本应用确认一次即可，页面无需打开 iframe 或跳转。仅结束发起登录的浏览器会话，保留其他设备、记住的登录名和独立 API 密钥。</p>
+    <Example title="应用确认 · 自定义全域退出" value={logoutCode}/>
+    <p>上例的界面函数由应用实现。也可调用 <code>client.logout({'{confirmed: true}'})</code> 或表单实例的同名方法。传入 <code>confirm</code> 回调时须明确返回 true。单独的 <code>DN7ID.create().logout()</code> 仍使用官方确认小窗。</p>
+    <Definitions rows={[
+      ['complete','已退出或原会话早已结束。后端返回 status=complete 和 reason=signed_out 或 already_ended。'],
+      ['session_changed','浏览器已切换账号。后端返回 status=complete 和 reason=session_changed。只清理原业务会话，保留新登录。'],
+      ['pending','暂未确认全域退出。保持业务会话暂停，禁止自动登录。允许用户重试或主动选择官方确认页。'],
+      ['local_only','调试凭据只退出当前应用。onLocalLogout 还应通知本地后端清理会话，不能发起 ID 全域退出。'],
+      ['cancelled','用户取消或操作已被更新的会话取代。保留最新的登录状态。']
+    ]}/>
+    <p>同源标签页同步状态。可用 <code>subscribe</code> 配合 <code>getSnapshot</code> 更新界面。用户主动重新登录时使用 <code>client.login()</code> 或 <code>form.init('login', true)</code>。跨域应用通过退出通知和下一次鉴权同步。</p>
+    <details className="doc-more"><summary>请求凭据、重试与旧回执</summary>
+      <p>仅接受已登记的正式同源回调。应用后端用 Basic 向 <code>/api/v1/app/browser</code> 提交 action=logout、ui=custom、redirect_uri、token。可附带 id_token_hint 确认旧会话已结束。浏览器请求有效 60 秒，SDK 通过 <code>/api/v1/auth/direct/logout</code> 提交确认，后端再兑换一次性回执，回执有效 60 秒。</p>
+      <p>发起时先原子暂停原会话，保留短时重试记录。重试只能关联同一条记录。确认旧会话结束后，即使旧回执迟到也不得清除新会话。若后端已完成但最终响应丢失，按该笔完成记录返回 already_ended。不能用一条未匹配的请求推断全域退出成功。</p>
+    </details>
+  </>
+}
+
+const rust=`use dn7_id_sdk::{Activity, Client, Screen, Ui};
+
+let id = Client::new(&client_id, &secret, &callback)?;
+let start = id.start_login(Ui::Frame, &[], Screen::Login, true).await?;
+// 后端保存 start.pending，向页面只返回 start.descriptor
+
+// 在 complete 路由原子取出同一浏览器的 pending
+let session = id.finish_login(pending, &request, &receipt).await?;
+// 将 session 加密保存在应用后端
+
+// 每次受保护请求都新建检查对象，同一请求内可复用
+let check = id.request(&session, Activity::Passive);
+let user = check.identity().await?;
+let allowed = user.is_system_admin || user.in_group(configured_group_id);`
+export function RustInstall(){
+  return <>
+    <p>后端推荐使用 Rust SDK，也可按下方协议自行实现。SDK 与 DN7 ID 同版本，仅后端包保留历史版本。已有应用可继续使用满足需求的旧版。</p>
+    <div className="sdk-install">
+      <Example title=".cargo/config.toml" value={cargoConfig}/>
+      <Example title="Cargo.toml · Axum 特性可选" value={cargoDependency}/>
+    </div>
+    <Example title="Rust · 登录和实时准入片段" value={rust}/>
+    <details className="doc-more"><summary>会话存储、事件处理与后端能力</summary>
+      <Definitions rows={[
+        ['Store','按 revision 原子替换。managed 合并同会话的并发刷新。使用 suspend_logout 和 complete_logout 暂停并清理原会话，用户主动重试时才传 retry=true。'],
+        ['鉴权与资料','introspect 核验应用和用户。request 提供 profile、contact、nickname、avatar、account_link。修改资料前需用户明确确认。'],
+        ['身份组与同步','groups 获取目录，access 核验离线准入，watch 查询观察票据。权限按 UUID 匹配。服务异常时暂拒依赖该判断的操作，保留已有数据。'],
+        ['通知','Webhook::verify 验原始正文。events 补拉，process_event 通过 Inbox 持久去重后确认。backchannel 校验退出令牌，按 jti 去重并只更新匹配 sid。'],
+        ['Axum','在应用中间件先提取自己的会话，再调用 axum::authorize，将 Authenticated 放在本次请求扩展中。未插入身份时提取器拒绝请求。']
+      ]}/>
+      <p>Rust 1.90 或更新版本。<a href="https://github.com/Digital-Network-7/DN7-ID/tree/main/sdk/rust">查看库源代码</a> · <a href="https://github.com/Digital-Network-7/DN7-ID/blob/main/sdk/contract/tests/service.rs">完整联调示例</a></p>
+    </details>
+  </>
+}
+
+const cases=[
+  ['success','静默登录','ID 会话有效，后端兑换回执后才建立业务会话。'],
+  ['login_required','未登录','保留访客页面，等待用户主动登录。'],
+  ['verify','安全验证','等待 DN7 Verify 完成。只在 ready 时接收凭据。'],
+  ['second','动态码','显示验证器输入框，提交给 form.code(...)。'],
+  ['session_changed','账号切换','仅清理旧业务会话，当前 ID 登录继续有效。'],
+  ['pending','退出重试','暂停静默登录，展示重试和官方确认入口。'],
+  ['already_ended','已退出','清理本地记录，结束本次退出流程。'],
+  ['local_only','本地调试','当前应用自行清除调试会话。']
+] as const satisfies ReadonlyArray<readonly [Scenario,string,string]>
+export function Simulator(){
+  const [selected,set]=useState<number>(0)
+  const [reply,show]=useState('')
+  const [busy,wait]=useState(false)
+  const [error,fail]=useState(false)
+  const controller=useRef<AbortController|null>(null)
+  useEffect(()=>()=>controller.current?.abort(),[])
+  const [scenario,label,description]=cases[selected]
+  const request=mockPath('internal','sdk',scenario,[])
+  async function run(){
+    if(busy)return
+    show('');fail(false);wait(true)
+    const c=new AbortController()
+    controller.current=c
+    try{
+      const result=await runMock(request,(url,options)=>fetch(url,{...options,signal:c.signal}))
+      if(result.status!==200)throw Error()
+      if(!c.signal.aborted)show(result.text)
+    }catch{if(!c.signal.aborted)fail(true)}
+    finally{if(!c.signal.aborted)wait(false)}
+  }
+  return <>
+    <p>选择场景，向本服务请求一份匿名模拟响应。所有请求都省略 Cookie 和凭据，不会登录、修改账号或真正退出。</p>
+    <div className="sdk-lab">
+      <div role="group" aria-label="选择交互场景">{cases.map(([key,title],index)=>{
+        const Icon=index<4?ShieldCheck:LogOut
+        return <button type="button" key={key} disabled={busy} aria-pressed={selected===index} onClick={()=>{set(index);show('');fail(false)}}><Icon/>{title}{selected===index&&<Check/>}</button>
+      })}</div>
+      <div className="sdk-console">
+        <div><Terminal/><strong>{label}</strong><button type="button" className="primary" disabled={busy} onClick={()=>void run()}><Play/>{busy?'请求中':'运行模拟'}</button></div>
+        <code>GET {request}</code>
+        <div aria-live="polite">
+          {error?<p role="alert">模拟请求没有成功，请稍后重试。</p>:reply?<pre>{reply}</pre>:<span><CircleDashed/>{busy?'等待服务响应':'等待运行'}</span>}
+        </div>
+        <p><CircleCheck/>{description}</p>
+      </div>
+    </div>
+  </>
+}

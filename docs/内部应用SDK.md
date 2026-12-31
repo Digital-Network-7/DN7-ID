@@ -1,6 +1,82 @@
 # 内部应用 SDK
 
-[接入指南](应用接入指南.md) · [接口索引](接口索引.md) · [在线文档](https://id.dn7.cn/docs?type=internal) · [SDK 源码](../web/src/sdk/index.js) · [Rust 后端示例](../examples/dn7-internal.rs)
+[接入指南](应用接入指南.md) · [接口索引](接口索引.md) · [在线文档](https://id.dn7.cn/docs?type=internal) · [浏览器源代码](../sdk/browser/index.ts) · [Rust SDK](../sdk/rust) · [Rust 后端示例](../examples/dn7-internal.rs)
+
+## 版本和安装
+
+浏览器端强制使用 [DN7 ID 在线 SDK](https://id.dn7.cn/dn7-id.js)，运行时仅提供当前版本。版本号与身份服务同步。旧协议请求会被拒绝，已打开的旧页面需刷新。后端推荐使用 [Rust SDK](../sdk/rust)，仍可独立实现下文的应用协议。已有后端可以固定满足需求的历史版本。参见 [Drive 和 Distribution 迁移清单](内部应用迁移.md)。
+
+```html
+<script defer src="https://id.dn7.cn/dn7-id.js"></script>
+<script defer src="/auth.js"></script>
+```
+
+前端 TypeScript 工程把 [dn7-id.d.ts](https://id.dn7.cn/dn7-id.d.ts) 放入类型目录。使用 React 时通过 `DN7ID.react(React)` 取得 `useDN7ID(options)`、`useCustomLogin(options)` 和 `useSession()`。前两者在组件挂载后返回实例，初始值为 null。请保持 options 引用稳定。组件卸载自动清理。无框架网页也可直接调用。
+
+- `DN7ID.init({start,complete,container})` 创建统一客户端，支持 `silent()`、`login()`、`register()`、`logout()`、`officialLogout()`、`retryLogout()`、`close()` 和 `destroy()`。container 用于官方小窗。`subscribe` 配合 `getSnapshot` 观察本应用的状态变化。
+- `DN7ID.create` 专门提供小窗与静默确认，`DN7ID.custom` 绑定应用提供的表单和官方 DN7 Verify。SDK 通过系统语言提供提示。宿主可用 `DN7ID.error(error)` 将异常转换成 reason 与 message。
+- 复制 [CI 检查脚本](../sdk/check-browser.mjs) 到内部应用，用 `node check-browser.mjs index.html src` 检查浏览器代码。检查覆盖官方脚本引用、直接调用私有认证端点、前端存放应用密钥等常见集成错误。静态检查不承担鉴权。浏览器中的 SDK 版本和协议标记可被复制，服务端会独立检查应用凭据、用途、精确来源、请求时效和会话归属。
+- 浏览器只持久记录“待重试”或“已换号”提示，不存身份、回执、访问令牌或刷新令牌。同源标签页使用 BroadcastChannel 和存储事件。请将应用会话实际状态保存在服务端，第三方 Cookie 不可用时可由用户主动选择官方确认。
+
+### 可选 Rust SDK
+
+```toml
+# .cargo/config.toml
+[registries.dn7]
+index = "sparse+https://id.dn7.cn/sdk/cargo/"
+```
+
+```toml
+# Cargo.toml
+[dependencies]
+dn7-id-sdk = { registry = "dn7", version = "=0.1.11", features = ["axum"] }
+```
+
+使用 Rust 1.90 及以上版本，无需 Axum 时省略 features。历史后端版本保留在只读索引。此地址不接受发布或管理请求。无需 crates.io 上的同名包、npm 包或额外凭据。
+
+| 功能 | SDK 接口和约束 |
+| --- | --- |
+| 应用初始化 | 每个应用复用一个 `Client::new`。仅测试时用 `Client::local` 指定回环签发方。所有地址来自可信配置。 |
+| 登录 | 浏览器用 `start_login`、`finish_login`。官方跳转用 `authorization`、`finish_redirect`。后端保存 Pending，交付页面的只有 descriptor 或授权地址。 |
+| 业务授权 | 每个受保护的业务请求创建一次 `client.request(&session, Activity::Passive)`，调用 `identity()`。真实交互才用 UserAction，单次请求内合并重复检查。 |
+| 资料与目录 | 在该请求上调用 `profile`、`nickname`、`avatar`、`contact`、`account_link`。账号中心返回时一次性校验 `PendingReturn::finish`。全量目录用 `groups`，离线应用准入用 `access`。 |
+| 存储与刷新 | 实现 `Store` 的 load 与原子 replace。使用 `managed` 获取最新凭据后继续鉴权。刷新前记录租约，成功后按版本交换。响应丢失时禁止重复消费旧刷新令牌。错误 Uncertain 表示刷新结果不明，需重新登录。 |
+| 观察、撤销、退出 | `watch` 仅返回是否变化。`revoke` 撤销访问令牌。官方流程使用 `logout_confirmation` 或 `end_session` 并核对回调 state。自定义退出使用 `suspend_logout`、`complete_logout`。 |
+| Webhook 与补拉 | 签名使用 `Webhook::verify` 和请求原始字节。`events` 补拉，`process_event` 调用应用的 Inbox 事务处理后回执。也可独立调用 `acknowledge`。注销事件须提供真实清理结果。 |
+| 后端退出通知 | `backchannel` 核验退出 JWT 并调用 Inbox，按 jti 幂等消费，只撤销对应 sid。 |
+| 可选 Axum 提取器 | 中间件从本站 HttpOnly Cookie 解析本地会话键，执行 `axum::authorize`，成功后把 Authenticated 放进当前请求扩展。 |
+
+Session、Stored、Pending 和 PendingLogout 仅供应用后端加密保存。不得记录到日志或序列化到浏览器响应。只有确认的会话失效才能清理本地凭据，超时或服务异常时停止本次操作并保留可恢复的记录。可参考[真实服务联调](../sdk/contract/tests/service.rs)。
+
+## 自定义全域退出
+
+所有正式内部应用登录方式均可使用，包括静默登录。适用范围与正式浏览器来源一致，调试应用及授权应用不能发起。仅结束当前浏览器的 DN7 ID 会话和关联内部应用会话。其他浏览器、身份组授权、独立业务 API 密钥和记住的登录名保持原状。
+
+```js
+const routes = {
+  start: '/auth/dn7/start',
+  complete: '/auth/dn7/complete',
+  onLocalLogout: () => clearPrivateView()
+}
+async function logout() {
+  const result = await DN7ID.logout({
+    ...routes,
+    confirm: () => showLogoutConfirmation()
+  })
+  if (result.status === 'pending') showRetryButton(result.message)
+  if (result.status === 'session_changed') showLoginButton()
+  if (result.status === 'complete') showSignedOut()
+}
+const retry = () => DN7ID.retryLogout(routes)
+```
+
+示例中的界面函数由应用提供。弹窗应说明“将退出此浏览器中的 DN7 ID 和全部内部应用。授权应用可能仍保持登录，其他设备不受影响。”回调返回 true 才会执行。应用已明确取得确认时可改传 `confirmed:true`。不再弹出 ID 确认页或要求另一次身份验证。也可调用统一客户端或自定义表单的 `logout` 和 `retryLogout`。小窗实例 `DN7ID.create(...).logout()` 保留官方确认。
+
+1. 当前页先取消未完成的登录和观察，清理隐私界面。应用后端收到 `{action:"logout",ui:"custom",retry}` 后核验来源和 CSRF，原子暂停原会话，阻断后续访问。用 Basic 和表单调用 `/api/v1/app/browser`，提交 action=logout、ui=custom、redirect_uri、token。可附上同一应用的 id_token_hint 来确认旧会话已结束，不能靠它单独结束活跃会话。
+2. 后端返回 ID 下发的描述，包含 `origin`、`action`、`ui`、`debug=false`、`request`、`expires_in=60`。SDK 自动携带 ID 专属 Cookie 访问 `/api/v1/auth/direct/logout`。此接口仅返回 60 秒的一次性回执。延迟的退出响应不会改写新登录的 Cookie。
+3. 业务后端通过 `/api/v1/app/browser/result` 兑换并核对用途。`signed_out` 和 `already_ended` 均为 ended=true。`session_changed` 为 ended=false，须保留新登录。后端向页面返回 `{"status":"complete","reason":"signed_out"}`，按实际结果替换 reason。仅在原会话版本仍然匹配时落库，重试或迟到结果不得清理新会话。
+4. 结果不确定时返回 `pending`，禁止自动重新登录。网络中断前若请求尚未到达业务服务器，应立即隐藏前端数据，恢复网络后由用户主动重试。服务器对已完成尝试保留短时幂等记录。只有原尝试能续办。用户可改走官方确认，禁止自动二次弹窗。用户主动重新登录时用 `client.login()` 或 `form.init('login', true)`，分配新会话键。
+5. `session_changed` 只退出旧应用会话，等待手动登录。调试环境 `local_only` 由 onLocalLogout 通知业务后端清理调试会话。授权应用只处理本站退出。
 
 ## 选择接入方式
 
@@ -109,7 +185,7 @@ if (page.guest === 'true') {
 
 公开页自行决定是否调用 `init({silent:true})`。默认 `init()` 跳过检查。受保护页的 `init({protected:true})` 先静默检查，需要交互时用同一个请求打开小窗。应用后端始终负责保护数据。已有本地登录的页面无需发起静默登录。跨标签页切换账号后，旧页面保留原身份，停止受保护操作，等待用户主动刷新或重新登录。
 
-- `login()`、`register()`、`logout()` 直接发起交互。通行密钥需要浏览器支持，父页应允许 ID 使用 `publickey-credentials-get`。小窗还提供独立登录入口。找回、申诉和安全管理在新标签页打开。统一退出需用户在 ID 内确认，父窗口不能代为提交。
+- `login()`、`register()`、`logout()` 直接发起交互。通行密钥需要浏览器支持，父页应允许 ID 使用 `publickey-credentials-get`。小窗还提供独立登录入口。找回、申诉和安全管理在新标签页打开。此小窗流程需要在 ID 内确认，父窗口不能代为提交。应用自定义确认请用上文的 DN7ID.logout。
 - `onOpen({action})`、`onClose({action})` 管理外壳。SDK 自动更新 iframe 高度并通知 `onResize(height)`，单位为像素。建议应用设置容器宽度及最大高度，窄屏允许滚动。例 `#identity{width:min(94vw,460px)} #dn7-form iframe{max-height:80dvh}`。
 - `close()` 取消当前尝试并停止观察，`destroy()` 同时停用实例。已经送到服务器的操作无法通过关闭页面撤销。
 - `init()`、`login()`、`register()`、`logout()` 返回 Promise，结果仅含 `status`。成功为 `complete`，跳过为 `skipped`，未登录或需要交互分别为 `login_required` 和 `interaction_required`。公开页可保持访客。取消为 `cancelled`，拒绝为 `access_denied`，两者均不自动重试。
@@ -124,8 +200,8 @@ SDK 对同源路径使用 JSON POST、本站 Cookie，拒绝重定向。确认�
 以下为 `DN7ID.create` 的小窗与静默流程，步骤 3 的核销规则也适用于自定义登录。
 
 1. `start` 接收 `{action,screen_hint,silent,dn7_watch}`。后端向 ID 的 `/api/v1/app/browser` 提交 `action` 和已登记的 `redirect_uri`。登录另传 `response_type=code`、`scope=openid`、`screen_hint=login` 或 `signup`、一次性 `state`、`nonce`、`code_challenge` 和 `code_challenge_method=S256`。需要观察才加 `dn7_watch=true`。退出另传当前用户在该应用的访问令牌 `token`。返回给 SDK 的字段仅为 `{action,origin,request,frame}`，有效 5 分钟。服务端保存请求与原会话、PKCE verifier、用途和目标的对应关系。
-2. SDK 用 `POST https://id.dn7.cn/api/v1/auth/silent` 发送 `{request}`，或加载 `https://id.dn7.cn/embed/login?request=…`、`/embed/logout?request=…`。小窗双向核对精确来源、窗口、请求与消息类型。完成时只交付一次性回执。
-3. `complete` 接收 `{request,receipt}`。函数形式还提供 `action` 与 `silent` 供界面使用。服务端按保存的用途和会话校验，再于 60 秒内向 `/api/v1/app/browser/result` 提交 `request` 和 `receipt`。登录结果核对 `action`、`state`、`iss`，用 `code` 走[原有换码、验签和鉴权流程](应用接入指南.md)。静默登录落地前原子检查访客状态，禁止覆盖已有账号。退出核对 `action=logout` 和 `ended=true` 后清理对应会话。成功返回 `204` 或 `{"status":"complete"}`。拒绝返回 `{"error":"access_denied"}`。客户端密钥、授权码、令牌和用户凭据均留在所属服务内。
+2. SDK 用 `POST https://id.dn7.cn/api/v1/auth/silent` 发送请求号和当前 SDK 协议标记，或加载 `https://id.dn7.cn/embed/login?request=…`、`/embed/logout?request=…`。小窗双向核对精确来源、窗口、请求与消息类型。完成时只交付一次性回执。
+3. `complete` 接收 `{request,receipt}`。函数形式还提供 `action` 与 `silent` 供界面使用。服务端按保存的用途和会话校验，再于 60 秒内向 `/api/v1/app/browser/result` 提交 `request` 和 `receipt`。登录结果核对 `action`、`state`、`iss`，用 `code` 走[原有换码、验签和鉴权流程](应用接入指南.md)。静默登录落地前原子检查访客状态，禁止覆盖已有账号。小窗退出核对 `action=logout` 和 `ended=true` 后清理对应会话。成功返回 `204` 或 `{"status":"complete"}`。拒绝返回 `{"error":"access_denied"}`。客户端密钥、授权码、令牌和用户凭据均留在所属服务内。
 4. 可选的 `isGuest()` 同步返回当前页是否仍为访客，配合 `saveWatch({dn7_watch})` 和 `checkWatch({})` 使用。全部配置后，公开页可将观察票据交后端原样保管，最长 12 小时。SDK 仅在前台每 25 秒调用一次 `checkWatch`。后端以 Basic 调用 ID 的 `/oauth/watch`，表单字段为 `watch`，返回 `{"changed":true}` 或 `{"changed":false}`。变化后停用旧票据，SDK 重新静默验证，结果通知 `onWatchResult`。观察结果不能作为登录凭证。
 
 ## 实时样式

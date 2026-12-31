@@ -7,6 +7,8 @@ import {appTypes, grantLabels, personalScopes, type AppType} from './rules'
 import {endpoints, mockPath, outcomes, runMock, scenarios, type Endpoint, type Reply, type Scenario} from './docRequests'
 
 const descriptions:Record<Endpoint,string>={
+  sdk:'查看 SDK 交给应用界面的状态。只模拟交互，不读取登录状态，也不会改变应用或 ID 会话。',
+  signout:'查看应用后端兑换退出回执的结果。当前账号已切换时保留新登录，只清理原业务会话。',
   browser:'模拟后端申请自定义登录请求。比较正式与调试来源、是否需确认和有效期。示例请求不可登录。',
   direct:'模拟单步响应。选择安全验证、动态码、邮箱码或转到 ID 官方页。SDK 在内部保存票据，表单只按状态切换。',
   receipt:'模拟后端一次性兑换结果。仅用于检查字段，模拟授权码不能用于换码。',

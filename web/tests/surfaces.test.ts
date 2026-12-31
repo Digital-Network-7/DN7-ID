@@ -66,8 +66,8 @@ test('visitors can use both integration guides without an account or admin conte
  const own=render('internal'),site=render('authorized')
  const inline=renderToStaticMarkup(createElement(Guide,{type:'internal',origin:'https://id.example.org',embedded:true}))
  assert.match(own,/前往 DN7 ID/)
- assert.equal((own.match(/data-guide-section=/g)??[]).length,8)
- for(const label of ['DN7ID.custom','DN7 Verify','React','Rust','ui=custom','/api/v1/auth/direct','/.well-known/webauthn','confirmLocal','official_required']){
+ assert.equal((own.match(/data-guide-section=/g)??[]).length,10)
+ for(const label of ['DN7ID.logout','dn7-id.d.ts','dn7-id-sdk','sparse+https://id.dn7.cn/sdk/cargo/','初始化代码','session_changed','retryLogout','DN7ID.react','DN7ID.custom','DN7 Verify','React','Rust','ui=custom','/api/v1/auth/direct','/.well-known/webauthn','confirmLocal','official_required']){
    assert.ok(own.includes(label),label)
    assert.ok(!site.includes(label),label)
  }

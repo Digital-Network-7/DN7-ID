@@ -75,7 +75,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     let endpoint = get("endpoint", "userinfo");
     let app_only = matches!(
         endpoint,
-        "groups" | "access" | "events" | "browser" | "direct" | "receipt"
+        "groups" | "access" | "events" | "browser" | "direct" | "receipt" | "sdk" | "signout"
     );
     if app_only && !internal {
         return Err(bad("此接口仅用于内部应用"));
@@ -126,6 +126,22 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     let result = match (endpoint, scenario) {
         ("browser", "success" | "debug") => json!({"action":"login","ui":"custom","debug":debug,
             "request":"mock_browser_request","expires_in":300,"origin":if debug{"https://localhost:8443"}else{"https://app.example.invalid"}}),
+        ("sdk", "success") => json!({"status":"complete"}),
+        (
+            "sdk",
+            "login_required" | "verify" | "second" | "mail_check" | "official_required" | "pending"
+            | "session_changed" | "local_only",
+        ) => json!({"status":scenario}),
+        ("sdk", "already_ended") => json!({"status":"complete","reason":"already_ended"}),
+        ("sdk", "denied") => json!({"status":"access_denied"}),
+        ("signout", "success") => json!({"action":"logout","ended":true,"reason":"signed_out"}),
+        ("signout", "already_ended") => {
+            json!({"action":"logout","ended":true,"reason":"already_ended"})
+        }
+        ("signout", "session_changed") => {
+            json!({"action":"logout","ended":false,"reason":"session_changed"})
+        }
+        ("signout", "expired") => return Err(invalid_ticket()),
         ("direct", "success") => json!({"status":"complete","receipt":"mock_one_time_receipt"}),
         ("direct", "login_required") => {
             json!({"status":"login","hint":null,"mail":true,"contract":"demo"})
@@ -282,6 +298,36 @@ mod tests {
         }
         assert_eq!(internal("endpoint=receipt").await["code"], "mock_code");
         assert!(example("app_type=internal&endpoint=direct&password=ignored", "").is_err());
+    }
+
+    #[tokio::test]
+    async fn signout_and_sdk_simulations_are_inert_and_private_to_internal_guides() {
+        for endpoint in ["sdk", "signout"] {
+            assert!(example(&format!("app_type=authorized&endpoint={endpoint}"), "").is_err());
+            for scenario in ["success", "session_changed", "already_ended"] {
+                let data = internal(&format!("endpoint={endpoint}&scenario={scenario}")).await;
+                for field in [
+                    "token",
+                    "access_token",
+                    "receipt",
+                    "request",
+                    "user",
+                    "sid",
+                    "password",
+                    "id_token",
+                ] {
+                    assert!(data.get(field).is_none())
+                }
+            }
+        }
+        assert_eq!(
+            internal("endpoint=sdk&scenario=pending").await["status"],
+            "pending"
+        );
+        assert_eq!(
+            internal("endpoint=signout&scenario=session_changed").await["ended"],
+            false
+        );
     }
 
     async fn internal(query: &str) -> Value {

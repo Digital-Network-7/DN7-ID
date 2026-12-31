@@ -96,3 +96,43 @@ test('custom SDK mock endpoints are scoped to internal apps with no real credent
  assert.ok(scenarios('internal','direct').includes('second'))
  assert.ok(scenarios('internal','direct').includes('official_required'))
 })
+
+test('the SDK simulator and new sign-out are internal-only and omit credentials and scopes',()=>{
+ for(const kind of ['sdk','signout'] as const){
+   assert.deepEqual(scenarios('authorized',kind),[])
+   assert.throws(()=>mockPath('authorized',kind,'success',[]))
+   assert.ok(scenarios('internal',kind).includes('session_changed'))
+   assert.equal(mockPath('internal',kind,'session_changed',['email']),'/api/v1/mock?app_type=internal&endpoint='+kind+'&scenario=session_changed')
+ }
+})
+test('the SDK generator accepts only same-app paths and never embeds client credentials',async()=>{
+ const {initializer}=await import('../src/sdkExamples.ts')
+ for(const mode of ['silent','frame','custom'] as const){
+  for(const flavor of ['js','react'] as const){
+   const code=initializer({mode,flavor,path:'/auth/desk'})
+   assert.match(code,/\/auth\/desk\/start/)
+   assert.match(code,/\/auth\/desk\/complete/)
+   assert.match(code,/DN7ID/)
+   assert.doesNotMatch(code,/client_secret|access_token|api\/v1\/auth|\.innerHTML/)
+   if(mode==='custom')assert.match(code,/verify/)
+   if(flavor==='react')assert.match(code,/DN7ID\.react/)
+  }
+ }
+ for(const path of ['//outside.example','/foo"','/../auth','/a%2f','/a?key=value','/api//v1','https://drive.dn7.cn','/sdk#test']){
+  assert.throws(()=>initializer({mode:'custom',flavor:'js',path}))
+ }
+})
+
+
+test('all reference snippets parse as JS or JSX without issuing network calls',async()=>{
+ const {initializer}=await import('../src/sdkExamples.ts')
+ const ts=(await import('typescript')).default
+ for(const mode of ['silent','frame','custom'] as const){
+  for(const flavor of ['js','react'] as const){
+   const source=initializer({mode,flavor,path:'/auth/dn7'})
+   const result=ts.transpileModule(source,{fileName:flavor==='react'?'auth.jsx':'auth.js',reportDiagnostics:true,
+     compilerOptions:{jsx:ts.JsxEmit.ReactJSX,allowJs:true,target:ts.ScriptTarget.ES2022}})
+   assert.deepEqual(result.diagnostics,[])
+  }
+ }
+})

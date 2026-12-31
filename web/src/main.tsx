@@ -2,7 +2,8 @@ import {applyBrowserLocale,snapshot,subscribe,tr} from './locale.ts'
 import {RegistrationMark} from './ui'
 import { lazy, useSyncExternalStore, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {createRoot} from 'react-dom/client'
-import {AlertTriangle, Check, ShieldX} from 'lucide-react'
+import {ShieldX} from 'lucide-react'
+import {ToastProvider,useToasts} from './Toasts'
 import { Auth, Authorize, EndSession } from './Auth'
 import {Brand, Confirm, Loading, UserMenu} from './ui'
 import {api, Context, useAction, useDN7, type Session} from './api'
@@ -72,12 +73,12 @@ function loadingMessage(session:Session,path:string){
 const pending=()=> <p className="dn7-wait" role="status">{tr("正在载入页面…")}</p>
 
 function Root(){
-  useSyncExternalStore(subscribe,snapshot,snapshot)
+  const locale=useSyncExternalStore(subscribe,snapshot,snapshot)
   const [session,setSession]=useState<Session>()
   const [offline,setOffline]=useState(false)
-  const [notice,notify]=useState('')
+  const {toast}=useToasts()
   const [confirm,setConfirm]=useState(false)
-  const [stale,setStale]=useState(false)
+  const [stale,setStale]=useState<'idle'|'action'>()
   const action=useAction()
   const channel=useRef<BroadcastChannel|null>(null)
   const latest=useRef<Session|undefined>(undefined)
@@ -87,14 +88,14 @@ function Root(){
     lastCheck.current=performance.now()
     latest.current=s
     setSession(s)
-    setStale(false)
+    setStale(undefined)
     setOffline(false)
   },[])
   const check=useCallback((from:Route,to:Route,retry:boolean)=>{
     if(retry||needsSession(from,to,performance.now()-lastCheck.current))return readSession()
   },[readSession])
   const {page,retry}=useWorkspace(entry,!!session?.user,check,update)
-  useEffect(()=>{setConfirm(false);notify('')},[page.revision,session?.user?.current])
+  useEffect(()=>{setConfirm(false)},[page.revision,session?.user?.current])
   const broadcast=useCallback((event:string)=>{
     if(channel.current){channel.current.postMessage(event);return}
     try{localStorage.setItem('dn7-event',event+'-'+Date.now());localStorage.removeItem('dn7-event')}catch{/* status polling remains available */}
@@ -134,6 +135,7 @@ function Root(){
         if(prev&&!s.user){
           lastCheck.current=-Infinity
           if(s.forced)location.replace('/')
+          else setStale(previous=>previous??'idle')
           return
         }
         if(prev&&s.user)update(s)
@@ -144,7 +146,7 @@ function Root(){
     window.addEventListener('languagechange',localeChange)
     window.addEventListener('focus',localeChange)
     const onRestore=(e:PageTransitionEvent)=>{if(e.persisted)syncPage()}
-    const expired=()=>{lastCheck.current=-Infinity;setStale(true)}
+    const expired=()=>{lastCheck.current=-Infinity;setStale('action')}
     const recheck=()=>{lastCheck.current=-Infinity;void refresh()}
     const timer=setInterval(sync,sessionInterval)
     window.addEventListener('pageshow',onRestore)
@@ -160,7 +162,10 @@ function Root(){
       window.removeEventListener('pageshow',onRestore);window.removeEventListener('session-expired',expired)
       window.removeEventListener('admin-recheck',recheck)}
   },[readSession,refresh,update])
-  useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>notify(''),3500);return ()=>clearTimeout(timer)},[notice])
+  useEffect(()=>{
+    if(stale)return toast(stale==='idle'?tr('登录已过期'):tr('本次操作未执行，登录已过期。'),'warning',
+      {label:tr('重新登录'),run:()=>location.reload()})
+  },[stale,toast,locale])
   if(!session)return offline?<div className="center-state">
     <Brand/><Loading error={tr("暂时无法连接到身份服务")} retry={()=>location.reload()}/>
     <PageReady message={tr("无法连接到身份服务")}/>
@@ -168,7 +173,7 @@ function Root(){
   const phase=loadingMessage(session,page.path)
   const user=session.user
   const identity=user?[user.id,user.current,user.owner].join('-'):'guest'
-  return <Context.Provider value={{session,refresh,toast:notify,broadcast,signOut}}>
+  return <Context.Provider value={{session,refresh,toast,broadcast,signOut}}>
     <RouteContext.Provider value={page}>
       <Suspense fallback={pending()}>
         {page.failed?<div className="center-state"><Brand/><Loading error={tr("暂时无法确认登录状态，请重试")} retry={retry}/></div>:
@@ -179,8 +184,6 @@ function Root(){
     {confirm&&<Confirm title={tr("退出登录？")} label={tr("退出登录")} busy={action.busy} error={action.error} close={()=>setConfirm(false)} accept={()=>action.run(async()=>{
         await api('auth/logout',{});broadcast('logout');location.replace('/')
       })}>{tr(logoutNotice)}</Confirm>}
-    {stale&&<div role="alert" className="toast"><AlertTriangle size={18}/> {tr("本次操作未执行，登录已过期。")}<button className="text-btn" onClick={()=>location.reload()}>{tr("重新登录")}</button></div>}
-    {notice&&<div role="status" className="toast"><Check size={18}/>{notice}</div>}
   </Context.Provider>
 }
 
@@ -191,7 +194,9 @@ async function boot(){
   translateLaunch?.()
   window.addEventListener('vite:preloadError',pageFailed,{once:true})
   createRoot(document.getElementById('root')!).render(
-    entry.path==='/docs'?<Suspense fallback={pending()}><Docs/><PageReady message={tr("正在载入技术文档")}/></Suspense>:<Root/>
+    <ToastProvider>
+      {entry.path==='/docs'?<Suspense fallback={pending()}><Docs/><PageReady message={tr("正在载入技术文档")}/></Suspense>:<Root/>}
+    </ToastProvider>
   )
 }
 void boot().catch(pageFailed)

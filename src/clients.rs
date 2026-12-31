@@ -453,6 +453,19 @@ async fn preview(
         json!({"preview":preview,"lost":r.get::<i64,_>("lost"),"gained":r.get::<i64,_>("gained"),"eligible":r.get::<i64,_>("eligible")}),
     ))
 }
+async fn notify_access_changed(db: &mut sqlx::PgConnection, id: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO outbox(client_id,user_id,kind,payload,state)
+         SELECT c.id,g.user_id,'access.changed','{}',
+                CASE WHEN c.enabled AND c.webhook IS NOT NULL THEN 'queued' ELSE 'waiting' END
+         FROM clients c JOIN grants g ON c.id=g.client_id
+         WHERE c.id=$1 AND c.app_type='internal' AND g.revoked_at IS NULL",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
 async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Result<Json<Value>> {
     let admin = s.admin(&h).await?;
     f.normalize(&s)?;
@@ -465,19 +478,22 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Re
     f.check_registration(&s).await?;
     let mut output = json!({"id":id,"app_type":f.app_type});
     let mut tx = s.pool.begin().await?;
-    let mut invalidate = !f.enabled;
-    if new {
+    let (groups_changed, access_changed, invalidate) = if new {
         let secret = opaque();
         sqlx::query("INSERT INTO clients(id,product,name,environment,secret_hash,home,callbacks,app_type,sector) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
           .bind(&id).bind(&f.product).bind(&f.name).bind(&f.environment).bind(hash(&secret)).bind(&f.home).bind(&f.callbacks).bind(&f.app_type).bind(&f.sector).execute(&mut *tx).await?;
         output["secret"] = json!(secret);
+        (!f.groups.is_empty(), false, false)
     } else {
         let p = s.take("preview", &f.preview).await?;
         if field(&p, "key") != f.fingerprint() || field(&p, "sid") != admin.sid {
             return Err(invalid_ticket());
         }
-        let (version, changed, app_type,sector) = sqlx::query_as::<_, (i64, bool,String,Option<String>)>(
-            "SELECT version,environment<>$2 OR callbacks<>$3 OR required_scopes<>$4,app_type,sector FROM clients WHERE id=$1 FOR UPDATE",
+        let previous = sqlx::query(
+            "SELECT version,app_type,sector,policy,enabled,
+                    ARRAY(SELECT role_id FROM client_roles WHERE client_id=$1 ORDER BY role_id) AS groups,
+                    environment<>$2 OR callbacks<>$3 OR required_scopes<>$4 AS invalidate
+             FROM clients WHERE id=$1 FOR UPDATE",
         )
         .bind(&id)
         .bind(&f.environment)
@@ -485,12 +501,18 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Re
         .bind(&f.required_scopes)
         .fetch_one(&mut *tx)
         .await?;
-        f.ensure_identity(&app_type, sector.as_deref())?;
-        invalidate |= changed;
-        if version != number(&p, "version")? {
+        f.ensure_identity(previous.get("app_type"), previous.get("sector"))?;
+        if previous.get::<i64, _>("version") != number(&p, "version")? {
             return Err(conflict("应用已变更，请重新预览"));
         }
-    }
+        // normalize() sorts and deduplicates the submitted role IDs.
+        let groups_changed = previous.get::<Vec<Uuid>, _>("groups") != f.groups;
+        let access_changed = groups_changed
+            || previous.get::<&str, _>("policy") != f.policy
+            || previous.get::<bool, _>("enabled") != f.enabled;
+        let invalidate = !f.enabled || previous.get::<bool, _>("invalidate");
+        (groups_changed, access_changed, invalidate)
+    };
     if !f.webhook.is_empty() {
         let prev =
             sqlx::query_scalar::<_, Option<String>>("SELECT webhook FROM clients WHERE id=$1")
@@ -510,30 +532,31 @@ async fn save(S(s): S<State>, h: HeaderMap, Json(mut f): Json<ClientForm>) -> Re
     sqlx::query("UPDATE clients SET product=$2,name=$3,environment=$4,home=$5,callbacks=$6,icon=NULLIF($7,''),description=$8,webhook=NULLIF($9,''),policy=$10,enabled=$11,logout_callbacks=$12,accent=$13,backchannel_logout_uri=NULLIF($14,''),required_scopes=$15,sector_identifier_uri=NULLIF($16,''),version=version+1 WHERE id=$1")
         .bind(&id).bind(&f.product).bind(&f.name).bind(&f.environment).bind(&f.home).bind(&f.callbacks)
         .bind(&f.icon).bind(&f.description).bind(&f.webhook).bind(&f.policy).bind(f.enabled).bind(&f.logout_callbacks).bind(&f.accent).bind(&f.backchannel_logout_uri).bind(&f.required_scopes).bind(&f.sector_identifier_uri).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM client_roles WHERE client_id=$1")
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO client_roles(client_id,role_id) SELECT $1,unnest($2::uuid[])")
-        .bind(&id)
-        .bind(&f.groups)
-        .execute(&mut *tx)
-        .await?;
-    if !new {
-        if invalidate {
-            sqlx::query("DELETE FROM access_tokens WHERE client_id=$1")
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM app_sessions WHERE client_id=$1")
+    if groups_changed {
+        if !new {
+            sqlx::query("DELETE FROM client_roles WHERE client_id=$1")
                 .bind(&id)
                 .execute(&mut *tx)
                 .await?;
         }
-        sqlx::query("INSERT INTO outbox(client_id,user_id,kind,payload,state)
-             SELECT c.id,g.user_id,'access.changed','{}',CASE WHEN c.enabled AND c.webhook IS NOT NULL THEN 'queued' ELSE 'waiting' END
-             FROM clients c JOIN grants g ON c.id=g.client_id WHERE c.id=$1 AND c.app_type='internal' AND g.revoked_at IS NULL")
-           .bind(&id).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO client_roles(client_id,role_id) SELECT $1,unnest($2::uuid[])")
+            .bind(&id)
+            .bind(&f.groups)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if invalidate {
+        sqlx::query("DELETE FROM access_tokens WHERE client_id=$1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM app_sessions WHERE client_id=$1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if access_changed {
+        notify_access_changed(&mut tx, &id).await?;
     }
     sqlx::query(
         "INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.client',$2,$3,$4)",
@@ -561,13 +584,14 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     match action {
         "pause" | "resume" => {
             let policy: String = row.get("policy");
-            if action == "resume"
+            let enabled = action == "resume";
+            if enabled
                 && (policy == "closed" || policy != "open" && !row.get::<bool, _>("configured"))
             {
                 return Err(bad("请先配置应用准入条件"));
             }
             sqlx::query("UPDATE clients SET enabled=$1,version=version+1 WHERE id=$2")
-                .bind(action == "resume")
+                .bind(enabled)
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
@@ -575,6 +599,9 @@ async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
+            if enabled != row.get::<bool, _>("enabled") {
+                notify_access_changed(&mut tx, id).await?;
+            }
         }
         "rotate" => {
             let secret = opaque();

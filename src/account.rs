@@ -8,34 +8,48 @@ use sqlx::Row;
 
 pub async fn fresh(s: &State, _h: &HeaderMap, me: &Viewer, v: &Value) -> Result<()> {
     s.rate("sensitive", &me.id.to_string(), 20, 300).await?;
+    credentials(s, me, v, true, me.totp_enabled || me.owner).await
+}
+
+pub(super) async fn credentials(
+    s: &State,
+    me: &Viewer,
+    v: &Value,
+    password_required: bool,
+    otp_required: bool,
+) -> Result<()> {
+    if !password_required && !otp_required {
+        return Err(invalid_ticket());
+    }
     let row=sqlx::query("SELECT password_hash,totp FROM users WHERE id=$1 AND auth_version=$2 AND removed_at IS NULL")
         .bind(me.id).bind(me.auth_version).fetch_optional(&s.pool).await?.ok_or_else(unauth)?;
-    let password = row.get::<String, _>("password_hash");
-    s.verify_password(field(v, "password"), Some(&password))
-        .await
-        .map_err(|e| {
-            if e.1 == "invalid_credentials" {
-                Error(e.0, e.1, "请检查当前密码后重试。")
-            } else {
-                e
-            }
-        })?;
-    if let Some(secret) = row.get::<Option<String>, _>("totp") {
+    if password_required {
+        let password = row.get::<String, _>("password_hash");
+        s.verify_password(field(v, "password"), Some(&password))
+            .await
+            .map_err(|e| {
+                if e.1 == "invalid_credentials" {
+                    Error(e.0, e.1, "请检查当前密码后重试。")
+                } else {
+                    e
+                }
+            })?;
+    }
+    if otp_required {
+        let secret = row.get::<Option<String>, _>("totp").ok_or_else(incorrect)?;
         auth::check_otp(s, me.id, me.auth_version, &secret, field(v, "otp")).await?;
-    } else if me.owner {
-        return Err(incorrect());
     }
     Ok(())
 }
 async fn username(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    fresh(&s, &h, &me, &v).await?;
     let username = auth::username(&v)?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::Username, username).await?;
     if me.username == username {
         return Ok(ok());
     }
     let mut tx = s.pool.begin().await?;
-    appeals::ensure_clear(&mut tx, me.id).await?;
+    security::lock_account(&mut tx, &me).await?;
     let old=sqlx::query_scalar::<_,String>("SELECT username FROM users WHERE id=$1 AND (renamed_at IS NULL OR renamed_at<=now()-interval '30 days') AND auth_version=$2 FOR UPDATE")
           .bind(me.id).bind(me.auth_version).fetch_optional(&mut *tx).await?.ok_or_else(||conflict("每 30 天只能修改一次用户名"))?;
     if !old.eq_ignore_ascii_case(username) {
@@ -77,9 +91,15 @@ pub async fn change_password(
     version: i64,
     ph: &str,
     h: &HeaderMap,
+    viewer: Option<&Viewer>,
 ) -> Result<()> {
     let mut tx = s.pool.begin().await?;
-    appeals::ensure_clear(&mut tx, id).await?;
+    if let Some(me) = viewer {
+        security::lock_account(&mut tx, me).await?;
+    } else {
+        // Mail reset has its own single-use authorization, without a session.
+        appeals::ensure_clear(&mut tx, id).await?;
+    }
     history::retire(s, &mut tx, id, version).await?;
     let changed=sqlx::query("UPDATE users SET password_hash=$1,auth_version=auth_version+1 WHERE id=$2 AND auth_version=$3 AND removed_at IS NULL AND deleting_at IS NULL")
         .bind(ph).bind(id).bind(version).execute(&mut *tx).await?;
@@ -105,9 +125,24 @@ async fn password(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
     if next != field(&v, "confirm") || next == field(&v, "password") {
         return Err(bad("请确认两次新密码相同，且与旧密码不同"));
     }
-    fresh(&s, &h, &me, &v).await?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::Password, "").await?;
+    // A Passkey-approved change has no current password in the form.
+    if v.get("verification").is_some() {
+        let current: String =
+            sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1 AND auth_version=$2")
+                .bind(me.id)
+                .bind(me.auth_version)
+                .fetch_optional(&s.pool)
+                .await?
+                .ok_or_else(invalid_ticket)?;
+        match s.verify_password(next, Some(&current)).await {
+            Ok(()) => return Err(bad("请确认两次新密码相同，且与旧密码不同")),
+            Err(e) if e.1 == "invalid_credentials" => {}
+            Err(e) => return Err(e),
+        }
+    }
     let p = s.password_hash(next, &me.username).await?;
-    change_password(&s, me.id, me.auth_version, &p, &h).await?;
+    change_password(&s, me.id, me.auth_version, &p, &h, Some(&me)).await?;
     Ok(ok())
 }
 async fn delete(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
@@ -118,9 +153,9 @@ async fn delete(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     if !flag(&v, "confirm") {
         return Err(bad("请确认注销影响"));
     }
-    fresh(&s, &h, &me, &v).await?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::Delete, "").await?;
     let mut tx = s.pool.begin().await?;
-    appeals::ensure_clear(&mut tx, me.id).await?;
+    security::lock_account(&mut tx, &me).await?;
     let n=sqlx::query("UPDATE users SET deleting_at=now(),auth_version=auth_version+1 WHERE id=$1 AND NOT owner AND auth_version=$2 AND deleting_at IS NULL")
         .bind(me.id).bind(me.auth_version).execute(&mut *tx).await?;
     if n.rows_affected() != 1 {

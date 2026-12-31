@@ -101,7 +101,7 @@ sequenceDiagram
     Note over B,I: dist 已有本站会话，DN7 ID 会话仍有效
     I->>I: 管理员移除网站维护组成员资格，变更生效
     par 异步通知
-        I-->>S: access.changed 事件，提醒重新鉴权
+        I-->>S: groups.changed 更新组信息，access.changed 提醒复核准入
     and 下一次受保护请求
         B->>S: 打开管理页或提交管理操作
         S->>I: POST /oauth/introspect，携带 dist 凭据和原访问令牌
@@ -113,6 +113,8 @@ sequenceDiagram
 ```
 
 </details>
+
+没有在线会话时，内部应用可通过 `GET /api/v1/app/users/{id}/access` 单独复核准入。此结果不建立会话，也不授予后台权限。
 
 即使事件延迟，dist 也必须在每次受保护请求前鉴权。事件可通过签名通知或应用主动拉取送达。已显示的内容不会被远程抹除，后续请求不能继续读取或修改受保护数据。
 

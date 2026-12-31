@@ -1,14 +1,15 @@
-import {language,labels as uiLabels,snapshot,tr} from './locale.ts'
+import {language,labels as uiLabels,snapshot,tr,UserFeedback} from './locale.ts'
 import {RegistrationMark} from './ui'
 import {Fragment, memo, useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode} from 'react'
 import { ArrowRight, AtSign, CalendarDays, ChevronRight, Fingerprint, History, KeyRound, LayoutGrid, Laptop, Mail, MonitorSmartphone, Pencil, Search, ShieldAlert, ShieldCheck, Smartphone, Tablet, Trash2, UserRound } from 'lucide-react'
 import {api, date, formObject, message, RequestError, type Items, type Row, type User, useAction, useData, useDN7} from './api'
-import {AppTypes, Clip, Confirm, Dialog, Field, NicknameField, formatDN7Id, Loading, Notice, OTP, Pager, QR, Setting, Spinner, Submit, Verify} from './ui'
+import {AppTypes, Clip, Confirm, Dialog, Field, NicknameField, formatDN7Id, Loading, Notice, OTP, Pager, QR, Setting, Spinner, Submit} from './ui'
 import {allDevicesNotice,profileNotice,grantLabels,safeNext,signupReturn,type AppType} from './rules'
 import {historyPath, historyReducer, initialHistory, watchHistoryEnd} from './history'
 import {useRoute} from './router'
 
-import {Passkeys} from './Passkeys'
+import {PasskeyManager,Passkeys} from './Passkeys'
+import {useStepUp} from './StepUp'
 import {AvatarPicker} from './AvatarEditor'
 import {AppealAlert} from './Appeal'
 import {CodeSheet,RecoverySetting} from './RecoveryCodes'
@@ -37,7 +38,7 @@ function ReturnLink(){
  const task=useAction()
  if(!available)return null
  return <button className="secondary return-link" disabled={task.busy} onClick={()=>task.run(async()=>{
-   if(!await backToApp(true))toast(tr('返回链接已失效，请直接打开原应用'))
+   if(!await backToApp(true))toast(tr('返回链接已失效，请直接打开原应用'),'error')
  })}>{tr("返回来源应用")} <ArrowRight/></button>
 }
 const pages=uiLabels([
@@ -47,9 +48,10 @@ const pages=uiLabels([
 const devices:Record<string,string>=uiLabels({desktop_web:'电脑网页端',phone_web:'手机网页端',tablet_web:'平板网页端'})
 
 export default function Account({user,section}:{user:User;section:string}){
- const {revision}=useRoute()
+ const {revision,path}=useRoute()
  const views: Record<string,ReactNode>={
-  overview:<Profile key={user.id} user={user}/>,security:<Security key={user.id} user={user}/>,
+  overview:<Profile key={user.id} user={user}/>,
+  security:path==='/account/security/passkeys'?<PasskeyManager user={user}/>:<Security key={user.id} user={user}/>,
   devices:<Devices/>,grants:<Grants/>,history:<Records key={user.id}/>,delete:<Delete user={user}/>
  }
  // Older application links can still target /account/profile.
@@ -161,13 +163,17 @@ function Security({user:u}:{user:User}){
  const [dialog,set]=useState(pending?.ticket?'email/finish':promptBind?'email/start':'')
  const [step,setStep]=useState<Row>(pending||{})
  const action=useAction()
+ const {verify,verification}=useStepUp()
  function open(d:string,data:Row={}){set(d);setStep(data);action.clear()}
  function submit(e:FormEvent<HTMLFormElement>){
    e.preventDefault(); const values=formObject(e.currentTarget)
    void action.run(async()=>{
       let reply:Row|undefined
-      if(dialog.endsWith('/start')){
-        const res=await api('account/'+dialog,values)
+      if(dialog==='email/start'||dialog==='totp/start'){
+        const proof=dialog==='email/start'?await verify('email',values.email):await verify('totp')
+        if(!proof)return
+        const res=await api('account/'+dialog,dialog==='email/start'?{email:values.email,...proof}:proof)
+        if(dialog==='email/start')toast(tr('验证码已加入发送队列'),'info')
         open(dialog.replace('start','finish'),res);return
       }else if(dialog.endsWith('/finish')){
         try{
@@ -185,12 +191,21 @@ function Security({user:u}:{user:User}){
           if(pending?.next){location.replace(safeNext(pending.next));return}
         }
       }else if(dialog==='username'){
-        await api('account/username',values)
+        const proof=await verify('username',values.username)
+        if(!proof)return
+        await api('account/username',{username:values.username,...proof})
       }else if(dialog==='password'){
-        await api('account/password',values)
+        const length=[...values.new_password].length
+        if(length<6||length>128||!values.new_password.trim())throw new UserFeedback(tr('密码需为 6 至 128 个字符'))
+        if(values.new_password!==values.confirm)throw new UserFeedback(tr('两次输入的密码不一致'))
+        const proof=await verify('password')
+        if(!proof)return
+        await api('account/password',{new_password:values.new_password,confirm:values.confirm,...proof})
         broadcast('logout');if(!await backToApp())location.replace('/');return
       }else if(dialog==='remove'){
-        reply=await api('account/factors/remove',{...values,id:step.id})
+        const proof=await verify('totp_remove')
+        if(!proof)return
+        reply=await api('account/factors/remove',{id:step.id,...proof})
       }
       open('')
       if(reply?.signed_out){broadcast('logout');location.replace('/');return}
@@ -219,7 +234,7 @@ function Security({user:u}:{user:User}){
        go={()=>open('totp/start')} action={u.totp_enabled?tr('更换'):tr('设置')}
        onRemove={u.totp_enabled&&!u.owner?()=>open('remove',{id:'totp'}):undefined}/>
      <Passkeys key={String(u.totp_enabled)+'-'+String(!!codes)} user={u}/>
-     {u.totp_enabled&&<RecoverySetting key={codes?'new':'saved'} user={u}/>}
+     {u.totp_enabled&&<RecoverySetting key={codes?'new':'saved'}/>}
    </div>
    <div className="card">
      <Setting title={tr("账号被盗")} description={tr("退出全部设备并撤销所有授权应用的权限")} icon={<ShieldAlert/>} negative action={tr("紧急处理")} go={()=>open('compromised')}/>
@@ -233,27 +248,28 @@ function Security({user:u}:{user:User}){
      <p>{tr("全部设备上的 DN7 ID 与内部应用将退出，所有授权应用的授权会被撤销。所有通行密钥和恢复码将立即失效。授权网站可能仍保持本地登录，请到各站检查。此操作会记入安全记录。")}</p>
      <p>{tr("原密码仍然有效。")}{session.mail&&u.email?tr('退出后请立即通过已验证邮箱重置密码。'):tr('请在可信设备上重新登录并修改密码。无法登录时，请提交账号申诉。')}</p>
    </Confirm>}
-   {dialog&&dialog!=='compromised'&&<Dialog title={title[dialog]} close={()=>open('')}>
-     <form className="stack" key={dialog} onSubmit={submit}>
+   {dialog&&dialog!=='compromised'&&<Dialog title={title[dialog]} close={()=>{if(!action.busy)open('')}}>
+     <form className="stack" key={dialog} onSubmit={submit} inert={action.busy}>
        {dialog==='username'&&<>
          <Field label={tr("新用户名")} name="username" required minLength={3} maxLength={20} hint={tr("每 30 天可修改一次。旧名立即停用，并为你保留 90 天。")}/>
          <p className="callout">{tr("新用户名会用于登录 DN7 ID 和识别你在内部应用中的账号。授权网站无法读取用户名。")}</p>
        </>}
        {dialog==='email/start'&&<Field label={tr("新邮箱")} name="email" type="email" required autoComplete="email" hint={u.email?tr('需要同时验证原邮箱与新邮箱。'):tr('验证后即可通过邮箱登录。')}/>}
-       {dialog==='email/finish'&&<><p>{tr("验证码已加入发送队列，10 分钟内有效。")}</p>{step.old_required&&<OTP name="old_code" label={tr("原邮箱验证码")}/>}<OTP name="code" label={tr("新邮箱验证码")}/></>}
+       {dialog==='email/finish'&&<><p>{tr("请输入邮件中的验证码，10 分钟内有效。")}</p>{step.old_required&&<OTP name="old_code" label={tr("原邮箱验证码")}/>}<OTP name="code" label={tr("新邮箱验证码")}/></>}
        {dialog==='email/finish'&&<><button type="button" className="text-btn" disabled={action.busy} onClick={()=>{clearEmailStep();open('email/start')}}>{tr("重新获取验证码")}</button>{later}</>}
+       {dialog==='totp/start'&&<p>{tr('使用验证器应用扫描二维码并输入动态验证码。')}</p>}
        {dialog==='totp/finish'&&<><QR data={step}/><OTP/></>}
        {dialog==='remove'&&<p>{tr("请确认移除")} {step.label||tr('验证器')}{tr("。移除后无法再用该方式登录。")}</p>}
-       {!dialog.endsWith('finish')&&<Verify user={u}/>}
        {dialog==='password'&&<>
          <Field label={tr("新密码")} type="password" name="new_password" autoComplete="new-password" required/>
          <Field label={tr("确认新密码")} type="password" name="confirm" autoComplete="new-password" required/>
          <small>{tr(allDevicesNotice)}{tr("此前的授权选择会保留。")}</small>
        </>}
        <Notice>{action.error}</Notice>
-       <Submit busy={action.busy} kind={dialog==='remove'?'danger':'primary'}>{dialog.endsWith('start')?tr('下一步'):dialog==='remove'?tr('确认移除'):tr('验证并保存')}</Submit>
+       <Submit busy={action.busy} kind={dialog==='remove'?'danger':'primary'}>{dialog.endsWith('start')?tr('下一步'):dialog==='remove'?tr('确认移除'):dialog.endsWith('finish')?tr('验证并保存'):tr('确认保存')}</Submit>
      </form>
    </Dialog>}
+   {verification}
  </div>
 }
 
@@ -387,16 +403,22 @@ function Delete({user:u}:{user:User}){
  const {backToApp}=useAppReturn()
  const {broadcast}=useDN7()
  const action=useAction()
+ const {verify,verification}=useStepUp()
  return <><Heading title={tr("注销账号")}>{tr("该操作会影响所有使用此 DN7 ID 的应用。")}</Heading>
  <div className="card padded stack">
    <p>{tr("提交后，")}{tr(allDevicesNotice)}{tr("你有 15 天时间重新验证身份并撤销申请，期间账号暂停使用。")}</p>
    <p>{tr("期满后账号资料会被清理。内部应用会收到注销通知，授权应用由管理员跟进处理。数字 ID 永不回收，原用户名保留 90 天。邮箱解除绑定后可重新注册。")}</p>
    {u.owner?<Notice>{tr("你是唯一的超级管理员，请先在管理后台移交权限或办理服务关闭。")}</Notice>:
-   <form className="stack" onSubmit={e=>{e.preventDefault();const v=formObject(e.currentTarget)
-     void action.run(async()=>{await api('account/delete',{...v,confirm:true});broadcast('logout');if(!await backToApp())location.replace('/')})}}>
-     <Verify user={u}/><label className="check"><input type="checkbox" required/>{tr("我已了解注销对所有关联应用的影响")}</label>
+   <form className="stack" onSubmit={e=>{e.preventDefault()
+     void action.run(async()=>{
+       const proof=await verify('delete')
+       if(!proof)return
+       await api('account/delete',{confirm:true,...proof})
+       broadcast('logout');if(!await backToApp())location.replace('/')
+     })}}>
+     <label className="check"><input type="checkbox" required disabled={action.busy}/>{tr("我已了解注销对所有关联应用的影响")}</label>
      <Notice>{action.error}</Notice><Submit busy={action.busy} kind="danger">{tr("申请注销")}</Submit>
    </form>}
    <a href="/account/security">{tr("返回账号安全")}</a>
- </div></>
+ </div>{verification}</>
 }

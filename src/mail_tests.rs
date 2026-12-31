@@ -743,3 +743,90 @@ async fn competing_claims_are_compared_and_an_objection_requires_fresh_proof() {
     assert_eq!(view["state"], "closed");
     f.close().await;
 }
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn stepup_first_email_reuses_login_but_change_always_needs_fresh_proof() {
+    let f = mailbox().await;
+    let _owner = f.enrolled_owner().await;
+    let mut b = f.browser();
+    let registered = b.post("auth/register", registration("PineSong"), 200).await;
+    let uid = registered["user"]["id"].as_i64().unwrap();
+    b.post("auth/logout", json!({}), 200).await;
+    b.post(
+        "auth/login",
+        json!({"login":"PineSong","password":PASSWORD}),
+        200,
+    )
+    .await;
+    let first = "first@example.invalid";
+    let next = "next@example.invalid";
+    let start = b
+        .post("account/email/start", json!({"email":first}), 200)
+        .await;
+    assert_eq!(start["old_required"], false);
+    let new = pending(&f.state, uid, first, "DN7 ID 邮箱验证").await;
+    b.post(
+        "account/email/finish",
+        json!({"ticket":start["ticket"],"code":digits(&new)}),
+        200,
+    )
+    .await;
+    let p = b
+        .post(
+            "account/verify/finish",
+            json!({"action":"email","target":next,"method":"password","password":PASSWORD}),
+            200,
+        )
+        .await;
+    b.post("account/email/start", json!({"email":next}), 400)
+        .await;
+    let start = b
+        .post(
+            "account/email/start",
+            json!({"email":next,"verification":p["verification"]}),
+            200,
+        )
+        .await;
+    assert_eq!(start["old_required"], true);
+    let new = pending(&f.state, uid, next, "DN7 ID 邮箱验证").await;
+    let old = pending(&f.state, uid, first, "DN7 ID 更换邮箱验证").await;
+    let mut reply = json!({"ticket":start["ticket"],"code":digits(&new)});
+    assert_eq!(
+        b.post("account/email/finish", reply.clone(), 401).await["reason"],
+        "email_change_incorrect"
+    );
+    reply["old_code"] = json!(digits(&old));
+    b.post("account/email/finish", reply, 200).await;
+    assert_eq!(b.get("session", 200).await["user"]["email"], next);
+    f.close().await;
+}
+#[test]
+fn email_mime_alternatives_and_legacy_queue_are_compatible() {
+    use crate::mail::{Template, compose, envelope};
+    let from = "DN7 ID <mail@example.invalid>";
+    let to = "recipient@example.invalid";
+    for t in [
+        Template::Bind("000105"),
+        Template::Notice {
+            action: "login",
+            url: "https://example.invalid/account/security",
+        },
+    ] {
+        let data = envelope(to, "zh-CN", t);
+        let queued = serde_json::to_vec(&data).unwrap();
+        assert!(queued.len() < 1024);
+        let data = serde_json::from_slice(&queued).unwrap();
+        let message = compose(from, &data).unwrap();
+        let bytes = String::from_utf8(message.formatted()).unwrap();
+        assert!(bytes.contains("multipart/alternative"));
+        let plain = bytes.find("text/plain").unwrap();
+        let html = bytes.find("text/html").unwrap();
+        assert!(plain < html);
+        assert_eq!(message.envelope().to().len(), 1);
+        assert_eq!(message.envelope().to()[0].to_string(), to);
+    }
+    let old = json!({"subject":"Previous","body":"previous body","to":to});
+    let message = compose(from, &old).unwrap();
+    let bytes = String::from_utf8(message.formatted()).unwrap();
+    assert!(bytes.contains("previous body") && !bytes.contains("text/html"));
+}

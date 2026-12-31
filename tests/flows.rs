@@ -1751,6 +1751,7 @@ async fn password_and_preserved_name_boundaries() {
 }
 
 mod passkey_tests {
+    include!("support/stepup.rs");
     use super::*;
     use webauthn_authenticator_rs::{prelude::WebauthnAuthenticator, softpasskey::SoftPasskey};
 
@@ -2811,3 +2812,9 @@ mod account_history;
 
 #[path = "support/protection.rs"]
 mod protection;
+
+#[path = "support/access.rs"]
+mod offline_access;
+
+#[path = "support/client_changes.rs"]
+mod client_changes;

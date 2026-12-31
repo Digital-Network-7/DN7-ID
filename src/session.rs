@@ -27,6 +27,9 @@ pub struct Viewer {
     pub sid: String,
     #[serde(skip)]
     pub auth_version: i64,
+    #[serde(skip)]
+    #[sqlx(flatten)]
+    pub(crate) window: stepup::Window,
 }
 pub fn cookie<'a>(s: &State, h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let key = if s.cfg.local {
@@ -97,7 +100,9 @@ impl State {
             "SELECT u.id,u.username,u.nickname,u.owner,u.email,u.avatar,u.totp IS NOT NULL AS totp_enabled,
              (SELECT count(*) FROM passkeys k WHERE k.user_id=u.id) AS passkeys,u.created_at,u.renamed_at,
              u.last_language,s.device,s.remembered,s.ref AS current,s.sid,u.auth_version,
-             s.authenticated_at
+             s.authenticated_at,s.proof_epoch,s.proof_context,s.proof_restricted,
+             coalesce(s.verified_at>now()-interval '15 minutes',false) AS verified,
+             coalesce(s.strong_at>now()-interval '15 minutes',false) AS strong
              FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.sid=$1 AND s.expires_at>now()
              AND s.last_seen > now()-CASE WHEN s.remembered THEN interval '7 days' ELSE interval '30 minutes' END
              AND u.removed_at IS NULL AND u.deleting_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())"
@@ -225,6 +230,8 @@ pub async fn issue_registration(
         login: None,
         passkey: None,
         skipped: false,
+        recent: false,
+        suspicious: false,
     };
     issue_with_registration(s, h, proof, email, backup).await
 }
@@ -265,10 +272,13 @@ async fn issue_with_registration(
     let raw = opaque();
     let sid = hash(&raw);
     let ttl = if remember { 2592000_i64 } else { 43200_i64 };
-    sqlx::query("INSERT INTO sessions(sid,user_id,device,remembered,ip,os,browser,expires_at,region,passkey_id,passkey_skipped)
-       VALUES($1,$2,$3,$4,$5,$6,$7,now()+$8::bigint*interval '1 second',$9,$10,$11)")
+    sqlx::query("INSERT INTO sessions(sid,user_id,device,remembered,ip,os,browser,expires_at,region,passkey_id,passkey_skipped,
+       proof_context,verified_at,strong_at,proof_restricted)
+       VALUES($1,$2,$3,$4,$5,$6,$7,now()+$8::bigint*interval '1 second',$9,$10,$11,
+       $12,CASE WHEN $13 THEN now() END,CASE WHEN $13 THEN now() END,$14)")
        .bind(&sid).bind(id).bind(device).bind(remember).bind(ip(h)).bind(os).bind(browser).bind(ttl).bind(head(h,"x-dn7-region"))
-       .bind(proof.passkey).bind(proof.skipped).execute(&mut *tx).await?;
+       .bind(proof.passkey).bind(proof.skipped)
+       .bind(stepup::context(s,h,version)).bind(proof.recent && !proof.skipped && !proof.suspicious).bind(proof.suspicious).execute(&mut *tx).await?;
     history::login(s, h, &mut tx, id).await?;
     locale::remember_login(&mut tx, h, id).await?;
     sqlx::query("INSERT INTO audit(user_id,action,ip,detail) VALUES($1,'login',$2,$3)")
@@ -309,7 +319,8 @@ async fn issue_with_registration(
 async fn finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     crate::auth::guest(&s, &h).await?;
     let t = s.take("restore", field(&v, "ticket")).await?;
-    let proof: auth::Login = serde_json::from_value(t).map_err(|_| invalid_ticket())?;
+    let mut proof: auth::Login = serde_json::from_value(t).map_err(|_| invalid_ticket())?;
+    proof.recent = false;
     proof.require_browser(&s, &h)?;
     let (id, ver) = (proof.id, proof.ver);
     {

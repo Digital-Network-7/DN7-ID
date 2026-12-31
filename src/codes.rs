@@ -115,14 +115,9 @@ async fn generate(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
     if !me.totp_enabled {
         return Err(bad("请先开启验证器"));
     }
-    account::fresh(&s, &h, &me, &v).await?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::Codes, "").await?;
     let mut tx = s.pool.begin().await?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND auth_version=$2 FOR UPDATE")
-        .bind(me.id)
-        .bind(me.auth_version)
-        .fetch_one(&mut *tx)
-        .await?;
-    appeals::ensure_clear(&mut tx, me.id).await?;
+    security::lock_account(&mut tx, &me).await?;
     let list = replace(&s, &mut tx, me.id).await?;
     record(&mut tx, me.id, ip(&h), "security.codes_changed").await?;
     tx.commit().await?;

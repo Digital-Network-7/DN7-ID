@@ -19,7 +19,7 @@ mod logout;
 mod mock;
 mod tokens;
 pub(crate) use logout::logout_token;
-use sqlx::{FromRow, Row};
+use sqlx::{FromRow, Row, postgres::PgRow};
 use url::Url;
 
 fn invalid_client() -> Error {
@@ -216,6 +216,24 @@ async fn authenticate_for(s: &State, h: &HeaderMap, f: &FormData, mode: AppType)
         }
     }
 }
+
+// The caller selects only enabled clients of the expected type in the same
+// statement as the decision, retaining the client row even on denial.
+async fn verify_client_row(
+    s: &State,
+    h: &HeaderMap,
+    row: Option<PgRow>,
+    secret: &str,
+) -> Result<PgRow> {
+    match row {
+        Some(row) if clients::ClientCredentials::from_row(&row)?.verify(secret) => Ok(row),
+        _ => {
+            s.rate("app-failures", ip(h), 120, 60).await?;
+            Err(invalid_client())
+        }
+    }
+}
+
 struct Access {
     client: Client,
     me: Viewer,
@@ -413,13 +431,7 @@ async fn introspect(
         .bind(mode)
         .fetch_optional(&s.pool)
         .await?;
-    let row = match row {
-        Some(row) if clients::ClientCredentials::from_row(&row)?.verify(&secret) => row,
-        _ => {
-            s.rate("app-failures", ip(&h), 120, 60).await?;
-            return Err(invalid_client());
-        }
-    };
+    let row = verify_client_row(&s, &h, row, &secret).await?;
     if f.token.is_empty() {
         return Err(bad("缺少令牌"));
     }
@@ -496,10 +508,52 @@ async fn contact(S(s): S<State>, h: HeaderMap, Path(uid): Path<i64>) -> Result<J
      .bind(uid).bind(a.client.id).fetch_one(&s.pool).await?;
     Ok(Json(d))
 }
+// An offline check needs the application's own grant, never a live session.
+async fn app_access(S(s): S<State>, h: HeaderMap, Path(uid): Path<i64>) -> Result<Json<Value>> {
+    let (id, secret) = credentials(&s, &h, &FormData::default()).await?;
+    let row = sqlx::query(
+        "SELECT c.secret_hash,c.previous_hash,c.previous_until,c.policy,a.required,a.matched
+         FROM clients c
+         LEFT JOIN LATERAL (
+             SELECT counts.required,counts.matched
+             FROM grants g JOIN users u ON u.id=g.user_id
+             CROSS JOIN LATERAL dn7_admission_counts(g.client_id,g.user_id) AS counts
+             WHERE g.client_id=c.id AND g.user_id=$2 AND g.revoked_at IS NULL
+               AND u.removed_at IS NULL AND u.deleting_at IS NULL
+               AND (u.banned_until IS NULL OR u.banned_until<=now())
+         ) AS a ON true
+         WHERE c.id=$1 AND c.enabled AND c.app_type='internal'",
+    )
+    .bind(id)
+    .bind(uid)
+    .fetch_optional(&s.pool)
+    .await?;
+    let row = verify_client_row(&s, &h, row, &secret).await?;
+    let allowed = match row.try_get::<Option<i64>, _>("required")? {
+        Some(required) => rules::admit(row.try_get("policy")?, required, row.try_get("matched")?),
+        None => false,
+    };
+    Ok(Json(json!({"allowed":allowed})))
+}
+
+// The directory is application metadata, independent of any user's grants.
+async fn app_groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
+    authenticate(&s, &h, &FormData::default()).await?;
+    let items = sqlx::query_scalar::<_, Value>(
+        r#"SELECT jsonb_build_object('id',id,'code',code,'name',name)
+           FROM roles ORDER BY code COLLATE "C""#,
+    )
+    .fetch_all(&s.pool)
+    .await?;
+    Ok(Json(json!({"items":items})))
+}
 async fn events(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     let c = authenticate(&s, &h, &FormData::default()).await?;
     let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'type',kind,'user_id',user_id,'at',created_at,'data',payload::jsonb)
-        FROM outbox WHERE client_id=$1 AND kind<>'oidc.logout' AND state IN ('waiting','failed') ORDER BY created_at LIMIT 100")
+        FROM outbox o WHERE client_id=$1 AND kind<>'oidc.logout' AND state IN ('waiting','failed')
+        AND (kind<>'groups.changed' OR EXISTS(SELECT FROM grants g WHERE g.client_id=o.client_id
+             AND g.user_id=o.user_id AND g.revoked_at IS NULL AND g.since<=o.created_at))
+        ORDER BY created_at,id LIMIT 100")
         .bind(&c.id).fetch_all(&s.pool).await?;
     Ok(Json(json!({"items":items})))
 }
@@ -629,7 +683,9 @@ pub fn routes() -> Router<State> {
             "/api/v1/app/avatar",
             post(avatar).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
+        .route("/api/v1/app/groups", get(app_groups))
         .route("/api/v1/app/users/{id}", get(contact))
+        .route("/api/v1/app/users/{id}/access", get(app_access))
         .layer(Extension(AppType::Internal));
     internal
         .nest("/oidc", authorized)

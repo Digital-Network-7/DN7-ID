@@ -91,7 +91,7 @@ export function Consent({request,decide,busy=false,account}:{request:Row;decide:
 }
 
 function RequiredEmail({app,account,cancel}:{app:Row;account:ReactNode;cancel:()=>void}){
-  const {session:{user,mail},broadcast}=useDN7()
+  const {session:{user,mail},broadcast,toast}=useDN7()
   const key='dn7-pending-email'
   const [pending,update]=useState<Row|undefined>(()=>{
     try{
@@ -113,6 +113,7 @@ function RequiredEmail({app,account,cancel}:{app:Row;account:ReactNode;cancel:()
       if(!pending){
         const result=await api('account/email/start',values)
         update(result)
+        toast(tr('验证码已加入发送队列'),'info')
         return
       }
       await api('account/email/finish',{...values,ticket:pending.ticket}).catch(e=>{
@@ -169,7 +170,7 @@ export function Authorize(){
   const [reply,set]=useState<Row>()
   const started=useRef(false)
   const selected=useRef(false)
-  const action=useAction()
+  const action=useAction({loading:!reply})
   function finish(data:Row){
     if(data.redirect){location.replace(data.redirect);return}
     if(data.current&&data.current!==user?.current){syncPage();return}
@@ -226,7 +227,7 @@ export function EndSession(){
   const {session,broadcast}=useDN7()
   const request=new URLSearchParams(location.search).get('request')
   const [reply,set]=useState<Row>()
-  const action=useAction()
+  const action=useAction({loading:!reply})
   const started=useRef(false)
   const submit=(confirmed:boolean)=>action.run(async()=>{
     const result=await api('logout/confirm',{request,confirmed,current:reply?.current})
@@ -258,7 +259,7 @@ export function initialMode(session:Session,path:string,hint?:string):Mode {
   return path==='/register'||(path==='/authorize'&&hint==='signup')?'register':'login'
 }
 export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;hint?:string;cancel?:()=>void;cancelError?:string}){
-  const {session,broadcast}=useDN7()
+  const {session,broadcast,toast}=useDN7()
   const [mode,setMode]=useState<Mode>(()=>initialMode(session,location.pathname,hint))
   const [setup,setSetup]=useState<Row>()
   const [challenge,setChallenge]=useState<Row>({})
@@ -299,6 +300,7 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
         location.replace(signupEmailPath(target,true))
       }else location.replace(target)
     }else if(['restore','second','mail_check'].includes(reply.status)){
+      if(reply.status==='mail_check')toast(tr('验证码已加入发送队列'),'info')
       setChallenge(reply);change(reply.status)
     }
   }
@@ -330,6 +332,7 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
       try{
         const reply=await api('auth/register/email',{email:email.value,human_ticket:check.ticket})
         setMailStep(reply.ticket)
+        toast(tr('验证码已加入发送队列'),'info')
       }catch(e){void check.reset();throw e}
     })
   }

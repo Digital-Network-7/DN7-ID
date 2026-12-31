@@ -22,6 +22,7 @@ mod risk;
 pub mod rules;
 mod security;
 mod session;
+mod stepup;
 pub use config::Config;
 #[cfg(feature = "embedded-ui")]
 mod embedded;
@@ -321,6 +322,7 @@ pub fn app(st: State) -> Router {
                 .merge(account::routes())
                 .merge(admin::routes())
                 .merge(security::routes())
+                .merge(stepup::routes())
                 .merge(clients::routes())
                 .merge(jobs::routes())
                 .merge(mail::routes()),

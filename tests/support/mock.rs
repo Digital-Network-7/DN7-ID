@@ -16,7 +16,12 @@ async fn request(f: &Instance, query: &str, expected: u16) -> Value {
     assert_eq!(res.headers()["x-dn7-mock"], "true");
     assert_eq!(res.headers()["cache-control"], "no-store");
     assert_eq!(res.headers()["access-control-allow-origin"], "*");
-    for name in ["access-control-allow-credentials", "set-cookie", "location"] {
+    for name in [
+        "access-control-allow-credentials",
+        "set-cookie",
+        "location",
+        "www-authenticate",
+    ] {
         assert!(!res.headers().contains_key(name));
     }
     let body = to_bytes(res.into_body(), 4096).await.unwrap();
@@ -150,6 +155,22 @@ async fn scenarios_reproduce_protocol_status_and_do_not_consume_input_credential
             );
         }
     }
+    for endpoint in ["groups", "access", "events"] {
+        let query = format!("?app_type=internal&endpoint={endpoint}");
+        request(&f, &query, 200).await;
+        assert_eq!(
+            request(&f, &format!("{query}&scenario=invalid_client"), 401).await["error"],
+            "invalid_client"
+        );
+        for scenario in ["success", "empty", "denied", "invalid_client"] {
+            request(
+                &f,
+                &format!("?app_type=authorized&endpoint={endpoint}&scenario={scenario}"),
+                400,
+            )
+            .await;
+        }
+    }
     for err in ["consent_required", "interaction_required"] {
         assert_eq!(
             request(&f, &format!("?endpoint=callback&scenario={err}"), 200).await["error"],
@@ -160,6 +181,11 @@ async fn scenarios_reproduce_protocol_status_and_do_not_consume_input_credential
         "?scope=openid+groups",
         "?scope=profile",
         "?endpoint=invalid",
+        "?app_type=internal&endpoint=events&scenario=empty",
+        "?app_type=internal&endpoint=access&scenario=empty",
+        "?app_type=internal&endpoint=access&user_id=unused",
+        "?app_type=internal&endpoint=groups&client_secret=unused",
+        "?app_type=internal&endpoint=events&token=unused",
         "?app_type=unknown",
         "?client_secret=unused",
         "?token=unused",

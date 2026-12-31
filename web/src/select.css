@@ -14,8 +14,34 @@ button.choice-trigger{display:flex;align-items:center;justify-content:space-betw
 .choice-list [aria-selected=true]{color:var(--brand);font-weight:600}
 .choice-list [aria-disabled=false]:is(:hover,[data-focus=true]){background:var(--tint)}
 .choice-list [aria-disabled=true]{opacity:.55;cursor:not-allowed}
-.passkey-row{border-top:1px solid var(--line);padding:18px 22px;display:grid;gap:7px;overflow-wrap:anywhere}
-.passkey-row .between{flex-wrap:wrap}
+.passkey-heading,.passkey-summary,.passkey-details .between{flex-wrap:wrap}
+.passkey-row>.icon{flex:none;width:44px;min-height:44px}
+.passkey-row>.icon svg{width:21px;height:21px}
+.passkey-summary{display:flex;align-items:center;gap:4px 10px}
+.passkey-row .passkey-usage{display:flex;flex-wrap:wrap;align-items:center;gap:3px 12px}
+.passkey-usage span+span{border-inline-start:1px solid var(--line-strong);padding-inline-start:12px}
+.passkey-details{overflow-wrap:anywhere}
+.passkey-details .text-btn{min-height:36px;white-space:normal}
+.passkey-dates{display:grid;gap:4px;margin-top:-10px;font-variant-numeric:tabular-nums}
+.passkey-dates time{display:inline-block}
+.passkey-toggle{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:16px;padding-top:13px;border-top:1px solid var(--line);font-size:13px;cursor:pointer}
+.passkey-toggle small{display:block;margin-top:4px;font-weight:400}
+.passkey-toggle input[role=switch]{appearance:none;width:40px;height:24px;padding:3px;border:0;border-radius:20px;background:var(--muted);transition:background-color .16s}
+.passkey-toggle input::before{content:"";display:block;width:18px;height:18px;border-radius:50%;background:var(--paper);transition:transform .16s}
+.passkey-toggle input:checked{background:var(--brand)}
+.passkey-toggle input:checked::before{transform:translateX(16px)}
+.passkey-toggle:has(:disabled),.passkey-toggle input:disabled{cursor:not-allowed}
+.passkey-toggle input:disabled{opacity:.5}
+@media (max-width:510px){
+  .passkey-row .passkey-usage{align-items:flex-start;flex-direction:column;gap:2px}
+  .passkey-usage span+span{border:0;padding:0}
+  .passkey-toggle{gap:12px;padding-top:10px}
+  .passkey-row small{font-size:12px}
+}
+@media (forced-colors:active){
+  .passkey-toggle input[role=switch]{appearance:auto;padding:0;width:24px}
+  .passkey-toggle input::before{display:none}
+}
 .icp{white-space:nowrap}
 .account-main footer div,.auth-shell footer div{row-gap:7px}
 @keyframes choice-in{from{opacity:0;transform:translateY(-3px)}}

@@ -1,7 +1,8 @@
 import {interpolate,tr} from './locale.ts'
 import { useEffect, useId, useRef, useState, type ReactNode, type FormEvent, type InputHTMLAttributes } from 'react'
 import { AlertCircle, Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Fingerprint, KeyRound, LoaderCircle, LogOut, ShieldCheck, UserRound, X } from 'lucide-react'
-import { copy, type User, type Row } from './api'
+import { copy, message, type User, type Row } from './api'
+import {useToasts} from './Toasts'
 import {useInitialWait} from './launch'
 import {appTypes,nicknameError,nicknamePattern,type AppType} from './rules'
 
@@ -76,14 +77,16 @@ export function Submit({busy=false,children,kind='primary',disabled=false}:{busy
 export function Dialog({title,children,close,wide=false}:{title:string;children:ReactNode;close:()=>void;wide?:boolean}){
   const ref=useRef<HTMLDialogElement>(null)
   const id=useId()
+  const {attachDialog}=useToasts()
   useEffect(()=>{
-    const el=ref.current,root=document.getElementById('root')
-    const open=()=>el?.showModal()
+    const el=ref.current!,root=document.getElementById('root')
+    let detach:(()=>void)|undefined
+    const open=()=>{el.showModal();detach=attachDialog(el)}
     // Native dialogs escape inert ancestors. Wait for the first page to be interactive.
     if(root?.inert)root.addEventListener('dn7-ready',open,{once:true})
     else open()
-    return ()=>{root?.removeEventListener('dn7-ready',open);el?.close()}
-  },[])
+    return ()=>{root?.removeEventListener('dn7-ready',open);detach?.();el.close()}
+  },[attachDialog])
   return <dialog ref={ref} aria-labelledby={id} className={wide?'wide':''} onCancel={e=>{e.preventDefault();close()}}>
     <div className="modal-title"><h2 id={id}>{title}</h2><button type="button" className="icon" onClick={close} aria-label={tr("关闭")}><X/></button></div>
     {children}
@@ -95,12 +98,11 @@ export function Confirm({title,children,accept,close,label=tr('确认'),danger=f
     <button className={danger?'danger':'primary'} disabled={busy} onClick={accept}>{label}</button></div></Dialog>
 }
 export function Clip({text,label,subject}:{text:string;label?:string;subject?:string}){
-  const [done,set]=useState(false)
-  const [failed,fail]=useState(false)
+  const {toast}=useToasts()
   const title=subject?tr('复制')+subject:tr('复制')
-  return <button type="button" className="text-btn" title={title} aria-label={subject&&!done&&!failed?title:undefined} onClick={async()=>{
-    try{await copy(text);fail(false);set(true);setTimeout(()=>set(false),1500)}catch{fail(true)}
-  }}>{done?<Check/>:<Copy/>}{done?tr('已复制'):failed?tr('请手动选择复制'):label}</button>
+  return <button type="button" className="text-btn" title={title} aria-label={subject||!label?title:undefined} onClick={async()=>{
+    try{await copy(text);toast(tr('已复制'))}catch(e){toast(message(e),'error')}
+  }}><Copy/>{label}</button>
 }
 export function Setting({icon,title,description,action,href,go,onRemove,negative=false}:{
   icon?:ReactNode;title:string;description?:ReactNode;action?:ReactNode;href?:string;go?:()=>void;onRemove?:()=>void;negative?:boolean

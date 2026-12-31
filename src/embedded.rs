@@ -49,6 +49,7 @@ mod tests {
         for path in [
             "/",
             "/account/security",
+            "/account/security/passkeys",
             "/admin/users",
             "/docs?type=authorized",
         ] {

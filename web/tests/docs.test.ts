@@ -35,6 +35,19 @@ test('sample URLs only contain documented selections and switches clear incompat
  assert.deepEqual(scenarios('authorized','id_token'),['success'])
  assert.deepEqual(scenarios('authorized','revoke'),['success','invalid_client'])
 })
+test('only internal apps can sample groups, access checks and events without user scopes',()=>{
+ assert.deepEqual(scenarios('internal','groups'),['success','empty','invalid_client'])
+ assert.deepEqual(scenarios('internal','events'),['success','invalid_client'])
+ assert.deepEqual(scenarios('internal','access'),['success','denied','invalid_client'])
+ for(const endpoint of ['groups','access','events'] as const){
+   assert.deepEqual(scenarios('authorized',endpoint),[])
+   assert.throws(()=>mockPath('authorized',endpoint,'success',[]))
+   for(const scenario of scenarios('internal',endpoint)){
+     assert.equal(mockPath('internal',endpoint,scenario,['email']),`/api/v1/mock?app_type=internal&endpoint=${endpoint}&scenario=${scenario}`)
+   }
+ }
+ assert.throws(()=>mockPath('internal','events','empty',[]))
+})
 test('the tester shows HTTP error responses and empty bodies and never submits user credentials',async()=>{
  const url=mockPath('authorized','userinfo','expired',[])
  let calls=0

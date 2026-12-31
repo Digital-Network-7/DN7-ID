@@ -12,7 +12,7 @@ const link=(href:string)=>({href:new URL(href,origin).href,target:'',rel:'',hasA
 
 test('signed-in account, management, detail and security tab links stay in one document',()=>{
   const paths=['/','/account/','/account/overview','/account/profile','/account/security','/account/devices',
-    '/account/grants','/account/history','/account/delete','/admin/','/admin/overview','/admin/docs','/admin/apps',
+    '/account/grants','/account/history','/account/delete','/account/security/passkeys','/admin/','/admin/overview','/admin/docs','/admin/apps',
     '/admin/users','/admin/users/10001','/admin/groups','/admin/records','/admin/security','/admin/risk',
     '/admin/audit','/admin/settings','/terms','/privacy',
     ...['events','appeals','manual','jobs'].map(k=>'/admin/security?tab='+k)]
@@ -36,6 +36,7 @@ test('only ordinary local clicks are handled, leaving protocol endpoints, extern
   }
   for(const path of ['/docs','/authorize?request=example','/logout/confirm','/oauth/authorize','/api/v1/session',
     '/register','/appeal','/reset','/forgot','/account/security?verify=1','/account/#section',
+    '/account/security/passkeys/unknown','/account/security/passkeys?from=private',
     '/admin/security?tab=manual&tab=jobs','/admin/users/other','/admin/tools','/account-extra',
     'https://example.org/account/','http://id.dn7.cn/admin/','mailto:hello@example.org']){
     assert.equal(applicationLink(left,link(path),origin),null,path)
@@ -63,7 +64,7 @@ test('switches update history once, back and forward do not push, and no private
 })
 
 test('fresh in-area navigation does not add session reads, crossing a protected boundary and stale sessions do',()=>{
-  for(const [from,to] of [['/account/','/account/devices'],['/admin/users/10001','/admin/users'],['/admin/security','/admin/security?tab=jobs']]){
+  for(const [from,to] of [['/account/','/account/devices'],['/account/security','/account/security/passkeys'],['/admin/users/10001','/admin/users'],['/admin/security','/admin/security?tab=jobs']]){
     assert.equal(needsSession(route(from),route(to),1200),false)
     assert.equal(needsSession(route(from),route(to),20000),true)
   }

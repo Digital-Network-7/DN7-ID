@@ -50,11 +50,10 @@ pub(crate) async fn localized<'e>(
     if s.cfg.smtp.is_none() {
         return Err(unavailable());
     }
-    let (title, message) = template.render(language);
     let id = Uuid::new_v4();
     let sealed = s.seal(
         &format!("mail:{id}"),
-        &serde_json::to_vec(&json!({"to":to,"subject":title,"body":message}))?,
+        &serde_json::to_vec(&envelope(to, language, template))?,
     )?;
     sqlx::query(
         "INSERT INTO outbox(id,user_id,kind,payload) VALUES($1,NULLIF($2::bigint,0),'mail',$3)",
@@ -138,6 +137,31 @@ pub(crate) async fn verify_mail(s: &State, h: &HeaderMap, kind: &str, v: &Value)
     }
     s.lookup(kind, token, true).await?.ok_or_else(mail_expired)
 }
+// Keep the readable fallback in the encrypted envelope for older workers.
+// Build the larger HTML part only when sending, never in the request transaction.
+pub(crate) fn envelope(to: &str, language: &str, template: Template<'_>) -> Value {
+    let (subject, body) = template.render(language);
+    json!({"to":to,"subject":subject,"body":body,"language":language,"template":template})
+}
+
+pub(crate) fn compose(from: &str, data: &Value) -> anyhow::Result<Message> {
+    use lettre::message::{MultiPart, SinglePart};
+    use serde::Deserialize;
+
+    let builder = Message::builder()
+        .from(from.parse()?)
+        .to(field(data, "to").parse()?)
+        .subject(field(data, "subject"));
+    let plain = field(data, "body").to_owned();
+    // A pre-upgrade envelope has no layout metadata. Its plain text still works.
+    if let Ok(template) = Template::deserialize(&data["template"]) {
+        let html = template.html(field(data, "language"));
+        Ok(builder.multipart(MultiPart::alternative_plain_html(plain, html))?)
+    } else {
+        Ok(builder.singlepart(SinglePart::plain(plain))?)
+    }
+}
+
 pub async fn send(
     s: &State,
     id: Uuid,
@@ -167,18 +191,16 @@ pub async fn send(
             return Ok(());
         };
         let url = format!("{}/account/security", s.cfg.issuer);
-        let (title, body) = Template::Notice {
-            action: payload,
-            url: &url,
-        }
-        .render(language.unwrap_or("zh-CN"));
-        json!({"to":email,"subject":title,"body":body})
+        envelope(
+            &email,
+            language.unwrap_or("zh-CN"),
+            Template::Notice {
+                action: payload,
+                url: &url,
+            },
+        )
     };
-    let message = Message::builder()
-        .from(cfg.from.parse()?)
-        .to(field(&data, "to").parse()?)
-        .subject(field(&data, "subject"))
-        .body(field(&data, "body").to_string())?;
+    let message = compose(&cfg.from, &data)?;
     let transport = if cfg.port == 465 {
         AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)?
     } else {
@@ -215,7 +237,7 @@ pub async fn start_email(
     } else {
         String::new()
     };
-    let ticket=s.ticket("email",&json!({"id":me.id,"version":me.auth_version,"sid":me.sid,"to":to,"code":hash(&code),"old":hash(&old)}),600).await?;
+    let ticket=s.ticket("email",&json!({"binding":stepup::setup_binding(s,h,me),"to":to,"code":hash(&code),"old":hash(&old)}),600).await?;
     let mut tx = s.pool.begin().await?;
     let language = locale::language(h);
     localized(&mut *tx, s, me.id, &to, language, Template::Bind(&code)).await?;
@@ -227,7 +249,7 @@ pub async fn start_email(
 }
 async fn email_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    account::fresh(&s, &h, &me, &v).await?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::Email, field(&v, "email")).await?;
     Ok(Json(start_email(&s, &h, &me, field(&v, "email")).await?))
 }
 async fn email_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
@@ -237,10 +259,7 @@ async fn email_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
         .lookup("email", t, false)
         .await?
         .ok_or_else(mail_expired)?;
-    if field(&data, "sid") != me.sid
-        || number(&data, "version")? != me.auth_version
-        || number(&data, "id")? != me.id
-    {
+    if data["binding"] != stepup::setup_binding(&s, &h, &me) {
         return Err(mail_expired());
     }
     let attempts = s.rate("email-attempt", t, 5, 600).await?;
@@ -255,7 +274,7 @@ async fn email_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
     }
     s.lookup("email", t, true).await?.ok_or_else(mail_expired)?;
     let mut tx = s.pool.begin().await?;
-    appeals::ensure_clear(&mut tx, me.id).await?;
+    security::lock_account(&mut tx, &me).await?;
     sqlx::query("UPDATE users SET email=$2,auth_version=auth_version+1 WHERE id=$1 AND auth_version=$3 RETURNING id")
        .bind(me.id).bind(field(&data,"to")).bind(me.auth_version).fetch_one(&mut *tx).await?;
     if let Some(old) = me.email.as_deref() {
@@ -331,7 +350,7 @@ async fn reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Jso
         appeals::recover(&s, &h, &data, t, &ph).await?;
         return Ok(Json(json!({"ok":true,"recovered":true})));
     }
-    account::change_password(&s, id, ver, &ph, &h).await?;
+    account::change_password(&s, id, ver, &ph, &h, None).await?;
     Ok(ok())
 }
 async fn admin_reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {

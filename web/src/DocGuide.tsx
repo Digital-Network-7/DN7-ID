@@ -22,7 +22,7 @@ export function AddressList(props:Context){
     ['公钥','GET',base+'/jwks'],
     ['令牌检查','POST',base+'/introspect'],
     ['令牌撤销','POST',base+'/revoke'],
-    ...(internal?[['退出登录','GET / POST',issuer+'/logout']]:[])
+    ...(internal?[['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
   ]
   return <>
     <p>支持自动发现的客户端可通过签发方获取端点列表。手动配置时，从下表复制当前环境对应的地址。</p>
@@ -120,9 +120,20 @@ export function SessionGuide(props:Context){
     <p>在后端发送表单 POST，使用与换码相同的客户端认证方式。访问令牌最长有效 15 分钟，且受 DN7 ID 登录状态、授权和准入规则约束。</p>
     <Example title="实时鉴权" value={'POST '+base+'/introspect\nContent-Type: application/x-www-form-urlencoded\nAuthorization: Basic BASE64_CREDENTIALS\n\ntoken=ACCESS_TOKEN'}/>
     <p>仅在 <code>active=true</code> 时校验 <code>iss</code>、<code>client_id</code>、<code>sub</code>、<code>exp</code>、<code>scope</code>{internal?' 和 sid':''}，再判断本站业务权限。检查失败或服务不可达时暂停受保护操作，不能用旧 ID 令牌证明当前权限。</p>
-    {internal?<><h3>DN7 Drive 如何区分普通功能和管理操作</h3>
-      <p>只登记一个内部应用，选择「所有登录用户」（<code>policy=open</code>）。每次管理操作前，Drive 后端从本次内省结果的 <code>groups</code> 中精确匹配 <code>code</code> 为 <code>admin</code> 的组或预设的管理员组 UUID，无需再请求 UserInfo。</p>
+    {internal?<>
+    <h3>获取全部身份组</h3>
+    <p>仅已启用的内部应用可在后端使用现有 Client ID 和 Client Secret 发起 HTTP Basic 认证。无需用户登录、用户令牌或额外授权。请勿在浏览器提交应用密钥。</p>
+    <Example title="查询身份组目录" value={'GET '+issuer+'/api/v1/app/groups\nAuthorization: Basic BASE64_CREDENTIALS'}/>
+    <Example title="响应示例（节选）" value={JSON.stringify({items:[{id:'b80462c8-3027-48d9-a417-5fb104bd194f',code:'admin',name:'管理员'},{id:'ddbacdf0-7b0a-44c5-922c-46c04d13d601',code:'tester',name:'内测用户'}]},null,2)}/>
+    <p><code>items</code> 按 <code>code</code> 升序列出全部组，包括内置组、自定义组和空组。没有组时返回空数组。每项仅有 UUID、标识和名称。凭据缺失或错误、应用停用、授权应用调用均返回 <code>401 invalid_client</code>。</p>
+    <p>在安装向导和设置中加载目录，首次可按 <code>code=admin</code> 预选，保存选定组的 UUID。改名不影响关联。原组删除后应停用对应规则，要求重新选择，避免同名新组继承旧权限。</p>
+    <h3>DN7 Drive 如何区分普通功能和管理操作</h3>
+      <p>只登记一个内部应用，选择「所有登录用户」（<code>policy=open</code>）。每次管理操作前，Drive 后端从本次内省结果的 <code>groups</code> 中精确匹配已保存的管理员组 UUID（<code>groups[].id</code>），无需再请求 UserInfo。</p>
       <p>仅判断 <code>groups.length &gt; 0</code> 会误放行其他组的成员。用户失去管理员组资格后，拒绝管理操作，保留普通登录。</p>
+      <h3>无在线会话时核验准入</h3>
+      <Example title="用实际用户的数字 ID 替换 10001" value={'GET '+issuer+'/api/v1/app/users/10001/access\nAuthorization: Basic BASE64_CREDENTIALS'}/>
+      <p>收到 <code>access.changed</code> 后，应用后端可以只用自身凭据复核。成功只返回 <code>{'{"allowed":true}'}</code> 或 <code>{'{"allowed":false}'}</code>。未知用户、非本应用有效授权、封禁中、注销中、已注销或不符合准入条件均为 false。该接口不签发令牌，不能用来登录或判断管理员权限。</p>
+      <p>结合最新结果处理个人 API 密钥，保留用户主动禁用或撤销的决定。应用凭据无效、应用暂停或授权应用调用返回 401。服务异常或认证失败时暂停依赖核验的请求，保留重试，避免永久停用用户密钥。</p>
       <h3>续期和登录同步</h3>
       <p>真实交互可在检查表单中附加 <code>activity=true</code>。未记住时最多 12 小时、空闲 30 分钟，记住后最多 30 天、空闲 7 天，先到者生效。轮询和续期不计入交互。</p>
       <p>在令牌地址提交 <code>grant_type=refresh_token</code> 和 <code>refresh_token</code>。合并并发请求，成功后一次替换两枚令牌。重复换码或重用旧刷新令牌会使该链失效。响应丢失时重新授权。</p>
@@ -156,8 +167,14 @@ export function Extensions(){
     <details className="doc-more"><summary>后端退出通知与业务事件</summary>
       <p>后端退出通知使用已登记的公网 HTTPS 443 接口，接收表单 <code>logout_token</code>。按 JWKS 验证 RS256 签名、类型 logout+jwt、iss、aud、iat、exp 及 events 中的 <code>http://schemas.openid.net/event/backchannel-logout</code>。拒绝含 nonce 的通知，以 jti 去重，按 sid 和 sub 清理会话。完成或重复收到时返回 200。自然到期不投递通知。</p>
       <p>业务事件单独向已登记的 HTTPS 443 地址投递。以通知签名密钥对时间戳、英文句点和原始请求体依次做 HMAC-SHA256，按十六进制恒定时间比对 <code>X-DN7-Signature</code>，检查 <code>X-DN7-Time</code> 的时间差。按事件 id 去重，持久接收后返回 2xx。最多尝试 8 次。</p>
-      <p>事件包含 id、type、user_id、at 和 data。处理 profile.updated、grant.changed、access.changed、session.revoked 和 account.removed。两条通知渠道可能同时到达，重复处理应当安全。</p>
-      <p>增减成员、清理过期资格或组改名时，DN7 ID 向受影响用户授权过的所有内部应用发送 <code>access.changed</code>，已撤销的授权除外。通过 Webhook 或轮询接收，<code>data</code> 为空对象 <code>{'{}'}</code>。按 <code>user_id</code> 重新检查令牌和业务权限，不要直接退出用户。资格到期立即失效，无需等待通知。</p>
+      <p>事件包含 id、type、user_id、at 和 data。按事件 id 去重。下面两种变化通知的 data 都是 <code>{'{}'}</code>，可能乱序到达。</p>
+      <Definitions rows={[
+        ['groups.changed','用户加入、退出、被移出、资格到期、所属组改名或删除时刷新业务权限。不直接退出登录或暂停个人 API 密钥。只通知与用户有有效授权的已启用内部应用。'],
+        ['access.changed','组变化实际影响准入时，两种事件都发。调整准入规则、暂停或恢复应用、封禁或解封、申请或取消注销时重新核验准入。暂停期间的通知须在恢复后补拉。'],
+        ['其他事件','profile.updated 刷新资料，grant.changed 更新资料范围，session.revoked 只清理对应 sid，account.removed 处理最终注销。']
+      ]}/>
+      <p>开放应用的普通改组、组改名不会触发准入通知。仍有其他组满足「任一」规则时也不会。只改应用名称、图标、组顺序或续期但当前资格不变时，两种事件都不发。到期即时生效，通知可能稍后送达。</p>
+      <p>升级前让消费端先识别两种事件。旧队列保留原类型。收到旧的 access.changed 也要按实时结果处理。</p>
       <p>使用 Basic 认证调用 <code>GET /oauth/events</code>，每批最多 100 条。处理后向同一地址 POST 表单 <code>event_id</code>。注销即使已成功推送，也须提交 <code>result</code>，取值为 deleted、anonymized、no_data、retained_by_law 或 failed。</p>
     </details>
   </>

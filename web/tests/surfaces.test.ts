@@ -246,7 +246,8 @@ test('two-factor actions match the password row while removal stays separate and
    const section=page.split('<strong>登录密码</strong>')[1].split('账号被盗')[0]
    assert.doesNotMatch(section,/超级管理员必须开启|class="secondary"/)
    assert.doesNotMatch(section,/<button\b(?:(?!<\/button>)[\s\S])*?<button\b/)
-   assert.match(section,/<strong>通行密钥<\/strong>.*?class="actions">添加<\/div><svg[^>]*class="[^"]*\barrow\b/)
+   assert.match(section,keys>0?/<strong>通行密钥<\/strong>.*?class="actions">管理<\/div><svg[^>]*class="[^"]*\barrow\b/:
+     /<strong>通行密钥<\/strong>.*?class="actions">添加<\/div><svg[^>]*class="[^"]*\barrow\b/)
    return section
  }
  const owner=render(true,true,0)

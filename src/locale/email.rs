@@ -1,6 +1,11 @@
-//! All mail is plain text. Only server-generated codes, IDs and URLs are inserted.
+//! Shared content for plain text and HTML. Only server-generated values are inserted.
+mod html;
+mod labels;
 use uuid::Uuid;
+#[cfg(test)]
+mod tests;
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Template<'a> {
     Signup(&'a str),
     Contact(&'a str),
@@ -59,20 +64,49 @@ struct Text {
     other: &'static str,
 }
 
+fn text(language: &str) -> &'static Text {
+    match language {
+        "zh-CN" => &ZH_CN,
+        "zh-TW" => &ZH_TW,
+        "ja" => &JA,
+        "ko" => &KO,
+        "fr" => &FR,
+        "de" => &DE,
+        "es" => &ES,
+        "pt" => &PT,
+        "ru" => &RU,
+        _ => &EN,
+    }
+}
+
+impl Text {
+    fn event(&self, action: &str) -> &'static str {
+        match action {
+            "login" => self.login,
+            "login.failed" => self.failed,
+            "security.login_check" => self.check,
+            "security.compromised" => self.compromised,
+            "password.changed" => self.password,
+            "email.changed" => self.email,
+            "account.pending" => self.pending,
+            "account.restored" => self.restored,
+            "security.code_used" => self.used,
+            "security.codes_changed" => self.codes,
+            "security.recovered" => self.recovered,
+            "security.totp" => self.totp,
+            "security.removed" => self.removed,
+            "security.passkey_added" => self.added,
+            "security.passkey_removed" => self.deleted,
+            "security.passkey_enabled" => self.enabled,
+            "security.passkey_disabled" => self.disabled,
+            "security.passkey_renamed" => self.renamed,
+            _ => self.other,
+        }
+    }
+}
+
 impl Template<'_> {
-    pub(crate) fn render(self, language: &str) -> (String, String) {
-        let t = match language {
-            "zh-CN" => &ZH_CN,
-            "zh-TW" => &ZH_TW,
-            "ja" => &JA,
-            "ko" => &KO,
-            "fr" => &FR,
-            "de" => &DE,
-            "es" => &ES,
-            "pt" => &PT,
-            "ru" => &RU,
-            _ => &EN,
-        };
+    fn parts(self, t: &Text) -> (&'static str, String) {
         let code = |digits: &str, minutes: &str| {
             t.code
                 .replace("{code}", digits)
@@ -100,30 +134,15 @@ impl Template<'_> {
             Self::Objection(url) => (t.objection_title, format!("{}\n\n{url}", t.objection)),
             Self::Unlinked => (t.security, t.unlinked.to_owned()),
             Self::Notice { action, url } => {
-                let event = match action {
-                    "login" => t.login,
-                    "login.failed" => t.failed,
-                    "security.login_check" => t.check,
-                    "security.compromised" => t.compromised,
-                    "password.changed" => t.password,
-                    "email.changed" => t.email,
-                    "account.pending" => t.pending,
-                    "account.restored" => t.restored,
-                    "security.code_used" => t.used,
-                    "security.codes_changed" => t.codes,
-                    "security.recovered" => t.recovered,
-                    "security.totp" => t.totp,
-                    "security.removed" => t.removed,
-                    "security.passkey_added" => t.added,
-                    "security.passkey_removed" => t.deleted,
-                    "security.passkey_enabled" => t.enabled,
-                    "security.passkey_disabled" => t.disabled,
-                    "security.passkey_renamed" => t.renamed,
-                    _ => t.other,
-                };
+                let event = t.event(action);
                 (t.security, format!("{event}\n\n{}\n{url}", t.protect))
             }
         };
+        (title, body)
+    }
+
+    pub(crate) fn render(self, language: &str) -> (String, String) {
+        let (title, body) = self.parts(text(language));
         let separator = if language.starts_with("zh-") {
             " "
         } else {

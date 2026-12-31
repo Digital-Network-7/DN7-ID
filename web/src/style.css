@@ -281,8 +281,31 @@ body:has(dialog[open]){overflow:hidden}
 .body-copy{margin-bottom:22px;line-height:1.8;color:var(--muted);overflow-wrap:anywhere}
 .body-copy p+.field{margin-top:14px}
 dialog>.end{margin-top:20px}
-.toast{position:fixed;z-index:90;bottom:28px;left:50%;transform:translateX(-50%);max-width:90vw;width:max-content;display:flex;align-items:center;gap:10px;font-size:13px;background:var(--text);color:var(--paper);box-shadow:var(--shadow);padding:12px 20px;border-radius:12px}
-.toast button{color:inherit;text-decoration:underline}
+.toasts{
+  position:fixed;z-index:150;pointer-events:none;
+  top:calc(14px + env(safe-area-inset-top,0px));
+  left:calc(12px + env(safe-area-inset-left,0px));right:calc(12px + env(safe-area-inset-right,0px))
+}
+.toast{
+  display:flex;align-items:center;gap:10px;width:max-content;max-width:min(100%,32rem);margin:0 auto 8px;
+  padding:11px 16px;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);
+  background:var(--paper);color:var(--text);font-size:14px;font-weight:520;line-height:1.5;
+  overflow-wrap:anywhere;animation:toast-in .35s ease-out
+}
+@supports (backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)){
+  .toast{background:color-mix(in srgb,var(--paper) 84%,transparent);
+    -webkit-backdrop-filter:blur(20px) saturate(145%);backdrop-filter:blur(20px) saturate(145%)}
+}
+.toast[data-kind=success]>svg{color:var(--success)}
+.toast[data-kind=info]>svg{color:var(--brand)}
+.toast[data-kind=warning]>svg{color:var(--warning)}
+.toast[data-kind=error]>svg{color:var(--danger)}
+.toast button{pointer-events:auto;flex:none;max-width:42%;margin:-7px 0;padding:7px 2px;color:inherit;text-decoration:underline;text-underline-offset:3px}
+@keyframes toast-in{
+  from{opacity:0;transform:translateY(calc(-100% - 16px))}
+  66%{opacity:1;transform:translateY(3px)}
+  to{opacity:1;transform:translateY(0)}
+}
 
 
 main[data-workspace]:focus{outline:none}

@@ -1,4 +1,3 @@
-use crate::account::fresh;
 use crate::session::Viewer;
 use crate::*;
 use axum::{extract::State as S, routing::post};
@@ -12,36 +11,26 @@ type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 
 async fn start_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    fresh(&s, &h, &me, &v).await?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::Totp, "").await?;
     auth::seed(
         &s,
         "enrol",
-        json!({"id":me.id,"sid":me.sid,"ver":me.auth_version}),
+        json!({"binding":stepup::setup_binding(&s,&h,&me)}),
         me.username,
     )
     .await
 }
 
-fn check_session(ticket: &Value, me: &Viewer) -> Result<()> {
-    if field(ticket, "sid") != me.sid
-        || number(ticket, "ver")? != me.auth_version
-        || number(ticket, "id")? != me.id
-    {
-        return Err(invalid_ticket());
-    }
-    Ok(())
-}
-
 // Lock the account before credentials. Revalidate the original session and
 // account revision after waiting, including during concurrent revocations.
-async fn lock_account(tx: &mut Tx<'_>, me: &Viewer) -> Result<(Option<Uuid>, bool)> {
+pub(super) async fn lock_account(tx: &mut Tx<'_>, me: &Viewer) -> Result<(Option<Uuid>, bool)> {
     appeals::ensure_clear(tx, me.id).await?;
     sqlx::query_as("SELECT se.passkey_id,se.passkey_skipped FROM users u JOIN sessions se ON se.user_id=u.id
-        WHERE u.id=$1 AND u.auth_version=$2 AND se.sid=$3 AND se.expires_at>now()
+        WHERE u.id=$1 AND u.auth_version=$2 AND se.sid=$3 AND se.proof_epoch=$4 AND se.expires_at>now()
           AND se.last_seen>now()-CASE WHEN se.remembered THEN interval '7 days' ELSE interval '30 minutes' END
           AND u.removed_at IS NULL AND u.deleting_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())
         FOR UPDATE OF se")
-        .bind(me.id).bind(me.auth_version).bind(&me.sid).fetch_optional(&mut **tx).await?.ok_or_else(invalid_ticket)
+        .bind(me.id).bind(me.auth_version).bind(&me.sid).bind(me.window.proof_epoch).fetch_optional(&mut **tx).await?.ok_or_else(invalid_ticket)
 }
 
 async fn record(tx: &mut Tx<'_>, me: &Viewer, h: &HeaderMap, action: &str) -> Result<()> {
@@ -69,7 +58,9 @@ async fn finish_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resu
         .lookup("enrol", ticket, false)
         .await?
         .ok_or_else(invalid_ticket)?;
-    check_session(&data, &me)?;
+    if data["binding"] != stepup::setup_binding(&s, &h, &me) {
+        return Err(invalid_ticket());
+    }
     let attempts = s
         .rate("enrol-attempts", ticket, 8, 600)
         .await
@@ -124,7 +115,7 @@ async fn remove_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resu
     if me.owner {
         return Err(conflict("站主必须保留验证器"));
     }
-    fresh(&s, &h, &me, &v).await?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::TotpRemove, "").await?;
     let mut tx = s.pool.begin().await?;
     let (_, signed_out) = lock_account(&mut tx, &me).await?;
     sqlx::query("UPDATE users SET totp=NULL,totp_counter=-1,auth_version=auth_version+1 WHERE id=$1 AND NOT owner RETURNING id")
@@ -180,7 +171,7 @@ async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Jso
     if me.passkeys >= 10 {
         return Err(full());
     }
-    fresh(&s, &h, &me, &v).await?;
+    stepup::require(&s, &h, &me, &v, stepup::Action::PasskeyAdd, "").await?;
     let handle: Uuid =
         sqlx::query_scalar("SELECT handle FROM users WHERE id=$1 AND auth_version=$2")
             .bind(me.id)
@@ -209,7 +200,7 @@ async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Jso
         .ticket(
             "passkey-register",
             &json!({
-                "id":me.id,"sid":me.sid,"ver":me.auth_version,"state":state
+                "binding":stepup::setup_binding(&s,&h,&me),"state":state
             }),
             180,
         )
@@ -221,7 +212,9 @@ async fn finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     let me = s.viewer(&h).await?;
     let label = required(&v, "label", 48)?;
     let data = s.take("passkey-register", field(&v, "ticket")).await?;
-    check_session(&data, &me)?;
+    if data["binding"] != stepup::setup_binding(&s, &h, &me) {
+        return Err(invalid_ticket());
+    }
     let state: PasskeyRegistration = serde_json::from_value(data["state"].clone())?;
     let response: RegisterPublicKeyCredential =
         serde_json::from_value(v["credential"].clone()).map_err(|_| add_failed())?;
@@ -250,22 +243,20 @@ async fn finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     if count >= 10 {
         return Err(full());
     }
-    let inserted = sqlx::query(
+    let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO passkeys(credential,user_id,label,data) VALUES($1,$2,$3,$4)
-        ON CONFLICT(credential) DO NOTHING",
+        ON CONFLICT(credential) DO NOTHING RETURNING id",
     )
     .bind(crypto::enc(key.cred_id()))
     .bind(me.id)
     .bind(label)
     .bind(json!(key))
-    .execute(&mut *tx)
-    .await?;
-    if inserted.rows_affected() != 1 {
-        return Err(duplicate());
-    }
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(duplicate)?;
     changed(&mut tx, &me, &h, "security.passkey_added").await?;
     tx.commit().await?;
-    Ok(ok())
+    Ok(Json(json!({"ok":true,"id":inserted})))
 }
 
 async fn changed(tx: &mut Tx<'_>, me: &Viewer, h: &HeaderMap, action: &str) -> Result<()> {
@@ -279,7 +270,21 @@ async fn changed(tx: &mut Tx<'_>, me: &Viewer, h: &HeaderMap, action: &str) -> R
 async fn update(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let key = Uuid::parse_str(field(&v, "id")).map_err(|_| missing())?;
-    fresh(&s, &h, &me, &v).await?;
+    match (v.get("label"), v.get("skip_second")) {
+        (Some(Value::String(_)), None) | (None, Some(Value::Bool(false))) => {}
+        (None, Some(Value::Bool(true))) => {
+            stepup::require(
+                &s,
+                &h,
+                &me,
+                &v,
+                stepup::Action::PasskeyEnable,
+                field(&v, "id"),
+            )
+            .await?;
+        }
+        _ => return Err(bad("请检查通行密钥设置")),
+    }
     let mut tx = s.pool.begin().await?;
     let (current, skipped) = lock_account(&mut tx, &me).await?;
     let (label, enabled): (String, bool) = sqlx::query_as(
@@ -301,7 +306,7 @@ async fn update(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
                     .bind(next)
                     .execute(&mut *tx)
                     .await?;
-                changed(&mut tx, &me, &h, "security.passkey_renamed").await?;
+                record(&mut tx, &me, &h, "security.passkey_renamed").await?;
             }
         }
         (None, Some(Value::Bool(next))) => {
@@ -335,7 +340,15 @@ async fn update(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
 async fn remove(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
     let key = Uuid::parse_str(field(&v, "id")).map_err(|_| missing())?;
-    fresh(&s, &h, &me, &v).await?;
+    stepup::require(
+        &s,
+        &h,
+        &me,
+        &v,
+        stepup::Action::PasskeyRemove,
+        field(&v, "id"),
+    )
+    .await?;
     let mut tx = s.pool.begin().await?;
     let (current, _) = lock_account(&mut tx, &me).await?;
     let deleted = sqlx::query("DELETE FROM passkeys WHERE user_id=$1 AND id=$2")
@@ -425,6 +438,8 @@ async fn login_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Res
             login: None,
             passkey: Some(key_id),
             skipped: row.get("skip_second"),
+            recent: false,
+            suspicious: false,
         },
     )
     .await

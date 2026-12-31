@@ -85,24 +85,20 @@ function AdminDocs(){
    const timer=setTimeout(()=>setWaiting(false),8000)
    return ()=>clearTimeout(timer)
  },[waiting])
- const [failed,setFailed]=useState(false)
  const url=(globalThis.location?.origin??'')+path
  async function copyLink(){
    try{
      await copy(url)
-     setFailed(false)
      toast(tr('技术文档链接已复制'))
-   }catch{setFailed(true)}
+   }catch{toast(tr('无法复制，请手动复制。'),'error')}
  }
  return <section className="guide-view" aria-label={tr("技术文档")}>
    <button type="button" className="guide-link" onClick={copyLink} aria-label={tr("复制技术文档链接")} title={tr("点击复制技术文档链接")}>
      <code>{url}</code><Copy size={16} aria-hidden="true"/>
    </button>
-   {failed&&<p role="alert">{tr("无法自动复制，请手动选择上方链接复制。")}</p>}
    <iframe title={tr("DN7 ID 技术文档")} src="/docs" referrerPolicy="no-referrer" onError={()=>setWaiting(false)} onLoad={event=>{
      setWaiting(false)
      setPath(publicGuidePath(event.currentTarget.contentDocument?.URL))
-     setFailed(false)
    }}/>
  </section>
 }

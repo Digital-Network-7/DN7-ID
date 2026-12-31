@@ -291,7 +291,7 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
     assert_internal_groups(&f, &drive, &token, json!([])).await;
 
     let events =
-        "SELECT count(*) FROM outbox WHERE kind='access.changed' AND user_id=$1 AND client_id=$2";
+        "SELECT count(*) FROM outbox WHERE kind='groups.changed' AND user_id=$1 AND client_id=$2";
     let count = || {
         sqlx::query_scalar::<_, i64>(events)
             .bind(uid)
@@ -300,7 +300,9 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
     };
     let before = count().await.unwrap();
     dn7_id::jobs::clean(&f.state).await.unwrap();
-    assert_eq!(count().await.unwrap(), before + 1);
+    // The explicit update to an expired deadline already announced this loss.
+    assert!(before > 0);
+    assert_eq!(count().await.unwrap(), before);
     assert_internal_groups(&f, &drive, &token, json!([])).await;
 
     let owner_code = drive.approve(&mut admin, "openid", None).await;
@@ -402,7 +404,7 @@ async fn live_groups_events_only_reach_current_internal_grants() {
         .post("admin/groups/delete", json!({"id":group["id"]}), 200)
         .await;
     let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT client_id,state,payload FROM outbox WHERE kind='access.changed' AND user_id=$1",
+        "SELECT client_id,state,payload FROM outbox WHERE kind='groups.changed' AND user_id=$1",
     )
     .bind(uid)
     .fetch_all(&f.state.pool)
@@ -421,6 +423,14 @@ async fn live_groups_events_only_reach_current_internal_grants() {
             .all(|(id, _, _)| id != &external.id && id != &retired.id)
     );
     assert_eq!(rows.len(), 6);
+    let false_alarms: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox WHERE kind='access.changed' AND user_id=$1",
+    )
+    .bind(uid)
+    .fetch_one(&f.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(false_alarms, 0);
     f.close().await;
 }
 
@@ -1271,4 +1281,277 @@ pub(super) async fn persistent_identity_for_backup(f: &Instance, owner: &mut Bro
     let sub = claims(&token)["sub"].as_str().unwrap().to_owned();
     assert_eq!(site.inspect(f, &token).await["active"], true);
     sub
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn internal_group_directory_requires_only_enabled_internal_credentials() {
+    let (f, mut admin, _, drive, forum) = sites().await;
+    let path = "/api/v1/app/groups";
+    let read = || protocol(&f.router, path, &drive.auth, &[], 200);
+    let groups = read().await;
+    assert_eq!(groups.as_object().unwrap().len(), 1);
+    let rows = groups["items"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["code"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "admin",
+            "developer",
+            "maintenance",
+            "operator",
+            "support",
+            "tester"
+        ]
+    );
+    for r in rows {
+        assert_eq!(r.as_object().unwrap().len(), 3);
+        Uuid::parse_str(r["id"].as_str().unwrap()).unwrap();
+        assert!(r["name"].is_string());
+    }
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants")
+        .fetch_one(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(grants, 0);
+    for auth in ["", "Bearer example", &forum.auth] {
+        let response = protocol(&f.router, path, auth, &[], 401).await;
+        assert_eq!(response["error"], "invalid_client");
+    }
+    let spec = json!({"code":"a-demo","name":"空组"});
+    let old = admin.post("admin/groups", spec.clone(), 200).await;
+    assert_eq!(
+        read().await["items"][0],
+        json!({"code":"a-demo","name":"空组","id":old["id"]})
+    );
+    admin
+        .post(
+            "admin/groups",
+            json!({"id":old["id"],"code":"a-demo","name":"改名称"}),
+            200,
+        )
+        .await;
+    assert_eq!(
+        read().await["items"][0],
+        json!({"code":"a-demo","name":"改名称","id":old["id"]})
+    );
+    let changed = sqlx::query("UPDATE roles SET id=gen_random_uuid() WHERE code='a-demo'")
+        .execute(&f.state.pool)
+        .await;
+    assert!(changed.is_err());
+    admin
+        .post("admin/groups/delete", json!({"id":old["id"]}), 200)
+        .await;
+    assert_eq!(read().await, groups);
+    let new = admin.post("admin/groups", spec, 200).await;
+    assert_ne!(old["id"], new["id"]);
+    assert_eq!(read().await["items"][0]["id"], new["id"]);
+    admin
+        .post(
+            "admin/apps/change",
+            json!({"id":drive.id,"action":"pause"}),
+            200,
+        )
+        .await;
+    protocol(&f.router, path, &drive.auth, &[], 401).await;
+    f.close().await;
+}
+
+async fn take_topics(f: &Instance, app: &Site) -> Vec<String> {
+    let events = protocol(&f.router, "/oauth/events", &app.auth, &[], 200).await;
+    let mut topics = vec![];
+    for row in events["items"].as_array().unwrap() {
+        assert_eq!(row["data"], json!({}));
+        topics.push(row["type"].as_str().unwrap().to_owned());
+        protocol(
+            &f.router,
+            "/oauth/events",
+            &app.auth,
+            &[("event_id", row["id"].as_str().unwrap())],
+            200,
+        )
+        .await;
+    }
+    topics.sort();
+    topics
+}
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn group_events_compare_any_all_and_open_and_handle_expiration() {
+    let (f, mut admin, mut user, open, external) = sites().await;
+    let uid = user.get("session", 200).await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let one = roles::group(&mut admin, "developer").await["id"].clone();
+    let two = roles::group(&mut admin, "tester").await["id"].clone();
+    let mut config = app_config("any");
+    config["app_type"] = json!("internal");
+    config["groups"] = json!([one, two]);
+    config["policy"] = json!("any");
+    let any = Site::register(&mut admin, config).await;
+    let mut config = app_config("all");
+    config["app_type"] = json!("internal");
+    config["groups"] = json!([one, two]);
+    config["policy"] = json!("all");
+    let all = Site::register(&mut admin, config).await;
+    sqlx::query("INSERT INTO grants(user_id,client_id) SELECT $1,id FROM clients")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let group = vec!["groups.changed"];
+    let both = vec!["access.changed", "groups.changed"];
+    for (id, remove, any_changed, all_changed) in [
+        (&one, false, true, false),
+        (&two, false, false, true),
+        (&one, true, false, true),
+        (&two, true, true, false),
+        (&one, false, true, false),
+    ] {
+        admin
+            .post(
+                "admin/groups/member",
+                json!({"id":id,"user_id":uid,"remove":remove}),
+                200,
+            )
+            .await;
+        assert_eq!(take_topics(&f, &open).await, group);
+        assert_eq!(
+            take_topics(&f, &any).await,
+            if any_changed { &both } else { &group }.clone()
+        );
+        assert_eq!(
+            take_topics(&f, &all).await,
+            if all_changed { &both } else { &group }.clone()
+        );
+    }
+    let until = chrono::Utc::now() + chrono::Duration::hours(2);
+    admin
+        .post(
+            "admin/groups/member",
+            json!({"id":one,"user_id":uid,"expires_at":until}),
+            200,
+        )
+        .await;
+    for app in [&open, &any, &all] {
+        assert!(take_topics(&f, app).await.is_empty());
+    }
+    admin
+        .post(
+            "admin/groups",
+            json!({"id":one,"code":"developer","name":"开发者"}),
+            200,
+        )
+        .await;
+    for app in [&open, &any, &all] {
+        assert_eq!(take_topics(&f, app).await, group);
+    }
+    // Both roles expire together. Admission must already be gone before cleanup.
+    sqlx::query("INSERT INTO memberships(role_id,user_id) VALUES($1,$2)")
+        .bind(Uuid::parse_str(two.as_str().unwrap()).unwrap())
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    for app in [&open, &any, &all] {
+        take_topics(&f, app).await;
+    }
+    sqlx::query("UPDATE memberships SET manual_expires_at=now()+interval '100 milliseconds' WHERE user_id=$1").bind(uid).execute(&f.state.pool).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    for app in [&any, &all] {
+        assert!(
+            !f.state
+                .admits(&f.state.client(&app.id).await.unwrap(), uid)
+                .await
+                .unwrap()
+        );
+    }
+    dn7_id::jobs::clean(&f.state).await.unwrap();
+    assert_eq!(take_topics(&f, &open).await, group);
+    for app in [&any, &all] {
+        assert_eq!(take_topics(&f, app).await, both);
+    }
+    dn7_id::jobs::clean(&f.state).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM outbox WHERE client_id=$1 OR (user_id=$2 AND kind IN ('access.changed','groups.changed') AND state<>'sent')").bind(&external.id).bind(uid).fetch_one(&f.state.pool).await.unwrap(),0);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn group_events_noop_and_revoked_grants_drop_pending_notifications() {
+    let (f, mut admin, _, drive, _) = sites().await;
+    sqlx::query("INSERT INTO grants(user_id,client_id) VALUES(10001,$1)")
+        .bind(&drive.id)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let gid = roles::group(&mut admin, "admin").await["id"].clone();
+    for remove in [false, true] {
+        admin
+            .post(
+                "admin/groups/member",
+                json!({"id":gid,"user_id":10001,"source":"manual","remove":remove}),
+                200,
+            )
+            .await;
+    }
+    assert!(take_topics(&f, &drive).await.is_empty());
+    let other = roles::group(&mut admin, "tester").await;
+    admin
+        .post(
+            "admin/groups/member",
+            json!({"id":other["id"],"user_id":10001}),
+            200,
+        )
+        .await;
+    sqlx::query("UPDATE grants SET revoked_at=now() WHERE client_id=$1")
+        .bind(&drive.id)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert!(take_topics(&f, &drive).await.is_empty());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn group_events_ban_expiry_and_deletion_have_independent_topics() {
+    let (f, _, mut user, drive, _) = sites().await;
+    let uid = user.get("session", 200).await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    sqlx::query("INSERT INTO grants(user_id,client_id) VALUES($1,$2)")
+        .bind(uid)
+        .bind(&drive.id)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET banned_until=now()+interval '1 day' WHERE id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(take_topics(&f, &drive).await, ["access.changed"]);
+    // Rescheduling an active ban doesn't revoke admission a second time.
+    sqlx::query("UPDATE users SET banned_until=now()+interval '100 milliseconds' WHERE id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert!(take_topics(&f, &drive).await.is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    dn7_id::jobs::clean(&f.state).await.unwrap();
+    assert_eq!(take_topics(&f, &drive).await, ["access.changed"]);
+    dn7_id::jobs::clean(&f.state).await.unwrap();
+    assert!(take_topics(&f, &drive).await.is_empty());
+    for value in ["now()", "NULL"] {
+        sqlx::query(&format!("UPDATE users SET deleting_at={value} WHERE id=$1"))
+            .bind(uid)
+            .execute(&f.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(take_topics(&f, &drive).await, ["access.changed"]);
+    }
+    f.close().await;
 }

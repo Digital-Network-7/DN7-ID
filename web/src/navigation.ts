@@ -9,7 +9,7 @@ type Link=Pick<HTMLAnchorElement,'href'|'target'|'rel'|'hasAttribute'>
 export function readRoute(url:Pick<Location,'pathname'|'search'>):Route{
   return {path:url.pathname.replace(/\/+$/,'')||'/',search:url.search}
 }
-const account=/^\/account(?:\/(?:overview|profile|security|devices|grants|history|delete))?$/
+const account=/^\/account(?:\/(?:overview|profile|security(?:\/passkeys)?|devices|grants|history|delete))?$/
 const admin=/^\/admin(?:\/(?:overview|users(?:\/[1-9]\d{0,9})?|groups|docs|apps|records|security|risk|audit|settings))?$/
 const tabQuery=/^\?tab=(events|appeals|manual|jobs)$/
 

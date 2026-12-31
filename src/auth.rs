@@ -292,6 +292,8 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
         login: Some(login),
         passkey: None,
         skipped: false,
+        recent: false,
+        suspicious: false,
     };
     after_primary(&s, &h, proof).await
 }
@@ -307,6 +309,10 @@ pub(super) struct Login {
     pub login: Option<String>,
     pub passkey: Option<Uuid>,
     pub skipped: bool,
+    #[serde(default)]
+    pub recent: bool,
+    #[serde(default)]
+    pub suspicious: bool,
 }
 
 impl Login {
@@ -339,7 +345,10 @@ pub(super) async fn after_primary(s: &State, h: &HeaderMap, mut proof: Login) ->
     let suspicious: bool = row.get("suspicious");
     let otp: bool = row.get("otp");
     proof.skipped &= proof.passkey.is_some() && otp && !suspicious;
+    proof.suspicious = suspicious;
+    proof.recent = !suspicious && !otp && proof.login.is_some();
     if suspicious {
+        stepup::restrict(s, id).await?;
         s.audit(
             Some(id),
             "security.login_check",
@@ -388,7 +397,7 @@ async fn pending(s: &State, h: &HeaderMap, kind: &str, ticket: &str) -> Result<(
 
 async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     let ticket = field(&v, "ticket");
-    let (proof, _) = pending(&s, &h, "second", ticket).await?;
+    let (mut proof, _) = pending(&s, &h, "second", ticket).await?;
     let id = proof.id;
     let attempts = s
         .rate("second", &id.to_string(), 8, 300)
@@ -439,6 +448,7 @@ async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Re
         .await?
         .ok_or_else(expired)?;
     tx.commit().await?;
+    proof.recent = code.is_empty() && !proof.suspicious;
     proof.complete(&s, &h).await
 }
 async fn mail_check(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {

@@ -80,7 +80,7 @@ path.blue{stroke:#296499} path.green{stroke:#167367} path.red{stroke:#a04f3d}
 <path fill="none" stroke="#7392ae" class="rail" d="M46 451 V531"/>
 <path fill="none" stroke="#7392ae" class="rail" d="M195 451 V531"/>
 <path fill="none" stroke="#7392ae" class="rail" d="M344 451 V531"/>
-<text fill="#627d94" class="label" x="269.5" y="473" font-size="15" text-anchor="middle">异步通知</text>
+<text fill="#627d94" class="label tech" x="269.5" y="473" font-size="13.4" text-anchor="middle">groups.changed</text>
 <text fill="#627d94" class="label tech" x="269.5" y="492" font-size="13.4" text-anchor="middle">access.changed</text>
 <text fill="#627d94" class="label" x="269.5" y="511" font-size="15" text-anchor="middle">提醒重新鉴权</text>
 <path fill="none" stroke="#7392ae" class="line blue reply" d="M343 521 H196"/>

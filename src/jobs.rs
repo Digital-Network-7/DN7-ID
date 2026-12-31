@@ -69,6 +69,7 @@ pub async fn clean(s: &State) -> Result<usize> {
         "DELETE FROM failed_login_notices WHERE retry_at<=now()",
         "DELETE FROM revoked_sessions WHERE expires_at<=now()",
         "DELETE FROM names WHERE expires_at<=now()",
+        "UPDATE users SET banned_until=NULL,ban_reason=NULL WHERE id IN (SELECT id FROM users WHERE banned_until<=now() ORDER BY banned_until LIMIT 2000 FOR UPDATE SKIP LOCKED) AND banned_until<=now()",
         "DELETE FROM memberships WHERE expires_at<=now()",
         "DELETE FROM audit WHERE id IN(SELECT id FROM audit WHERE at<now()-interval '6 months'-interval '1 day' LIMIT 1000)",
         "DELETE FROM appeals WHERE id IN (SELECT id FROM appeals WHERE handled_at<now()-interval '90 days' LIMIT 2000 FOR UPDATE SKIP LOCKED)",
@@ -116,6 +117,38 @@ enum Delivery {
     Rejected,
 }
 impl Event {
+    fn signed_webhook(
+        &self,
+        send: reqwest::RequestBuilder,
+        data: Value,
+        signing: &[u8],
+        timestamp: i64,
+    ) -> anyhow::Result<reqwest::RequestBuilder> {
+        use hmac::{Hmac, Mac};
+        let body = serde_json::to_vec(&json!({"type":self.kind,"user_id":self.user_id,
+            "at":self.created_at,"id":self.id,"data":data}))?;
+        let timestamp = timestamp.to_string();
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(signing)?;
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(&body);
+        Ok(send
+            .header("content-type", "application/json")
+            .header("x-dn7-signature", hex::encode(mac.finalize().into_bytes()))
+            .header("x-dn7-time", timestamp)
+            .body(body))
+    }
+
+    fn delivery_state(&self, delivery: Option<Delivery>) -> &'static str {
+        match delivery {
+            Some(Delivery::Acknowledged) if self.kind == "account.removed" => "waiting",
+            Some(Delivery::Acknowledged) => "sent",
+            Some(Delivery::Rejected) => "failed",
+            None if self.attempt >= 8 => "failed",
+            None => "queued",
+        }
+    }
+
     // Permanent rejections do not consume the retry budget for other jobs.
     async fn deliver(&self, s: &State) -> anyhow::Result<Delivery> {
         if let Some(client) = &self.client_id {
@@ -126,8 +159,19 @@ impl Event {
                     .bind(client).bind(field(&data,"target")).fetch_optional(&s.pool).await? else { return Ok(Delivery::Rejected); };
                 (address, None)
             } else {
-                sqlx::query_as::<_,(String,Option<String>)>("SELECT webhook,hook_key FROM clients WHERE id=$1 AND enabled AND app_type='internal' AND webhook IS NOT NULL")
-                    .bind(client).fetch_one(&s.pool).await?
+                sqlx::query_as::<_, (String, Option<String>)>(
+                    "SELECT c.webhook,c.hook_key FROM clients c
+                     WHERE c.id=$1 AND c.enabled AND c.app_type='internal' AND c.webhook IS NOT NULL
+                       AND ($2<>'groups.changed' OR EXISTS (
+                           SELECT FROM grants g WHERE g.client_id=c.id AND g.user_id=$3
+                             AND g.revoked_at IS NULL AND g.since<=$4))",
+                )
+                .bind(client)
+                .bind(&self.kind)
+                .bind(self.user_id)
+                .bind(self.created_at)
+                .fetch_one(&s.pool)
+                .await?
             };
             let url = url::Url::parse(&webhook)?;
             let http = crate::outbound::client(&url).await?;
@@ -139,23 +183,12 @@ impl Event {
                     .map_err(|_| anyhow::anyhow!("logout signing failed"))?;
                 send.form(&[("logout_token", token)]).send().await?
             } else {
-                use hmac::{Hmac, Mac};
                 let key =
                     encrypted.ok_or_else(|| anyhow::anyhow!("missing webhook signing key"))?;
                 let signing = s
                     .open(client, &key)
                     .map_err(|_| anyhow::anyhow!("invalid webhook signing key"))?;
-                let body = serde_json::to_vec(&json!({"type":self.kind,"user_id":self.user_id,
-                    "at":self.created_at,"id":self.id,"data":data}))?;
-                let timestamp = Utc::now().timestamp().to_string();
-                let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&signing)?;
-                mac.update(timestamp.as_bytes());
-                mac.update(b".");
-                mac.update(&body);
-                send.header("content-type", "application/json")
-                    .header("x-dn7-signature", hex::encode(mac.finalize().into_bytes()))
-                    .header("x-dn7-time", timestamp)
-                    .body(body)
+                self.signed_webhook(send, data, &signing, Utc::now().timestamp())?
                     .send()
                     .await?
             };
@@ -201,16 +234,7 @@ async fn dispatch(s: &State, event: Event) -> Result<()> {
             .ok()
             .and_then(|r| r.ok())
     };
-    let sent = matches!(delivery, Some(Delivery::Acknowledged));
-    let state = if sent && event.kind == "account.removed" {
-        "waiting"
-    } else if sent {
-        "sent"
-    } else if matches!(delivery, Some(Delivery::Rejected)) || event.attempt >= 8 {
-        "failed"
-    } else {
-        "queued"
-    };
+    let state = event.delivery_state(delivery);
     if state == "failed" {
         tracing::warn!(id=%event.id,kind=%event.kind,"notification delivery stopped");
     }
@@ -320,4 +344,64 @@ pub fn routes() -> Router<State> {
         .route("/admin/jobs", get(report))
         .route("/admin/jobs/run", post(run))
         .route("/admin/jobs/resolve", post(resolve))
+}
+
+#[cfg(test)]
+mod webhook_tests {
+    use super::*;
+    use hmac::{Hmac, Mac};
+
+    fn group_change() -> Event {
+        Event {
+            id: Uuid::parse_str("e4c7d334-9b38-46c5-8677-b7f0386135cf").unwrap(),
+            language: None,
+            client_id: Some("demo".into()),
+            user_id: 10002,
+            kind: "groups.changed".into(),
+            payload: "{}".into(),
+            attempt: 1,
+            created_at: "2025-01-02T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn groups_changed_signs_the_exact_event_body_and_delivery_time() {
+        let event = group_change();
+        let data = serde_json::from_str(&event.payload).unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let send = http.post("https://example.invalid/events");
+        let request = event
+            .signed_webhook(send, data, b"offline-test-key", 1_735_776_123)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().as_str(), "https://example.invalid/events");
+        let headers = request.headers();
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(headers["x-dn7-time"], "1735776123");
+        let body = request.body().unwrap().as_bytes().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap(),
+            json!({"id":"e4c7d334-9b38-46c5-8677-b7f0386135cf","type":"groups.changed",
+                "user_id":10002,"at":"2025-01-02T00:00:00Z","data":{}})
+        );
+        let signature = hex::decode(headers["x-dn7-signature"].as_bytes()).unwrap();
+        let mut verifier = Hmac::<sha2::Sha256>::new_from_slice(b"offline-test-key").unwrap();
+        verifier.update(b"1735776123.");
+        verifier.update(body);
+        verifier.verify_slice(&signature).unwrap();
+    }
+
+    #[test]
+    fn groups_changed_retries_only_transient_failures_within_budget() {
+        let mut event = group_change();
+        assert_eq!(event.delivery_state(Some(Delivery::Rejected)), "failed");
+        assert_eq!(event.delivery_state(None), "queued");
+        event.attempt = 7;
+        assert_eq!(event.delivery_state(None), "queued");
+        event.attempt = 8;
+        assert_eq!(event.delivery_state(None), "failed");
+        assert_eq!(event.delivery_state(Some(Delivery::Acknowledged)), "sent");
+    }
 }

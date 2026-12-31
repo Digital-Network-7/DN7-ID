@@ -11,7 +11,10 @@ const descriptions:Record<Endpoint,string>={
   token:'查看令牌响应格式。以 mock_ 开头的值都是占位符，无法用于换码、认证或续期。',
   id_token:'只返回解码后的示例声明。没有签名，不能用于验签或建立会话。',
   introspect:'检查 active 标志与失效分支。仅在 active 为 true 且身份和权限均匹配时继续。',
-  revoke:'成功返回 HTTP 200 和空响应体。不会撤销任何真实令牌。'
+  revoke:'成功返回 HTTP 200 和空响应体。不会撤销任何真实令牌。',
+  groups:'模拟 GET /api/v1/app/groups，按 code 排序返回全部身份组，包括示例用户未加入的组。无需用户授权范围。',
+  access:'模拟 GET /api/v1/app/users/{id}/access。允许和拒绝均返回 HTTP 200，请按 allowed 布尔值判断。无需提交用户 ID 或令牌。',
+  events:'模拟 GET /oauth/events，返回 groups.changed 和 access.changed 两条固定事件。不会读取或确认真实事件。'
 }
 
 export function Example({title,value}:{title:string;value:string}){
@@ -54,7 +57,8 @@ export function Demo({origin,type}:{origin:string;type:AppType}){
       <div className="doc-fields">
         <label className="field">模拟接口
           <Select value={endpoint} disabled={busy} onChange={e=>{choose(e.target.value as Endpoint);select('success');clear()}}>
-            {Object.entries(endpoints).map(([key,label])=><option value={key} key={key}>{label} · {key}</option>)}
+            {(Object.keys(endpoints) as Endpoint[]).filter(key=>scenarios(type,key).length>0)
+              .map(key=><option value={key} key={key}>{endpoints[key]} · {key}</option>)}
           </Select>
         </label>
         <label className="field">响应场景
@@ -92,9 +96,9 @@ export function Demo({origin,type}:{origin:string;type:AppType}){
       <p>匿名 GET 请求可跨域读取。只传下表参数，响应头始终标记 <code>X-DN7-Mock: true</code>。请勿携带 Authorization。模拟 401 省略 <code>WWW-Authenticate</code>，避免弹出密码框。按 HTTP 状态与 JSON 字段处理错误。示例中的签发方使用保留域名 <code>id.example.invalid</code>。</p>
       <dl>
         <dt>app_type</dt><dd>选择 internal 或 authorized，默认 authorized。</dd>
-        <dt>endpoint</dt><dd>默认 userinfo。也可选 callback、token、id_token、introspect 或 revoke。</dd>
+        <dt>endpoint</dt><dd>默认 userinfo。也可选 callback、token、id_token、introspect 或 revoke。{type==='internal'&&'内部应用还可选 groups、access 和 events。'}</dd>
         <dt>scenario</dt><dd>默认 success。可选值随上方接口变化，选择场景后即可复制准确请求。</dd>
-        <dt>scope</dt><dd>用空格分隔。默认 openid profile，必须包含 openid。参数重复、超出范围或组合不支持时返回 HTTP 400。</dd>
+        <dt>scope</dt><dd>{type==='internal'&&'groups、access 和 events 无需此参数。其余接口的范围'}用空格分隔。默认 openid profile，必须包含 openid。参数重复、超出范围或组合不支持时返回 HTTP 400。</dd>
       </dl>
       <p>模拟接口只用于调试响应解析和页面分支。测试浏览器跳转、PKCE 交换、JWT 验签或真实退出时，使用单独登记的开发应用。</p>
     </details>

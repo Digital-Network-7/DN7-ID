@@ -61,7 +61,7 @@ export function ApplicationQuestion({apps,selected,change}:{apps:Choices;selecte
 }
 function Return(){return <div className="auth-links"><a href="/"><ArrowLeft size={14}/>{tr("返回登录")}</a></div>}
 function NewAppeal(){
-  const {session}=useDN7()
+  const {session,toast}=useDN7()
   const [verified,setVerified]=useState<string>()
   const [step,setStep]=useState(0)
   const [ticket,setTicket]=useState('')
@@ -82,6 +82,7 @@ function NewAppeal(){
             try{
               const r=await api('auth/appeal/start',{login:v.login,contact:v.contact,human_ticket:check.ticket})
               setVerified(r.email_ticket)
+              toast(tr('验证码已加入发送队列'),'info')
             }catch(e){void check.reset();throw e}
           }else{
             const r=await api('auth/appeal/confirm',{email_ticket:verified,email_code:v.email_code}).catch(e=>{

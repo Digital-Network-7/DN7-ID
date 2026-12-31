@@ -24,7 +24,7 @@ function render(path:string){
 
 test('the same navigation links serve profile, legacy profile, deletion and management subpages',()=>{
   const click={button:0,defaultPrevented:false,metaKey:false,ctrlKey:false,shiftKey:false,altKey:false}
-  for(const url of ['/account/','/account/profile','/account/security','/account/delete','/account/history',
+  for(const url of ['/account/','/account/profile','/account/security','/account/security/passkeys','/account/delete','/account/history',
     '/admin/','/admin/security?tab=manual','/admin/security?tab=jobs','/admin/apps','/admin/users/10001']){
     const markup=render(url)
     assert.match(markup,/<main[^>]+data-workspace/)
@@ -37,6 +37,10 @@ test('the same navigation links serve profile, legacy profile, deletion and mana
   const security=render('/account/security')
   assert.match(security,/href="\/account\/delete"/)
   assert.match(security,/href="\/account\/security" aria-current="page"/)
+  const passkeys=render('/account/security/passkeys')
+  assert.match(passkeys,/href="\/account\/security" aria-current="page"/)
+  assert.match(passkeys,/<h1>[^<]*通行密钥[^<]*<\/h1>/)
+  assert.doesNotMatch(passkeys,/账号被盗|注销账号/)
   const task=renderToStaticMarkup(h(Setting,{title:'通知投递',href:'/admin/security?tab=jobs'}))
   assert.match(task,/<a [^>]*href="\/admin\/security\?tab=jobs"/)
   assert.doesNotMatch(task,/<button/)

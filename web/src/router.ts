@@ -21,7 +21,12 @@ export function useWorkspace(first:Route,signedIn:boolean,check:Check,accept:(se
     const main=document.querySelector<HTMLElement>('main[data-workspace]')
     if(main&&!document.querySelector('dialog[open]')){
       main.focus({preventScroll:true})
-      if(page.move==='push')main.querySelector('.tabs [aria-current="page"]')?.scrollIntoView({block:'nearest',inline:'nearest'})
+      // A bottom tab bar is already visible. Only reveal tabs inside a scrolling strip.
+      if(page.move==='push'){
+        const tabs=main.querySelector('.tabs')
+        if(tabs&&tabs.scrollWidth>tabs.clientWidth)
+          tabs.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest',inline:'nearest'})
+      }
     }
   },[page])
   useLayoutEffect(()=>{

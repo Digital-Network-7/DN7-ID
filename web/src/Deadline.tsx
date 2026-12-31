@@ -3,11 +3,11 @@ import {useMemo,useState} from 'react'
 import {Notice} from './ui'
 import {Select} from './Select'
 
-export function Deadline({title,hint}:{title:string;hint:string}){
+export function Deadline({title,hint,required=false}:{title:string;hint:string;required?:boolean}){
   const [value,set]=useState('')
   const options=useMemo(()=>localInstants(value,timeZone),[value,timeZone])
   return <label className="field">{title} · {timeZone}
-    <input type="datetime-local" name="until" value={value} onChange={e=>set(e.target.value)}/>
+    <input type="datetime-local" name="until" required={required} value={value} onChange={e=>set(e.target.value)}/>
     {value&&!options.length?<Notice>{tr("当前时区没有这个时刻，请选择其他时间。")}</Notice>:<small>{hint}</small>}
     {options.length>1&&<Select key={value} name="instant" defaultValue="" required>
       <option value="" disabled>{tr("这个时间出现两次，请明确选择。")}</option>

@@ -60,8 +60,9 @@ async fn anonymous_samples_keep_data_public_and_separate() {
     assert_eq!(internal["sub"], "10002");
     assert_eq!(internal["id"], 10002);
     assert!(internal["groups"].is_array());
+    assert_eq!(internal["is_system_admin"], false);
     for flag in ["super_admin", "admin"] {
-        assert_eq!(internal[flag], false);
+        assert!(internal.get(flag).is_none());
         assert!(site.get(flag).is_none());
     }
     assert!(internal.get("email").is_none());
@@ -93,7 +94,7 @@ async fn anonymous_samples_keep_data_public_and_separate() {
             (mode == "internal").then_some(&internal["groups"])
         );
         assert!(payload.get("groups").is_none());
-        for flag in ["admin", "super_admin"] {
+        for flag in ["admin", "super_admin", "is_system_admin"] {
             assert!(payload.get(flag).is_none());
             assert_eq!(
                 inspected.get(flag),

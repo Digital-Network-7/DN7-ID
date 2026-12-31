@@ -15,7 +15,7 @@ import {Appeal} from './Appeal'
 type Mode='setup'|'register'|'login'|'forgot'|'appeal'|'reset'|'mail_check'|'second'|'restore'
 const titles=():Record<Mode,[string,string,string]>=>({
  login:[tr('登录 DN7 ID'),tr('使用你的第七网络账号继续'),tr('登录')],
- setup:[tr('初始化账号'),tr('请使用部署时生成的初始化凭据完成站主注册。'),tr('绑定验证器')],
+ setup:[tr('初始化账号'),tr('请使用部署时生成的初始化凭据完成首位系统管理员的注册。'),tr('绑定验证器')],
  register:[tr('创建 DN7 ID'),tr('使用同一个账号登录，访问权限由各应用的准入规则决定。'),tr('创建账号')],
  forgot:[tr('找回密码'),tr('输入登录名，若已绑定邮箱，我们将发送重置链接。'),tr('发送重置链接')],
  appeal:[tr('账号申诉'),tr('无法使用原邮箱或验证设备时，可提交人工审核。'),tr('提交申诉')],
@@ -357,7 +357,7 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
           case 'login': completed(await api('auth/login',data));return
           case 'forgot':{
             const r=await api('auth/forgot',data)
-            setDone(r.mail?tr('若账号已绑定可用邮箱，重置链接将发送到该邮箱。请在 15 分钟内使用。'):tr('邮件服务尚未配置，请联系站主。'))
+            setDone(r.mail?tr('若账号已绑定可用邮箱，重置链接将发送到该邮箱。请在 15 分钟内使用。'):tr('邮件服务尚未配置，请联系系统管理员。'))
             return
           }
           case 'reset':{
@@ -400,7 +400,7 @@ export function Auth({next,app,hint,cancel,cancelError}:{next?:string;app?:Row;h
       {setup&&mode==='register'&&<QR data={setup}/>}
       <AuthFields mode={mode} setup={!!setup} mail={session.mail} requiredEmail={needsMail} lockedEmail={!!mailStep} remembered={session.hint||''}/>
       {verifyAction&&<HumanCheck check={check}/>}
-      {needsMail&&!session.mail&&<Notice>{tr("当前需要邮箱验证，邮件服务暂不可用，请联系站主。")}</Notice>}
+      {needsMail&&!session.mail&&<Notice>{tr("当前需要邮箱验证，邮件服务暂不可用，请联系系统管理员。")}</Notice>}
       {needsMail&&session.mail&&(mailStep?<div className="stack mail-check">
         <OTP name="email_code" label={tr("邮箱验证码")}/>
         <div className="between"><small>{tr("5 分钟内有效")}</small>

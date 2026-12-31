@@ -241,7 +241,7 @@ function Security({user:u}:{user:User}){
    <div className="card">
      <Setting title={tr("验证器")} icon={<Fingerprint/>} description={u.totp_enabled?tr('使用验证器的动态验证码'):tr('通过验证器应用生成 6 位验证码')}
        go={()=>open('totp/start')} action={u.totp_enabled?tr('更换'):tr('设置')}
-       onRemove={u.totp_enabled&&!u.owner?()=>open('remove',{id:'totp'}):undefined}/>
+       onRemove={u.totp_enabled&&!u.owner&&!u.operator?()=>open('remove',{id:'totp'}):undefined}/>
      <Passkeys key={String(u.totp_enabled)+'-'+String(!!codes)} user={u}/>
      {u.totp_enabled&&<RecoverySetting key={codes?'new':'saved'}/>}
    </div>
@@ -310,7 +310,7 @@ export function Association({app,revoke}:{app:Row;revoke:(scope:string)=>void}){
  return <div className="card association">
    <Setting icon={<LayoutGrid/>} title={app.product+' · '+app.name} description={tr('关联于 ')+date(app.since,true)}
      action={<span className={'badge '+(app.active?'success':'')}>{app.active?tr('已关联'):tr('已暂停')}</span>}/>
-   {internal?<Setting title={tr("基础账号信息")} description={tr("数字 ID、用户名、昵称、头像、邮箱验证状态、二次验证状态、全部有效身份组，以及是否为站主或管理员")} action={tr("统一提供")}/>:
+   {internal?<Setting title={tr("基础账号信息")} description={tr("数字 ID、用户名、昵称、头像、邮箱验证状态、二次验证状态、全部有效身份组，以及是否为系统管理员")} action={tr("统一提供")}/>:
     <Setting title={tr("站点标识")} description={tr("用于识别本网站的账号")} action={tr("登录必需")}/>}
    {approved.map(k=><Setting key={k} title={grantLabels[k]} action={internal?tr('按需提供'):app.required_scopes?.includes(k)?tr('登录必需'):
      <button className="text-btn negative" onClick={()=>revoke(k)}>{tr("撤销此项")}</button>}/>)}
@@ -417,7 +417,7 @@ function Delete({user:u}:{user:User}){
  <div className="card padded stack">
    <p>{tr("提交后，")}{tr(allDevicesNotice)}{tr("你有 15 天时间重新验证身份并撤销申请，期间账号暂停使用。")}</p>
    <p>{tr("期满后账号资料会被清理。内部应用会收到注销通知，授权应用由管理员跟进处理。数字 ID 永不回收，原用户名保留 90 天。邮箱解除绑定后可重新注册。")}</p>
-   {u.owner?<Notice>{tr("你是唯一的超级管理员，请先在管理后台移交权限或办理服务关闭。")}</Notice>:
+   {u.owner||u.operator?<Notice>{tr("请先解除管理员身份")}</Notice>:
    <form className="stack" onSubmit={e=>{e.preventDefault()
      void action.run(async()=>{
        const proof=await verify('delete')

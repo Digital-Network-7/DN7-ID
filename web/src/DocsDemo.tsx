@@ -13,7 +13,7 @@ const descriptions:Record<Endpoint,string>={
   id_token:'只返回解码后的示例声明。没有签名，不能用于验签或建立会话。',
   introspect:'检查 active 标志与失效分支。仅在 active 为 true 且身份和权限均匹配时继续。',
   revoke:'成功返回 HTTP 200 和空响应体。不会撤销任何真实令牌。',
-  groups:'模拟 GET /api/v1/app/groups，按 UUID 升序返回全部身份组，包括示例用户未加入的组。每项仅含 id 和 name，请按 id 绑定。无需用户授权范围。',
+  groups:'模拟 GET /api/v1/app/groups，按系统管理员、DN7-ID 管理员、自定义组的顺序返回全部身份组，包括示例用户未加入的组。每项仅含 id 和 name，请按 id 绑定。无需用户授权范围。',
   access:'模拟 GET /api/v1/app/users/{id}/access。允许和拒绝均返回 HTTP 200，请按 allowed 布尔值判断。无需提交用户 ID 或令牌。',
   events:'模拟 GET /oauth/events，返回 groups.changed 和 access.changed 两条固定事件。不会读取或确认真实事件。'
 }
@@ -33,7 +33,7 @@ export function Demo({origin,type}:{origin:string;type:AppType}){
   const [busy,wait]=useState(false)
   const [error,fail]=useState('')
   const cases=scenarios(type,endpoint)
-  const hasScopes=['success','admin','super_admin'].includes(scenario)&&['token','userinfo','introspect'].includes(endpoint)
+  const hasScopes=['success','operator','system_admin'].includes(scenario)&&['token','userinfo','introspect'].includes(endpoint)
   const optional=type==='authorized'?personalScopes:
     endpoint==='userinfo'?['email','registered']:['email','registered','profile.write','contacts.read']
   const path=mockPath(type,endpoint,scenario,hasScopes?optional.filter(k=>extra.includes(k)):[])
@@ -81,7 +81,7 @@ export function Demo({origin,type}:{origin:string;type:AppType}){
       </fieldset>}
       {scenario==='debug'&&<p>调试凭据只允许 <code>openid profile groups</code>，退出时撤销本端令牌并清除本地会话。</p>}
       {type==='internal'&&['userinfo','introspect'].includes(endpoint)&&hasScopes&&
-        <p>选择成功、管理员或超级管理员场景，对比同一账号的 <code>admin</code>、<code>super_admin</code> 和 <code>groups</code>。业务权限由应用判断。</p>}
+        <p>选择普通用户、DN7-ID 管理员或系统管理员，比较 <code>is_system_admin</code> 和 <code>groups</code>。各应用按业务规则核验身份组 UUID。</p>}
       <p>{descriptions[endpoint]}</p>
       <Example title="可直接运行的请求" value={"curl -i '"+url+"'"}/>
       <div className="doc-run"><button disabled={busy} type="submit" className="primary">{busy?<Spinner/>:<Play/>}{busy?'请求中…':'发送测试请求'}</button>
@@ -101,7 +101,7 @@ export function Demo({origin,type}:{origin:string;type:AppType}){
       <dl>
         <dt>app_type</dt><dd>选择 internal 或 authorized，默认 authorized。</dd>
         <dt>endpoint</dt><dd>默认 userinfo。也可选 callback、token、id_token、introspect 或 revoke。{type==='internal'&&'内部应用还可选 groups、access 和 events。'}</dd>
-        <dt>scenario</dt><dd>默认 success。{type==='internal'&&'userinfo 和 introspect 支持 admin、super_admin 场景。这两个接口和 token 还支持 debug 场景。'}可选值随上方接口变化，选择场景后即可复制准确请求。</dd>
+        <dt>scenario</dt><dd>默认 success。{type==='internal'&&'userinfo 和 introspect 支持 operator、system_admin 场景。这两个接口和 token 还支持 debug 场景。'}可选值随上方接口变化，选择场景后即可复制准确请求。</dd>
         <dt>scope</dt><dd>{type==='internal'&&'groups、access 和 events 无需此参数。其余接口的范围'}用空格分隔。默认 openid profile，必须包含 openid。参数重复、超出范围或组合不支持时返回 HTTP 400。</dd>
       </dl>
       <p>模拟接口只用于调试响应解析和页面分支。{type==='internal'?'使用本地调试凭据测试浏览器跳转、PKCE 交换和 JWT 验签。统一退出与通知需正式凭据。':'验证真实登录流程时，请单独登记授权应用。'}</p>

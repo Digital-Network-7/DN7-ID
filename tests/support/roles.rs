@@ -69,6 +69,70 @@ async fn upgrade_removes_only_original_unused_groups() {
     .await
     .unwrap();
     assert!(uuid_only);
+
+    // An overlapping manual deadline must not resurface when the owner steps down.
+    sqlx::raw_sql(
+        "UPDATE memberships SET manual=true,manual_expires_at=now()+interval '2 hours';
+         INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner,totp)
+             VALUES(10555,'next','接任者','fixture','1','1',false,'fixture');
+         INSERT INTO memberships(role_id,user_id,manual_expires_at)
+             SELECT id,10555,now()+interval '1 hour' FROM roles WHERE builtin;",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let migration = migrations.iter().find(|m| m.version == 25).unwrap();
+    sqlx::raw_sql(&migration.sql)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let deadline: bool = sqlx::query_scalar(
+        "SELECT expires_at=now()+interval '1 hour' FROM memberships WHERE user_id=10555",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(deadline);
+    sqlx::raw_sql(
+        "UPDATE users SET owner=false WHERE id=10001;
+         UPDATE users SET owner=true WHERE id=10555;",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let kept: bool = sqlx::query_scalar(
+        "SELECT count(*)=3
+            AND count(*) FILTER (WHERE r.builtin AND m.expires_at IS NULL)=2
+            AND count(*) FILTER (WHERE NOT r.builtin AND m.user_id=10001 AND m.expires_at=now()+interval '2 hours')=1
+         FROM memberships m JOIN roles r ON r.id=m.role_id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(kept);
+
+    // DN7 ID administrators cannot be inferred from a legacy application group.
+    let migration = migrations.iter().find(|m| m.version == 26).unwrap();
+    sqlx::raw_sql(&migration.sql)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let kept: bool = sqlx::query_scalar(
+        "SELECT
+         (SELECT count(*)=2 FROM roles WHERE builtin)
+         AND NOT dn7_protected(10001) AND dn7_protected(10555)
+         AND NOT dn7_operator(10001) AND NOT dn7_operator(10555)
+         AND (SELECT count(*)=2 FROM memberships m JOIN roles r ON r.id=m.role_id
+              JOIN expected e ON e.id=r.id WHERE e.code='admin' AND NOT r.builtin)
+         AND (SELECT count(*)=1 FROM memberships m JOIN roles r ON r.id=m.role_id
+              WHERE r.builtin AND r.name='系统管理员' AND m.user_id=10555 AND m.expires_at IS NULL)
+         AND (SELECT role_id FROM client_roles WHERE client_id='legacy')=
+             (SELECT id FROM expected WHERE code='operator')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(kept);
     tx.rollback().await.unwrap();
     f.close().await;
 }
@@ -79,8 +143,23 @@ async fn uuid_groups_are_server_assigned_and_have_no_editable_alias() {
     let f = Instance::start().await;
     let mut admin = f.owner().await;
     let before = admin.get("admin/groups", 200).await;
-    assert_eq!(before["items"].as_array().unwrap().len(), 1);
-    assert_eq!(before["items"][0]["name"], "管理员");
+    assert_eq!(before["items"].as_array().unwrap().len(), 2);
+    assert_eq!(before["items"][0]["name"], "系统管理员");
+    assert_eq!(before["items"][1]["name"], "DN7-ID 管理员");
+    assert_eq!(before["items"][1]["builtin"], true);
+    assert_eq!(before["items"][1]["members"], 0);
+    for group in before["items"].as_array().unwrap() {
+        admin
+            .post(
+                "admin/groups",
+                json!({"id":group["id"],"name":"只能查看"}),
+                409,
+            )
+            .await;
+        admin
+            .post("admin/groups/delete", json!({"id":group["id"]}), 409)
+            .await;
+    }
     assert_eq!(before["items"][0]["builtin"], true);
     assert!(before["items"][0].get("code").is_none());
 
@@ -104,9 +183,9 @@ async fn uuid_groups_are_server_assigned_and_have_no_editable_alias() {
         )
         .await;
     let after = admin.get("admin/groups", 200).await;
-    assert_eq!(after["items"].as_array().unwrap().len(), 2);
-    assert_eq!(after["items"][1]["name"], "设计团队");
-    assert!(after["items"][1].get("code").is_none());
+    assert_eq!(after["items"].as_array().unwrap().len(), 3);
+    assert_eq!(after["items"][2]["name"], "设计团队");
+    assert!(after["items"][2].get("code").is_none());
     admin
         .post("admin/groups/delete", json!({"id":id}), 200)
         .await;
@@ -119,7 +198,7 @@ async fn uuid_groups_are_server_assigned_and_have_no_editable_alias() {
         .await;
     assert_ne!(id, next["id"]);
     assert_eq!(
-        admin.get("admin/groups", 200).await["items"][1]["builtin"],
+        admin.get("admin/groups", 200).await["items"][2]["builtin"],
         false
     );
     f.close().await;
@@ -156,7 +235,7 @@ pub(super) async fn create(owner: &mut Browser, name: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn builtins_and_manual_grants_do_not_override_owner_membership() {
+async fn the_last_system_admin_is_protected_and_can_still_manage_custom_roles() {
     let f = Instance::start().await;
     let mut owner = f.owner().await;
     let admin = administrator(&mut owner).await;
@@ -172,45 +251,52 @@ async fn builtins_and_manual_grants_do_not_override_owner_membership() {
     assert_eq!(admin["members"], 1);
     let initial = owner.get(&path, 200).await;
     assert_eq!(initial["items"][0]["id"], 10001);
-    assert_eq!(initial["items"][0]["automatic"], true);
-    assert_eq!(initial["items"][0]["manual"], false);
-    owner
-        .post(
-            "admin/groups/member",
-            json!({"id":id,"user_id":10001,"remove":true}),
-            409,
-        )
-        .await;
+    let current = &initial["items"][0];
+    assert_eq!(current["locked"], true);
+    assert!(current["expires_at"].is_null());
+    for key in ["automatic", "manual", "manual_expires_at"] {
+        assert!(current.get(key).is_none());
+    }
+
+    for sql in [
+        "DELETE FROM memberships WHERE user_id=10001",
+        "UPDATE memberships SET expires_at=now()+interval '1 hour' WHERE user_id=10001",
+        "UPDATE users SET owner=false WHERE id=10001",
+        "UPDATE users SET banned_until=now()+interval '1 hour' WHERE id=10001",
+        "UPDATE users SET removed_at=now() WHERE id=10001",
+        "UPDATE users SET totp=NULL WHERE id=10001",
+        "DELETE FROM users WHERE id=10001",
+    ] {
+        let blocked = sqlx::query(sql).execute(&f.state.pool).await.unwrap_err();
+        assert!(
+            blocked.as_database_error().unwrap().is_check_violation(),
+            "{sql}"
+        );
+    }
+    assert_eq!(owner.get(&path, 200).await, initial);
+    let developer = create(&mut owner, "开发人员").await;
     let expiry = chrono::Utc::now() + chrono::Duration::hours(1);
     owner
         .post(
             "admin/groups/member",
-            json!({"id":id,"user_id":10001,"expires_at":expiry}),
-            409,
-        )
-        .await;
-    owner
-        .post(
-            "admin/groups/member",
-            json!({"id":id,"source":"manual","user_id":10001,"expires_at":expiry}),
+            json!({"id":developer["id"],"user_id":10001,"expires_at":expiry}),
             200,
         )
         .await;
-    let both = owner.get(&path, 200).await;
-    assert_eq!(both["items"].as_array().unwrap().len(), 1);
-    assert_eq!(both["items"][0]["manual"], true);
-    assert_eq!(both["items"][0]["automatic"], true);
-    assert!(both["items"][0]["expires_at"].is_null());
-    assert!(both["items"][0]["manual_expires_at"].is_string());
-    owner
-        .post(
-            "admin/groups/member",
-            json!({"id":id,"source":"manual","user_id":10001,"remove":true}),
+    let other = owner
+        .get(
+            &format!("admin/groups/{}", developer["id"].as_str().unwrap()),
             200,
         )
         .await;
-    assert_eq!(owner.get(&path, 200).await, initial);
-    let developer = create(&mut owner, "开发人员").await;
+    assert_eq!(other["items"][0]["locked"], false);
+    owner
+        .post(
+            "admin/groups/member",
+            json!({"id":developer["id"],"user_id":10001,"remove":true}),
+            200,
+        )
+        .await;
     owner
         .post(
             "admin/groups",
@@ -230,89 +316,67 @@ async fn builtins_and_manual_grants_do_not_override_owner_membership() {
             .as_array()
             .unwrap()
             .len(),
-        1
+        2
     );
     f.close().await;
 }
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn owner_access_follows_transfer_and_expired_manual_grant() {
+async fn simultaneous_admin_removal_leaves_one_owner_and_both_keep_custom_roles() {
     let f = Instance::start().await;
     let mut owner = f.owner().await;
+    let custom = create(&mut owner, "项目成员").await;
     let mut person = f.browser();
     let uid = person
         .post("auth/register", registration("OtherUser"), 200)
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let admin = administrator(&mut owner).await;
-    let app=owner.post("admin/apps",json!({"app_type":"internal","product":"DN7","name":"管理员工具","groups":[admin["id"]],
-        "enabled":true,"policy":"any","home":"https://app.example.org/","callbacks":["https://app.example.org/end"]}),200).await;
+    sqlx::query("INSERT INTO memberships(role_id,user_id) VALUES($1,$2),($1,10001)")
+        .bind(Uuid::parse_str(custom["id"].as_str().unwrap()).unwrap())
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    let app=owner.post("admin/apps",json!({"app_type":"internal","product":"DN7","name":"管理员工具",
+        "enabled":true,"policy":"open","home":"https://app.example.org/","callbacks":["https://app.example.org/end"]}),200).await;
     let cid = app["id"].as_str().unwrap();
-    let client = f.state.client(cid).await.unwrap();
-    assert!(f.state.admits(&client, 10001).await.unwrap());
-    assert!(f.state.admits(&client, uid).await.unwrap());
-    owner
-        .post(
-            "admin/groups/member",
-            json!({"id":admin["id"],"source":"manual","user_id":10001}),
-            200,
-        )
-        .await;
-    sqlx::query(
-        "UPDATE memberships SET manual_expires_at=now()-interval '1 second' WHERE user_id=10001",
-    )
-    .execute(&f.state.pool)
-    .await
-    .unwrap();
-    let preview = owner.get("admin/users/transfer", 200).await;
-    assert_eq!(preview["manual"], false);
-    assert_eq!(preview["apps"], json!([]));
-    assert!(f.state.admits(&client, 10001).await.unwrap());
     sqlx::query("INSERT INTO grants(user_id,client_id) VALUES(10001,$1),($2,$1)")
         .bind(cid)
         .bind(uid)
         .execute(&f.state.pool)
         .await
         .unwrap();
-    let mut tx = f.state.pool.begin().await.unwrap();
-    sqlx::query("UPDATE users SET owner=false WHERE id=10001")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
     sqlx::query("UPDATE users SET owner=true,totp='fixture' WHERE id=$1")
         .bind(uid)
-        .execute(&mut *tx)
+        .execute(&f.state.pool)
         .await
         .unwrap();
-    tx.commit().await.unwrap();
-    assert!(f.state.admits(&client, 10001).await.unwrap());
-    assert!(f.state.admits(&client, uid).await.unwrap());
-    let notified: Vec<i64> = sqlx::query_scalar(
-        "SELECT user_id FROM outbox WHERE kind='groups.changed' AND client_id=$1 ORDER BY user_id",
-    )
-    .bind(cid)
-    .fetch_all(&f.state.pool)
-    .await
-    .unwrap();
-    assert_eq!(notified, vec![10001, uid]);
-    let mut tx = f.state.pool.begin().await.unwrap();
-    sqlx::query("UPDATE users SET owner=false WHERE id=$1")
-        .bind(uid)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE users SET owner=true WHERE id=10001")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    assert!(f.state.admits(&client, uid).await.unwrap());
-    assert!(f.state.admits(&client, 10001).await.unwrap());
-    let retained: bool = sqlx::query_scalar("SELECT automatic AND manual AND manual_expires_at<=now() AND expires_at IS NULL FROM memberships WHERE user_id=10001")
+
+    let leave = |id: i64| {
+        sqlx::query("UPDATE users SET owner=false WHERE id=$1")
+            .bind(id)
+            .execute(&f.state.pool)
+    };
+    let (a, b) = tokio::join!(leave(10001), leave(uid));
+    assert_ne!(a.is_ok(), b.is_ok());
+    let removed = if a.is_ok() { 10001 } else { uid };
+    let blocked = a.err().or(b.err()).unwrap();
+    assert!(blocked.as_database_error().unwrap().is_check_violation());
+    let status:bool=sqlx::query_scalar(
+        "SELECT (SELECT count(*)=1 FROM users WHERE owner) AND
+            (SELECT count(*)=1 FROM memberships m JOIN roles r ON r.id=m.role_id
+                JOIN users u ON u.id=m.user_id WHERE r.builtin AND u.owner)
+            AND (SELECT count(*)=2 FROM memberships m JOIN roles r ON r.id=m.role_id WHERE NOT r.builtin)")
         .fetch_one(&f.state.pool).await.unwrap();
-    assert!(retained);
+    assert!(status);
+    let notices: Vec<(i64,String)>=sqlx::query_as(
+        "SELECT user_id,kind FROM outbox WHERE client_id=$1 AND kind IN ('groups.changed','access.changed') ORDER BY user_id")
+        .bind(cid).fetch_all(&f.state.pool).await.unwrap();
+    assert_eq!(notices.len(), 2);
+    assert!(notices.iter().all(|(_, kind)| kind == "groups.changed"));
+    assert_eq!(notices.iter().map(|v| v.0).sum::<i64>(), uid + removed);
     f.close().await;
 }
 
@@ -386,5 +450,77 @@ async fn upgrade_keeps_links_skips_custom_roles_and_stops_on_reserved_names() {
         .unwrap();
     assert!(restored);
     tx.rollback().await.unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn both_builtin_grants_require_renewed_verification_and_clear_recovery_state() {
+    let f = Instance::start().await;
+    let (mut admin, otp) = f.enrolled_owner().await;
+    let mut user = f.browser();
+    let uid = user
+        .post("auth/register", registration("StaffReady"), 200)
+        .await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let _ = passkey_tests::enrol(&mut user).await;
+    let groups = admin.get("admin/groups", 200).await;
+    sqlx::query("INSERT INTO appeals(login,user_id,contact,reason,state) VALUES('StaffReady',$1,'test@example.org','fixture','disputed')")
+        .bind(uid).execute(&f.state.pool).await.unwrap();
+    for group in groups["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["builtin"] == true)
+    {
+        let mut request = json!({"id":group["id"],"user_id":uid,"password":PASSWORD});
+        admin
+            .post("admin/groups/member", request.clone(), 400)
+            .await;
+        request["reason"] = json!("试用授权");
+        admin
+            .post("admin/groups/member", request.clone(), 401)
+            .await;
+        request["otp"] = json!(passkey_tests::fresh_otp(&f, 10001, &otp).await);
+        let result = admin.post("admin/groups/member", request, 409).await;
+        assert!(result["message"].as_str().unwrap().contains("申诉"));
+    }
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT dn7_protected($1)")
+            .bind(uid)
+            .fetch_one(&f.state.pool)
+            .await
+            .unwrap()
+    );
+    assert_eq!(user.get("session", 200).await["user"]["id"], uid);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn operator_revocation_keeps_ordinary_session_and_disallows_admin_views() {
+    let f = Instance::start().await;
+    let (mut admin, otp) = f.enrolled_owner().await;
+    let mut user = f.browser();
+    let uid = user
+        .post("auth/register", registration("StaffDaily"), 200)
+        .await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let _ = passkey_tests::enrol(&mut user).await;
+    let operator = admin.get("admin/groups", 200).await["items"][1]["id"].clone();
+    sqlx::query("INSERT INTO memberships(role_id,user_id) VALUES($1,$2)")
+        .bind(Uuid::parse_str(operator.as_str().unwrap()).unwrap())
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    user.get("admin/overview", 200).await;
+    user.get("admin/groups", 403).await;
+    admin.post("admin/groups/member",json!({"id":operator,"user_id":uid,"remove":true,
+        "reason":"试用结束","password":PASSWORD,"otp":passkey_tests::fresh_otp(&f,10001,&otp).await}),200).await;
+    assert_eq!(user.get("session", 200).await["user"]["id"], uid);
+    user.get("admin/overview", 403).await;
     f.close().await;
 }

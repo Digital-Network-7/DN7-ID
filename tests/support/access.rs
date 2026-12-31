@@ -131,13 +131,11 @@ async fn internal_platform_access_is_independent_of_membership_without_a_session
         )
         .await;
     app.check(&f, uid, true).await;
-    sqlx::query(
-        "UPDATE memberships SET manual_expires_at=now()-interval '1 second' WHERE user_id=$1",
-    )
-    .bind(uid)
-    .execute(&f.state.pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE memberships SET expires_at=now()-interval '1 second' WHERE user_id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
     app.check(&f, uid, true).await;
     f.close().await;
 }

@@ -147,8 +147,8 @@ async fn password(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
 }
 async fn delete(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
     let me = s.viewer(&h).await?;
-    if me.owner {
-        return Err(conflict("请先移交超级管理员权限"));
+    if me.owner || me.operator {
+        return Err(conflict("请先解除管理员身份"));
     }
     if !flag(&v, "confirm") {
         return Err(bad("请确认注销影响"));
@@ -156,7 +156,7 @@ async fn delete(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     stepup::require(&s, &h, &me, &v, stepup::Action::Delete, "").await?;
     let mut tx = s.pool.begin().await?;
     security::lock_account(&mut tx, &me).await?;
-    let n=sqlx::query("UPDATE users SET deleting_at=now(),auth_version=auth_version+1 WHERE id=$1 AND NOT owner AND auth_version=$2 AND deleting_at IS NULL")
+    let n=sqlx::query("UPDATE users SET deleting_at=now(),auth_version=auth_version+1 WHERE id=$1 AND NOT dn7_protected(id) AND auth_version=$2 AND deleting_at IS NULL")
         .bind(me.id).bind(me.auth_version).execute(&mut *tx).await?;
     if n.rows_affected() != 1 {
         return Err(denied());
@@ -178,9 +178,9 @@ async fn delete(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
 // A restarted Redis may have forgotten an otherwise unexpired database row.
 pub(crate) async fn device_list(s: &State, uid: i64, current: Option<&str>) -> Result<Vec<Value>> {
     let rows=sqlx::query_as::<_,(String,Value)>(
-        "SELECT sid, jsonb_build_object('device',device,'os',os,'browser',browser,'last_seen',last_seen)
+        "SELECT sid, jsonb_build_object('id',ref,'device',device,'os',os,'browser',browser,'last_seen',last_seen)
             || CASE WHEN $2::text IS NULL THEN '{}'::jsonb ELSE
-                jsonb_build_object('id',ref,'ip',ip,'region',region,'current',sid=$2) END
+                jsonb_build_object('ip',ip,'region',region,'current',sid=$2) END
         FROM sessions WHERE user_id=$1 AND expires_at>now()
         AND last_seen>now()-CASE WHEN remembered THEN interval '7 days' ELSE interval '30 minutes' END
         ORDER BY last_seen DESC")
@@ -443,6 +443,15 @@ async fn avatar(S(s): S<State>, Path(id): Path<Uuid>) -> Result<Response> {
     Ok(([("content-type", "image/webp")], data).into_response())
 }
 pub async fn upload(s: &State, id: i64, data: Vec<u8>) -> Result<Json<Value>> {
+    upload_as(s, id, data, None).await
+}
+
+pub(super) async fn upload_as(
+    s: &State,
+    id: i64,
+    data: Vec<u8>,
+    actor: Option<(&Viewer, &str, &str)>,
+) -> Result<Json<Value>> {
     use image::{ImageFormat, ImageReader, Limits};
     use std::io::Cursor;
     s.rate("avatar", &id.to_string(), 12, 600).await?;
@@ -487,7 +496,26 @@ pub async fn upload(s: &State, id: i64, data: Vec<u8>) -> Result<Json<Value>> {
         Some(buf)
     };
     let mut tx = s.pool.begin().await?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND removed_at IS NULL AND deleting_at IS NULL FOR UPDATE").bind(id).fetch_one(&mut *tx).await?;
+    if let Some((me, address, reason)) = actor {
+        if !me.owner {
+            return Err(denied());
+        }
+        let target = admin::lock_target(s, &mut tx, me, id).await?;
+        if target.get::<bool, _>("deleting") {
+            return Err(denied());
+        }
+        sqlx::query(
+            "INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.avatar',$2,$3,$4)",
+        )
+        .bind(me.id)
+        .bind(id.to_string())
+        .bind(address)
+        .bind(json!({"reason":reason}))
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query("SELECT id FROM users WHERE id=$1 AND removed_at IS NULL AND deleting_at IS NULL FOR UPDATE").bind(id).fetch_one(&mut *tx).await?;
+    }
     sqlx::query("DELETE FROM avatars WHERE user_id=$1")
         .bind(id)
         .execute(&mut *tx)

@@ -14,7 +14,7 @@ pub(super) async fn unlock(
     h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     account::fresh(&s, &h, &me, &v).await?;
     let until = Utc::now().timestamp() + 3600;
     s.put(
@@ -33,7 +33,7 @@ pub(super) async fn list(
     h: HeaderMap,
     Query(p): Query<List>,
 ) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     let batch = p.scroll::<pagination::AppealKey>(&s, me.id, "appeals")?;
     let after = batch.after;
     let rows=sqlx::query_as("SELECT jsonb_build_object('id',id,'login',login,'user_id',user_id,
@@ -42,6 +42,7 @@ pub(super) async fn list(
          ((state='disputed'),(state='pending'),created_at,id)
       FROM appeals a WHERE (CASE $1 WHEN 'all' THEN true WHEN 'history' THEN handled_at IS NOT NULL
       ELSE handled_at IS NULL AND state<>'scheduled' END)
+      AND user_id IS DISTINCT FROM $9 AND ($10 OR (user_id IS NOT NULL AND NOT dn7_protected(user_id)))
       AND ($2='' OR lower(login)=lower($2) OR user_id::text=$2
            OR (length($2)=8 AND left(id::text,8)=lower($2))
            OR (length($2)=36 AND id::text=lower($2)))
@@ -49,32 +50,70 @@ pub(super) async fn list(
       ORDER BY (state='disputed') DESC,(state='pending') DESC,created_at DESC,id DESC LIMIT $4 OFFSET $3")
       .bind(&p.view).bind(p.q.trim()).bind(batch.offset()).bind(batch.limit())
       .bind(after.map(|k|k.0)).bind(after.map(|k|k.1)).bind(after.map(|k|k.2)).bind(after.map(|k|k.3))
+      .bind(me.id).bind(me.owner)
       .fetch_all(&s.pool).await?;
     let mut result = batch.response(rows)?;
     result.0["unlocked_until"] = json!(expires(&s, &me).await?);
     Ok(result)
+}
+fn redact(data: &mut Value) {
+    if let Some(fields) = data.as_object_mut() {
+        fields.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "id" | "user_id"
+                    | "login"
+                    | "state"
+                    | "score"
+                    | "possible"
+                    | "reason"
+                    | "proof"
+                    | "supplement"
+                    | "created_at"
+                    | "handled_at"
+                    | "due"
+                    | "approved_at"
+                    | "disputed_at"
+                    | "verified_contact"
+                    | "evidence"
+            )
+        });
+        fields.insert("contact".into(), json!("***@***"));
+    }
+    if let Some(evidence) = data.get_mut("evidence").and_then(Value::as_object_mut) {
+        for category in evidence.values_mut().filter_map(Value::as_object_mut) {
+            category.retain(|k, _| matches!(k.as_str(), "score" | "possible"));
+        }
+    }
 }
 pub(super) async fn view(
     S(s): S<State>,
     h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     let id = case_id(&v)?;
     let mut data = sqlx::query_scalar::<_, Value>(
-        "SELECT to_jsonb(a)-'link_tag'-'revision' FROM appeals a WHERE id=$1",
+        "SELECT to_jsonb(a)-'link_tag'-'revision' FROM appeals a WHERE id=$1 AND user_id IS DISTINCT FROM $2
+        AND ($3 OR (user_id IS NOT NULL AND NOT dn7_protected(user_id)))",
     )
-    .bind(id)
+    .bind(id).bind(me.id).bind(me.owner)
     .fetch_one(&s.pool)
     .await?;
-    let others = sqlx::query_scalar::<_, Value>(
+    let mut others = sqlx::query_scalar::<_, Value>(
         "SELECT to_jsonb(a)-'link_tag'-'revision' FROM appeals a WHERE user_id=$1 AND id<>$2
+        AND ($3 OR NOT dn7_protected(user_id))
         AND handled_at IS NULL AND state<>'scheduled' ORDER BY created_at DESC LIMIT 20",
     )
     .bind(data["user_id"].as_i64())
     .bind(id)
+    .bind(me.owner)
     .fetch_all(&s.pool)
     .await?;
+    if !me.owner {
+        redact(&mut data);
+        others.iter_mut().for_each(redact);
+    }
     let compared = others.iter().map(|v| &v["id"]).collect::<Vec<_>>();
     s.audit(
         Some(me.id),
@@ -151,7 +190,7 @@ pub(super) async fn decide(
     h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     if expires(&s, &me).await?.is_none() {
         return Err(Error(
             StatusCode::FORBIDDEN,
@@ -167,6 +206,24 @@ pub(super) async fn decide(
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
+    // Hold both rows in ID order. A concurrent promotion must not make a
+    // previously opened case actionable after the target becomes staff.
+    sqlx::query("SELECT id FROM users WHERE id=$1 OR id=$2 ORDER BY id FOR UPDATE")
+        .bind(me.id)
+        .bind(uid)
+        .fetch_all(&mut *tx)
+        .await?;
+    s.lock_staff(&mut tx, &me).await?;
+    if uid == Some(me.id)
+        || (!me.owner
+            && (uid.is_none()
+                || sqlx::query_scalar::<_, bool>("SELECT dn7_protected($1)")
+                    .bind(uid)
+                    .fetch_one(&mut *tx)
+                    .await?))
+    {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
     let valid = lock_user(&mut tx, uid, revision).await?;
     let row = sqlx::query(
         "SELECT state,contact,verified_contact,proof IS NOT NULL AND possible>0
@@ -187,6 +244,11 @@ pub(super) async fn decide(
     if action != "deny" && (!valid || !verified) {
         return Err(conflict("账号状态已变化或原申诉未核验，请拒绝并重新申请"));
     }
+    let note = if action == "deny" {
+        Some(required(&v, "reason", 200)?)
+    } else {
+        None
+    };
     match action {
         "deny" => {
             sqlx::query("UPDATE appeals SET state='denied',handled_by=$2,handled_at=now(),due=NULL,link_tag=NULL WHERE id=$1")
@@ -209,7 +271,7 @@ pub(super) async fn decide(
         _ => return Err(bad("请选择审核结果")),
     }
     sqlx::query("INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.appeal.decide',$2,$3,$4)")
-      .bind(me.id).bind(id.to_string()).bind(ip(&h)).bind(json!({"decision":action,"user":uid}))
+      .bind(me.id).bind(id.to_string()).bind(ip(&h)).bind(json!({"decision":action,"user":uid,"reason":note}))
       .execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(ok())

@@ -135,8 +135,7 @@ async fn discovery(S(s): S<State>, Extension(mode): Extension<AppType>) -> Json<
                 "mfa_enabled",
                 "sid",
                 "id",
-                "admin",
-                "super_admin",
+                "is_system_admin",
             ]);
         }
         AppType::Authorized => {
@@ -247,21 +246,14 @@ async fn verify_client_row(
     }
 }
 
-// Resolve the single protected group and the user's active memberships in
-// one snapshot. Only the protected UUID determines administrator membership.
-fn set_identity_claims(data: &mut Value, groups: Value, owner: bool, admin_id: &str) {
-    data["super_admin"] = json!(owner);
-    data["admin"] = json!(
-        groups
-            .as_array()
-            .is_some_and(|items| items.iter().any(|g| g["id"] == admin_id))
-    );
+// Read the system flag and effective memberships from the same snapshot.
+fn set_identity_claims(data: &mut Value, groups: Value, owner: bool) {
+    data["is_system_admin"] = json!(owner);
     data["groups"] = groups;
 }
 
 struct Access {
     owner: bool,
-    admin_id: Option<String>,
     client: Client,
     me: Viewer,
     scopes: Vec<String>,
@@ -295,12 +287,7 @@ impl Access {
                 data["picture"] = json!(u.avatar);
                 data["email_verified"] = json!(u.email.is_some());
                 data["mfa_enabled"] = json!(u.totp_enabled);
-                set_identity_claims(
-                    &mut data,
-                    self.groups.take(),
-                    self.owner,
-                    self.admin_id.as_deref().unwrap_or_default(),
-                );
+                set_identity_claims(&mut data, self.groups.take(), self.owner);
             }
             AppType::Authorized => {
                 if self.has("profile") {
@@ -337,7 +324,6 @@ async fn access(
     let row = sqlx::query(
         "SELECT t.client_id,t.sid,t.family,c.version,u.owner,admission.required,admission.matched,
        CASE WHEN $4 AND c.app_type='internal' THEN dn7_effective_groups(se.user_id) END AS groups,
-       CASE WHEN $4 AND c.app_type='internal' THEN (SELECT id::text FROM roles WHERE builtin) END AS admin_id,
        CASE WHEN c.app_type='internal' THEN se.user_id::text ELSE p.subject::text END AS subject,
        ARRAY(SELECT scope FROM unnest(t.scopes) AS scope
              WHERE c.app_type='internal' OR scope='openid' OR scope=ANY(g.approved)) AS effective
@@ -383,7 +369,6 @@ async fn access(
     }
     Ok(Access {
         owner: row.try_get("owner")?,
-        admin_id: row.try_get("admin_id")?,
         client,
         me,
         groups: if userinfo && mode == AppType::Internal {
@@ -503,12 +488,7 @@ async fn introspect(
         "iss":mode.issuer(&s.cfg),"scope":a.scopes.join(" "),"token_type":"Bearer"});
     if mode == AppType::Internal {
         result["sid"] = json!(a.reference);
-        set_identity_claims(
-            &mut result,
-            row.try_get("groups")?,
-            row.try_get("owner")?,
-            row.try_get("admin_id")?,
-        );
+        set_identity_claims(&mut result, row.try_get("groups")?, row.try_get("owner")?);
     }
     Ok(Json(result))
 }
@@ -581,7 +561,7 @@ async fn app_access(S(s): S<State>, h: HeaderMap, Path(uid): Path<i64>) -> Resul
 async fn app_groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     authenticate(&s, &h, &FormData::default()).await?;
     let items = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object('id',id,'name',name) FROM roles ORDER BY id",
+        "SELECT jsonb_build_object('id',id,'name',name) FROM roles ORDER BY builtin DESC,(name='系统管理员') DESC,id",
     )
     .fetch_all(&s.pool)
     .await?;

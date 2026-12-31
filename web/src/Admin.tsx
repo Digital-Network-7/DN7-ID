@@ -6,7 +6,7 @@ import {Select} from './Select'
 import {Fragment, useEffect, useLayoutEffect, useState, type FormEvent} from 'react'
 import {Activity, AppWindow, ArrowLeft, ArrowRight, BookOpen, CalendarClock, ChevronRight, Copy, Database, ExternalLink, Eye, FileClock, Group, LayoutDashboard, LockKeyhole, Mail, Menu, MonitorSmartphone, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2, Shield, ShieldAlert, ShieldCheck, Trash2, UserRoundPlus, UsersRound, X} from 'lucide-react'
 import {api, copy, preference, date, formObject, type Items, type Row, type User, useAction, useData, useDN7} from './api'
-import {Avatar, Brand, Clip, Dialog, Field, NicknameField, Loading, Notice, Pager, Setting, Submit, UserMenu, Verify, searchForm} from './ui'
+import {ActionReason, Avatar, Brand, Clip, Dialog, Field, NicknameField, Loading, Notice, Pager, Setting, Submit, UserMenu, Verify, searchForm} from './ui'
 import {adminPerson,securityTab} from './navigation'
 import {publicGuidePath} from './docRequests'
 import {useRoute} from './router'
@@ -14,7 +14,7 @@ import Applications from './Apps'
 import {AppealAdmin} from './AppealAdmin'
 import {RiskAdmin} from './RiskAdmin'
 import {AvatarPicker} from './AvatarEditor'
-import {allDevicesNotice,profileNotice} from './rules'
+import {allDevicesNotice,canOpenSection,profileNotice} from './rules'
 
 const pages=uiLabels([
  ['overview','总览',LayoutDashboard],['users','用户管理',UsersRound],['groups','身份组',Group],['docs','技术文档',BookOpen],['apps','应用管理',AppWindow],
@@ -28,7 +28,7 @@ const events:Record<string,string>=uiLabels({
  'admin.client.debug.enable':'启用调试','admin.client.debug.disable':'关闭调试','admin.client.debug.renew':'续期调试凭据',
  'admin.client.debug.reveal':'查看调试密钥','admin.client.debug.rotate':'轮换调试密钥','admin.client.debug.save':'保存调试回调',
  'admin.reveal':'查看敏感资料','admin.reset':'发起密码重置','admin.user.transfer':'移交管理员','admin.user.ban':'封禁用户',
- 'admin.user.unban':'解封用户','admin.user.rename':'修改用户昵称','admin.user.exit':'退出用户会话','admin.avatar':'修改用户头像',
+ 'admin.user.reset_nickname':'重置昵称','admin.user.reset_avatar':'恢复默认头像','admin.user.unban':'解封用户','admin.user.rename':'修改用户昵称','admin.user.exit':'退出用户会话','admin.avatar':'修改用户头像',
  'admin.risk.policy':'修改风险策略','admin.risk.release':'解除风险限制','admin.appeal.unlock':'验证审核身份',
  'security.appeal_failed':'申诉动态码核验未通过',
  'security.code_used':'使用恢复码','security.codes_changed':'重新生成恢复码','security.appeal_objected':'对账号申诉提出异议',
@@ -44,20 +44,22 @@ export default function Admin({user,section}:{user:User;section:string}){
  const {signOut}=useDN7()
  const [collapsed,toggle]=useState(()=>preference('dn7-nav')==='small')
  const [mobile,show]=useState(false)
- const key=pages.find(([k])=>k===section)||pages[0]
+ const visible=pages.filter(([k])=>canOpenSection(k,user.owner,user.operator))
+ const key=visible.find(([k])=>k===section)
  const route=useRoute()
  const detail=adminPerson(route.path)
  useLayoutEffect(()=>show(false),[route.revision])
+ if(!key)return null
  const content:Record<string,React.ReactNode>={
-   overview:<Dashboard key={timeZone}/>,users:detail?<Person id={detail} admin={user}/>:<People/>,
-   groups:<Groups/>,docs:<AdminDocs/>,apps:<Applications/>,records:<Records view="auth" title={tr("认证记录")}/>,
-   security:<Security admin={user}/>,risk:<RiskAdmin admin={user}/>,audit:<Records view="admin" title={tr("操作日志")}/>,settings:<Settings/>
+   overview:<Dashboard key={timeZone} system={user.owner}/>,users:detail?<Person id={detail} admin={user}/>:<People system={user.owner}/>,
+   groups:<Groups admin={user}/>,docs:<AdminDocs/>,apps:<Applications/>,records:<Records system={user.owner} view="auth" title={tr("认证记录")}/>,
+   security:<Security admin={user}/>,risk:<RiskAdmin admin={user}/>,audit:<Records system={user.owner} view="admin" title={tr("操作日志")}/>,settings:<Settings/>
  }
  return <div className={'admin '+(collapsed?'fold ':'')+(mobile?'mobile-open':'')}>
    {mobile&&<button className="backdrop" aria-label={tr("关闭导航")} onClick={()=>show(false)}/>}
    <aside className="sidebar" onClick={e=>{if(mobile&&e.target instanceof Element&&e.target.closest('a'))show(false)}}>
      <div className="sidebar-top"><Brand admin/><button className="icon mobile-only" onClick={()=>show(false)} aria-label={tr("关闭")}><X/></button></div>
-     <nav aria-label={tr("管理菜单")}>{pages.map(([k,n,Icon])=><div key={k} className={k==='records'?'nav-break':undefined}>
+     <nav aria-label={tr("管理菜单")}>{visible.map(([k,n,Icon])=><div key={k} className={k==='records'?'nav-break':undefined}>
        {k==='overview'&&<div className="nav-category">{tr("工作区")}</div>}{k==='records'&&<div className="nav-category">{tr("安全与运维")}</div>}
        <a title={n} href={adminUrl(k)} aria-current={k===key[0]?'page':undefined}><Icon/><span>{n}</span></a></div>)}
      </nav>
@@ -105,18 +107,23 @@ function AdminDocs(){
    }}/>
  </section>
 }
-function Dashboard(){
+function Dashboard({system}:{system:boolean}){
+ const [registrations,setRegistrations]=useState(false)
  const {data:d,error,reload}=useData<Row>('admin/overview')
  const [point,hover]=useState<number>()
  if(!d)return <Loading error={error} retry={reload}/>
- const series:Row[]=(d.trend||[]).map((item:Row)=>({...item,day:item.date?trendDay(item.date):item.day}))
+ const series:Row[]=(d.trend||[]).map((item:Row)=>({count:registrations?item.registered:item.count,day:item.date?trendDay(item.date):item.day}))
+ const trendLabel=registrations?tr('注册趋势'):tr('登录趋势')
  const peak=Math.max(...series.map(r=>r.count),1)
- const metric=[
+ const metric=system?[
   [tr('注册用户'),d.users,UsersRound,'users'],[tr('启用应用'),d.apps,AppWindow,'apps'],
   [tr('未到期会话'),d.sessions,MonitorSmartphone,'records'],[tr('24 小时登录失败'),d.alerts,ShieldAlert,'security']
+ ] as const:[
+  [tr('注册用户'),d.users,UsersRound,'users'],[tr('今日注册'),d.today,UserRoundPlus,'users'],
+  [tr('今日活跃'),d.active,Activity,'records'],[tr('已封禁'),d.banned,ShieldAlert,'users']
  ] as const
  return <div className="stack dashboard">
-  <div className="section-heading between"><div><h1>{tr("系统总览")}</h1><p>{tr("第七网络统一账号与应用的运行概况")}</p></div>
+  <div className="section-heading between"><div><h1>{system?tr("系统总览"):tr("用户总览")}</h1>{system&&<p>{tr("第七网络统一账号与应用的运行概况")}</p>}</div>
   <button className="secondary" onClick={reload}><RefreshCw/>{tr("刷新")}</button></div>
   <div className="metrics">{metric.map(([n,v,Icon,k])=><a key={n} className="card metric" href={adminUrl(k)}>
    <div className="between"><span>{n}</span><span className="setting-icon"><Icon/></span></div>
@@ -124,22 +131,24 @@ function Dashboard(){
   </a>)}</div>
   <div className="dashboard-row">
     <section className="card chart-card">
-     <div className="card-title"><div><h2>{tr("登录趋势")}</h2><small>{point===undefined?tr('近 14 天 · 登录次数'):series[point].day+' · '+formatNumber(series[point].count)+tr(' 次')}</small></div>
-       <span className="badge"><CalendarClock/>{tr("近 14 天")}</span></div>
+     <div className="card-title"><div><h2>{trendLabel}</h2>
+       <small>{point===undefined?(system?tr('近 14 天 · 登录次数'):tr('近 14 天')):series[point].day+' · '+formatNumber(series[point].count)+tr(' 次')}</small></div>
+       {system?<span className="badge"><CalendarClock/>{tr("近 14 天")}</span>:
+        <button className="secondary" onClick={()=>setRegistrations(!registrations)}>{registrations?tr('登录趋势'):tr('注册趋势')}</button>}</div>
      <div className="chart" onMouseLeave={()=>hover(undefined)}>
        {series.map(({day,count},i)=><button key={day} onMouseEnter={()=>hover(i)} onFocus={()=>hover(i)} onBlur={()=>hover(undefined)}
-        title={day+' · '+count+tr(' 次')} aria-label={day+tr(' 登录 ')+count+tr(' 次')}>
+        title={day+' · '+count+tr(' 次')} aria-label={day+' · '+trendLabel+' · '+count+tr(' 次')}>
         <i style={{height:Math.max(count?3:0,count/peak*86)+'%'}}/><small>{day}</small></button>)}
      </div>
     </section>
     <section className="card"><div className="card-title"><h2>{tr("待处理事项")}</h2></div>
      <Setting icon={<Shield/>} title={tr("账号申诉")} description={tr("待人工审核")} action={String(d.pending)} href="/admin/security?tab=appeals"/>
-     <Setting icon={<Trash2/>} title={tr("注销处理")} description={tr("授权应用待人工确认")} action={String(d.manual_jobs)} href="/admin/security?tab=manual"/>
+     {system&&<><Setting icon={<Trash2/>} title={tr("注销处理")} description={tr("授权应用待人工确认")} action={String(d.manual_jobs)} href="/admin/security?tab=manual"/>
      <Setting icon={<Mail/>} title={tr("投递失败")} description={tr("查看事件及邮件状态")} action={String(d.failed_jobs)} href="/admin/security?tab=jobs"/>
-     <Setting icon={<AppWindow/>} title={tr("接入应用")} description={tr("管理应用权限和凭据")} href="/admin/apps"/>
+     <Setting icon={<AppWindow/>} title={tr("接入应用")} description={tr("管理应用权限和凭据")} href="/admin/apps"/></>}
     </section>
   </div>
-  <section className="card"><div className="card-title"><h2>{tr("近期事件")}</h2><a href="/admin/audit">{tr("操作日志")} <ArrowRight/></a></div>
+  <section className="card"><div className="card-title"><h2>{tr("近期事件")}</h2><a href={system?'/admin/audit':'/admin/security'}>{system?tr("操作日志"):tr("安全中心")} <ArrowRight/></a></div>
    {!d.recent?.length?<div className="empty">{tr("暂无事件")}</div>:d.recent.slice(0,1).map((r:Row)=><Setting key={r.id} icon={<Activity/>} title={events[r.action]||r.action} description={r.user_id?tr('用户 ')+r.user_id:tr('系统')} action={<small>{date(r.at)}</small>}/>)}
   </section>
  </div>
@@ -148,98 +157,94 @@ function Dashboard(){
 function SearchBox({onSearch,placeholder}:{onSearch:(v:string)=>void;placeholder:string}){
  return <form className="search" onSubmit={e=>searchForm(e,onSearch)}><Search/><input name="q" placeholder={placeholder} aria-label={tr("查询")}/><button>{tr("查询")}</button></form>
 }
-function People(){
+function People({system}:{system:boolean}){
  const {source,search}=useAdminSource('users')
  return <>
-  <div className="section-heading between"><h1>{tr("用户管理")}</h1><SearchBox onSearch={search} placeholder={tr("ID、用户名、昵称或完整邮箱")}/></div>
+  <div className="section-heading between"><h1>{tr("用户管理")}</h1><SearchBox onSearch={search} placeholder={system?tr("ID、用户名、昵称或完整邮箱"):tr("ID、用户名或昵称")}/></div>
   <AdminList source={source} table empty={tr("未找到符合条件的账号")}>{items=>
-   <table><thead><tr><th>{tr("用户")}</th><th>{tr("数字 ID")}</th><th>{tr("二次验证")}</th><th>{tr("账号状态")}</th><th>{tr("注册日期")}</th><th></th></tr></thead>
+   <table><thead><tr><th>{tr("用户")}</th><th>{tr("数字 ID")}</th><th>{tr("二次验证")}</th><th>{tr("账号状态")}</th><th>{tr("注册日期")}</th><th>{tr("最近登录")}</th><th></th></tr></thead>
    <tbody>{items.map(u=><tr key={u.id}>
      <td><a className="person" href={'/admin/users/'+u.id}><Avatar user={u}/><span>{u.nickname}<small>@{u.username}</small></span></a></td>
-     <td>{u.id}</td><td>{u.mfa?tr('已开启'):tr('未开启')}</td><td><span className={'badge '+(u.banned||u.pending?'warning':'success')}>{u.banned?tr('已封禁'):u.pending?tr('注销中'):u.owner?tr('超级管理员'):tr('正常')}</span></td>
-     <td>{date(u.created_at,true)}</td><td><a href={'/admin/users/'+u.id}>{tr("详情")}</a></td>
+     <td>{u.id}{u.email_verified&&<small>{tr('邮箱已验证')}</small>}</td><td>{u.mfa?tr('已开启'):tr('未开启')}</td><td><span className={'badge '+(u.banned||u.pending?'warning':'success')}>{u.banned?tr('已封禁'):u.pending?tr('注销中'):u.owner?tr('系统管理员'):u.operator?tr('DN7-ID 管理员'):tr('正常')}</span></td>
+     <td>{date(u.created_at,true)}</td><td>{u.last_login?date(u.last_login):'—'}</td><td><a href={'/admin/users/'+u.id}>{tr("详情")}</a></td>
    </tr>)}</tbody></table>}
   </AdminList>
  </>
 }
-const personActions:Record<string,string>=uiLabels({rename:'修改昵称',exit:'退出全部会话',reset:'发送密码重置邮件',ban:'封禁账号',unban:'解除封禁',transfer:'移交超级管理员'})
+const personActions:Record<string,string>=uiLabels({
+ rename:'修改昵称',reset_nickname:'重置昵称',reset_avatar:'恢复默认头像',exit:'退出全部会话',
+ reset:'发送密码重置邮件',ban:'封禁账号',unban:'解除封禁'
+})
 function Person({id,admin}:{id:string;admin:User}){
- const {toast,broadcast}=useDN7()
+ const {toast}=useDN7()
  const {data,error,reload}=useData<{user:Row}>('admin/users/'+id)
  const [dialog,set]=useState('')
+ const [device,select]=useState<Row>()
  const [email,show]=useState('')
  const task=useAction()
- const open=(k:string)=>{set(k);task.clear()}
+ const open=(k:string,session?:Row)=>{set(k);select(session);task.clear()}
  if(!data)return <Loading error={error} retry={reload}/>
  const u=data.user
+ const system=admin.owner
+ const protectedAccount=u.owner||u.operator
+ if(!system&&(protectedAccount||u.id===admin.id))return <Notice>{tr('无法进入管理后台')}</Notice>
+ const title=device?tr('退出此设备'):personActions[dialog]
  function submit(e:FormEvent<HTMLFormElement>){
    e.preventDefault()
    const form=formObject(e.currentTarget)
    void task.run(async()=>{
-    const body:Row={id:Number(id),action:dialog,...form}
-    if(dialog==='reset')await api('admin/reset',{id:u.id})
-    else if(dialog==='transfer'){
-       await api('admin/users/change',{...body,confirm:true});broadcast('logout');location.replace('/');return
-    }else await api('admin/users/change',{...body,until:chosenInstant(form)})
-    set('');reload();toast(dialog==='reset'?tr('重置邮件已加入队列'):tr('用户信息已更新'))
+    if(dialog==='reset')await api('admin/reset',{id:u.id,reason:form.reason})
+    else await api('admin/users/change',{id:u.id,action:dialog,reason:form.reason,nickname:form.nickname,
+      sid:device?.id,until:chosenInstant(form)})
+    open('');reload();toast(dialog==='reset'?tr('重置邮件已加入队列'):tr('用户信息已更新'))
    })
  }
  return <div className="stack section-stack">
    <a className="back" href="/admin/users"><ArrowLeft/>{tr("返回用户列表")}</a>
-   <div className="card padded person-summary"><AvatarPicker user={u} adminUserId={u.id} updated={async()=>{reload();toast(tr('头像已更新'))}}/><div className="grow">
-     <h1>{u.nickname}</h1><p>@{u.username} · {u.id}</p></div>
-     <span className="badge">{u.owner?tr('超级管理员'):u.deleting_at?tr('注销中'):u.banned?tr('已封禁'):tr('正常')}</span>
+   <div className="card padded person-summary">
+     {system&&!u.deleting_at?<AvatarPicker user={u} adminUserId={u.id} updated={async()=>{reload();toast(tr('头像已更新'))}}/>:<Avatar user={u} large/>}
+     <div className="grow"><h1>{u.nickname}</h1><p>@{u.username} · {u.id}</p></div>
+     <span className="badge">{u.owner?tr('系统管理员'):u.operator?tr('DN7-ID 管理员'):u.deleting_at?tr('注销中'):u.banned?tr('已封禁'):tr('正常')}</span>
    </div>
    <section className="card">
-    <Setting title={tr("用户资料")} description={tr('注册于 ')+date(u.created_at)} action={<button className="secondary" onClick={()=>open('rename')}>{tr("修改昵称")}</button>}/>
-    <Setting title={tr("绑定邮箱")} description={email||u.email||tr('未绑定')} action={u.email?<><button className="text-btn" onClick={()=>task.run(async()=>show(email?'':(await api('admin/reveal',{id:u.id,kind:'email'})).value))}><Eye/>{email?tr('隐藏'):tr('查看')}</button>
+    <Setting title={tr("用户资料")} description={tr('注册于 ')+date(u.created_at)} action={u.deleting_at?undefined:system?
+     <button className="secondary" onClick={()=>open('rename')}>{tr("修改昵称")}</button>:<>
+       <button className="text-btn" onClick={()=>open('reset_nickname')}>{tr('重置昵称')}</button>
+       {u.avatar&&<button className="text-btn" onClick={()=>open('reset_avatar')}>{tr('恢复默认头像')}</button>}
+     </>}/>
+    <Setting title={tr("最近登录")} description={u.last_login?date(u.last_login):tr('暂无记录')}/>
+    <Setting title={u.email?tr('邮箱已验证'):tr("绑定邮箱")} description={email||u.email||tr('未绑定')} action={u.email&&!u.deleting_at?<>{system&&<button className="text-btn" onClick={()=>task.run(async()=>show(email?'':(await api('admin/reveal',{id:u.id,kind:'email'})).value))}><Eye/>{email?tr('隐藏'):tr('查看')}</button>}
       <button className="secondary" onClick={()=>open('reset')}>{tr("触发重置")}</button></>:undefined}/>
     <Setting title={tr("二次验证")} description={u.mfa?tr('已开启'):tr('未开启')}/>
-    <Setting title={tr("身份组")} description={u.groups?.map((g:Row)=>g.name).join(separator())||tr('未加入身份组')} action={<a href="/admin/groups">{tr("管理成员")}</a>}/>
+    {system&&<Setting title={tr("身份组")} description={u.groups?.map((g:Row)=>g.name).join(separator())||tr('未加入身份组')} action={<a href="/admin/groups">{tr("管理成员")}</a>}/>}
     <Setting title={tr("账号状态")} description={u.banned?u.reason+' · '+(u.until?.startsWith('9999')?tr('永久'):date(u.until)+tr(' 到期')):u.deleting_at?tr('注销申请于 ')+date(u.deleting_at):tr('正常')}
-     action={!u.owner&&<button className="secondary negative" onClick={()=>open(u.banned?'unban':'ban')}>{u.banned?tr('解除封禁'):tr('封禁账号')}</button>}/>
+     action={!protectedAccount&&(!u.banned||system||u.can_unban)&&<button className="secondary negative" onClick={()=>open(u.banned?'unban':'ban')}>{u.banned?tr('解除封禁'):tr('封禁账号')}</button>}/>
    </section>
    {!!u.bans?.length&&<div className="card"><div className="card-title"><h2>{tr("封禁记录")}</h2><small>{tr("最近 30 条")}</small></div>
      {u.bans.map((item:Row,i:number)=><Setting key={i} title={item.action==='admin.user.ban'?tr('封禁账号'):tr('解除封禁')} description={[item.reason,item.until?tr('到期 ')+date(item.until):''].filter(Boolean).join(' · ')} action={<small>{date(item.at)}</small>}/>)}
    </div>}
-   <div className="card"><div className="card-title"><h2>{tr("在线会话")}</h2>{!u.owner&&!!u.sessions.length&&<button className="text-btn negative" onClick={()=>open('exit')}>{tr("退出全部会话")}</button>}</div>
-     {u.sessions.map((item:Row,i:number)=><Setting key={i} icon={<MonitorSmartphone/>} title={item.os+' · '+item.browser} description={date(item.last_seen)}/>)}
+   <div className="card"><div className="card-title"><h2>{tr("在线会话")}</h2>{!protectedAccount&&!!u.sessions.length&&<button className="text-btn negative" onClick={()=>open('exit')}>{tr("退出全部会话")}</button>}</div>
+     {u.sessions.map((item:Row)=><Setting key={item.id} icon={<MonitorSmartphone/>} title={item.os+' · '+item.browser} description={date(item.last_seen)}
+       action={!protectedAccount&&item.id&&<button className="text-btn negative" onClick={()=>open('exit',item)}>{tr('退出此设备')}</button>}/>)}
      {!u.sessions.length&&<div className="empty">{tr("暂无在线会话")}</div>}
    </div>
-   {!u.owner&&u.mfa&&!u.banned&&!u.deleting_at&&<div className="end"><button className="secondary" onClick={()=>open('transfer')}>{tr("移交超级管理员")}</button></div>}
    {!dialog&&<Notice>{task.error}</Notice>}
-   {dialog&&<Dialog title={personActions[dialog]} close={()=>open('')}>
+   {dialog&&<Dialog title={title} close={()=>{if(!task.busy)open('')}}>
      <form className="stack" onSubmit={submit}>
        <div className="callout">{u.nickname} · {u.id}</div>
-       {dialog==='rename'&&<NicknameField defaultValue={u.nickname}/>}
-       {dialog==='rename'&&<small>{tr(profileNotice)}</small>}
-       {dialog==='ban'&&<><Field label={tr("封禁原因")} name="reason" required maxLength={200}/><Deadline title={tr("解封时间")} hint={tr('留空即永久封禁。')+tr(allDevicesNotice)}/></>}
-       {dialog==='transfer'&&<TransferConfirmation admin={admin} busy={task.busy} error={task.error}/>}
+       {dialog==='rename'&&<><NicknameField defaultValue={u.nickname}/><small>{tr(profileNotice)}</small></>}
+       {dialog==='ban'&&<Deadline required={!system} title={tr("解封时间")} hint={(system?tr('留空即永久封禁。'):tr('封禁期限不能超过 30 天'))+' '+tr(allDevicesNotice)}/>}
        {dialog==='reset'&&<p>{tr("将向已验证的邮箱发送重置链接，管理员无法直接设置密码。")}</p>}
-       {dialog==='exit'&&<p>{tr(allDevicesNotice)}</p>}
-       {dialog!=='transfer'&&<><Notice>{task.error}</Notice><Submit busy={task.busy} kind={['ban','exit'].includes(dialog)?'danger':'primary'}>{tr("确认")}{personActions[dialog]}</Submit></>}
+       {dialog==='exit'&&<p>{device?device.os+' · '+device.browser:tr(allDevicesNotice)}</p>}
+       <ActionReason/>
+       <Notice>{task.error}</Notice>
+       <Submit busy={task.busy} kind={['ban','exit','reset_nickname','reset_avatar'].includes(dialog)?'danger':'primary'}>{tr("确认")}{title}</Submit>
      </form>
    </Dialog>}
  </div>
 }
 
-function TransferConfirmation({admin,busy,error}:{admin:User;busy:boolean;error:string}){
- const preview=useData<{manual:boolean;manual_expires_at:string|null;apps:Row[]}>('admin/users/transfer')
- if(!preview.data)return <Loading error={preview.error} retry={preview.reload}/>
- const {manual,manual_expires_at,apps}=preview.data
- return <>
-   <Notice>{tr("该用户将成为唯一的超级管理员，你将失去后台管理权限。双方将退出全部设备。")}</Notice>
-   <p>{tr("管理员组的自动资格将转给接任人。")}{manual?(manual_expires_at?tr('你的手动授权将保留至 ')+date(manual_expires_at):tr('你将保留永久手动授权。')):tr('你没有有效的手动授权，移交后将退出管理员组。')}</p>
-   <div className="callout"><div><strong>{tr("使用管理员组限制登录的应用")}</strong>
-     {apps.length?apps.map(a=><div key={a.id}>{a.product} · {a.name}</div>):<p>{tr("暂无关联")}</p>}
-     <small>{tr("内部应用会收到站主和管理员身份。请核对移交对各应用权限的影响。")}</small></div>
-   </div>
-   <Verify user={admin}/><label className="check"><input type="checkbox" required/>{tr("确认目标 ID 正确，并移交权限")}</label>
-   <Notice>{error}</Notice><Submit busy={busy} kind="danger">{tr("确认移交超级管理员")}</Submit>
- </>
-}
-
-function Groups(){
+function Groups({admin}:{admin:User}){
  const groups=useData('admin/groups')
  const [active,set]=useState<Row>()
  const [page,setPage]=useState(1)
@@ -247,7 +252,7 @@ function Groups(){
  const [mode,select]=useState('')
  const [chosen,choose]=useState<Row>()
  const task=useAction()
- const {toast}=useDN7()
+ const {toast,refresh,broadcast}=useDN7()
  function open(name:string,member?:Row){task.clear();choose(member);select(name)}
  function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();const values=formObject(e.currentTarget)
@@ -257,14 +262,22 @@ function Groups(){
         set({...(mode==='edit'?active:{members:0,apps:0}),...values,id:result.id})
       }else if(mode==='delete'){
         await api('admin/groups/delete',{id:active?.id});set(undefined)
-      }else await api('admin/groups/member',{id:active?.id,user_id:chosen?.id||Number(values.uid),source:'manual',remove:mode==='remove',
-        expires_at:chosenInstant(values)})
+      }else{
+        const userId=chosen?.id||Number(values.uid)
+        await api('admin/groups/member',{id:active?.id,user_id:userId,remove:mode==='remove',expires_at:chosenInstant(values),
+          ...(role?.builtin?{reason:values.reason,password:values.password,otp:values.otp}:{})})
+        if(role?.builtin&&userId===admin.id){
+          broadcast('profile');await refresh()
+          if(systemGroup&&mode==='remove')return
+        }
+      }
       open('');setPage(1);groups.reload();members.reload();toast(tr('身份组已更新'))
     })
  }
  const role=groups.data?.items.find(x=>x.id===active?.id)||active
+ const systemGroup=role?.builtin&&role.name==='系统管理员'
  return <>
-  <div className="section-heading between"><div><h1>{tr("身份组")}</h1><p>{tr("内部应用可按用户的全部有效身份组分配权限。只有站主能管理 DN7 ID 后台。")}</p></div>
+  <div className="section-heading between"><div><h1>{tr("身份组")}</h1><p>{tr("两个内置身份组均要求启用验证器。自定义组不授予后台权限。")}</p></div>
     <button className="primary" onClick={()=>open('create')}><Plus/>{tr("创建身份组")}</button></div>
   <div className="group-layout">
     <div className="card group-list">{groups.data?groups.data.items.map(r=><button key={r.id} className={'setting link-row '+(active?.id===r.id?'selected':'')} onClick={()=>{setPage(1);set(r)}}>
@@ -275,29 +288,38 @@ function Groups(){
         <div className="group-uuid"><code>{role.id}</code><Clip text={role.id} subject=" UUID"/></div></div>
        {role.builtin?<span className="badge">{tr("内置身份组")}</span>:<div className="actions"><button className="text-btn" onClick={()=>open('edit')}>{tr("改名")}</button>
        <button className="icon negative" title={role.apps?tr('请先解除应用关联'):tr('删除')} disabled={!!role.apps} onClick={()=>open('delete')}><Trash2/></button></div>}</div>
-      {role.builtin&&<Setting title={tr("站主自动加入")} description={tr("手动授权在移交后仍按原期限生效。仅限站主的应用请单独设置身份组。")}/>}
       <Setting title={tr("使用此组限制登录的应用")} description={members.data?.apps.map(a=>a.product+' · '+a.name).join(separator())||tr('暂无关联')}/>
       <div className="card-title"><h2>{tr("成员 ·")} {formatNumber(role.members)}</h2><button className="secondary" onClick={()=>open('add')}><UserRoundPlus/>{tr("添加成员")}</button></div>
       {!members.data?<Loading error={members.error} retry={members.reload}/>:members.data.items.length?members.data.items.map(row=>
       <Setting key={row.id} title={row.nickname+' · '+row.id}
-       description={[row.automatic?tr('站主自动加入'):'',row.manual?(row.manual_expires_at?tr('手动授权至 ')+date(row.manual_expires_at):tr('手动授权永久有效')):''].filter(Boolean).join(' · ')}
-       action={<><button className="text-btn" onClick={()=>open('add',row)}>{row.manual?tr('修改期限'):tr('添加手动授权')}</button>{row.manual&&<button className="text-btn negative" onClick={()=>open('remove',row)}>{tr("移除手动授权")}</button>}</>}/>):<div className="empty">{tr("暂时没有成员")}</div>}
+       description={row.expires_at?tr('有效期至 ')+date(row.expires_at):tr('永久')}
+       action={row.locked?<small>{tr("请至少保留一名系统管理员")}</small>:<>
+         {!systemGroup&&<button className="text-btn" onClick={()=>open('add',row)}>{tr("修改期限")}</button>}
+         <button className="text-btn negative" onClick={()=>open('remove',row)}>{tr("移除")}</button>
+       </>}/>):<div className="empty">{tr("暂时没有成员")}</div>}
       <Pager page={page} more={members.data?.more} set={setPage}/>
     </>}</div>
   </div>
-  {mode&&<Dialog title={mode==='create'?tr('创建身份组'):mode==='edit'?tr('修改名称'):mode==='delete'?tr('删除身份组'):mode==='remove'?tr('移除手动授权'):chosen?.manual?tr('修改手动授权期限'):tr('添加手动授权')} close={()=>open('')}>
+  {mode&&<Dialog title={mode==='create'?tr('创建身份组'):mode==='edit'?tr('修改名称'):mode==='delete'?tr('删除身份组'):mode==='remove'?tr('移除成员'):chosen?tr('修改期限'):tr('添加成员')} close={()=>open('')}>
    <form className="stack" onSubmit={submit}>
     {['create','edit'].includes(mode)&&<Field label={tr("组名称")} name="name" defaultValue={mode==='edit'?role?.name:''} required/>}
     {mode==='add'&&<><Field label={tr("数字用户 ID")} type="number" name="uid" min={10001} defaultValue={chosen?.id} readOnly={!!chosen} required/>
-       <Deadline title={tr("有效期至")} hint={tr("留空为永久有效。修改后立即生效。")}/></>}
-    {mode==='remove'&&<p>{tr("确认移除")} {chosen?.nickname} {tr("在「")}{role?.name}{tr("」的手动授权？")}{chosen?.automatic?tr('站主自动资格将保留。'):tr('相关应用将重新鉴权。')}</p>}
+       {systemGroup?<small>{tr("系统管理员必须永久有效")}</small>:<Deadline title={tr("有效期至")} hint={tr("留空为永久有效。修改后立即生效。")}/>}</>}
+    {mode==='remove'&&<>
+      <div className="callout">{role?.builtin?tr(role.name):role?.name} · {chosen?.nickname} · {chosen?.id}</div>
+      <p>{tr("确认将该成员移出身份组？相关应用将重新核验其权限。")}</p>
+    </>}
+    {role?.builtin&&['add','remove'].includes(mode)&&<>
+      {mode==='add'&&<div className="callout">{tr(role.name)} · {tr('请先启用验证器并确认账号状态正常')}</div>}
+      <ActionReason/><Verify user={admin}/>
+    </>}
     {mode==='delete'&&<p>{tr("确认删除「")}{role?.name}{tr("」及其所有成员关联？")}</p>}
     <Notice>{task.error}</Notice><Submit busy={task.busy}>{tr("确认")}</Submit>
    </form>
   </Dialog>}
  </>
 }
-function Records({view,title}:{view:string;title:string}){
+function Records({view,title,system}:{view:string;title:string;system:boolean}){
  const {source,search}=useAdminSource('audit',view)
  const [ip,reveal]=useState<Row>({})
  const task=useAction()
@@ -309,7 +331,7 @@ function Records({view,title}:{view:string;title:string}){
     <tbody>{items.map(r=><tr key={r.id}>
       <td>{events[r.action]||r.action}<small>{r.action}</small></td><td>{r.user_id||'—'}</td>
       <td className="truncate" title={r.target||r.detail?.reason}>{r.target||[r.detail?.os,r.detail?.browser].filter(Boolean).join(' · ')||'—'}</td>
-      <td>{ip[r.id]||<button className="text-btn" onClick={()=>task.run(async()=>{
+      <td>{!system?r.ip||'—':ip[r.id]||<button className="text-btn" onClick={()=>task.run(async()=>{
         const {value}=await api('admin/reveal',{id:r.id,kind:'ip'});reveal({...ip,[r.id]:value||'—'})
       })}><Eye/>{tr("查看")}</button>}</td><td>{date(r.at)}</td>
     </tr>)}</tbody></table>}
@@ -318,15 +340,17 @@ function Records({view,title}:{view:string;title:string}){
 }
 
 function Security({admin}:{admin:User}){
- const tab=securityTab(useRoute().search)
- const tabs=[['events',tr('异常与安全事件')],['appeals',tr('账号申诉')],['jobs',tr('通知投递')],['manual',tr('注销处理')]]
+ const choice=securityTab(useRoute().search)
+ const tabs=[['events',tr('异常与安全事件')],['appeals',tr('账号申诉')]]
+ if(admin.owner)tabs.push(['jobs',tr('通知投递')],['manual',tr('注销处理')])
+ const tab=tabs.some(([key])=>key===choice)?choice:'events'
  return <div className="stack section-stack">
   <nav className="tabs" aria-label={tr("安全中心")}>{tabs.map(([k,n])=><a key={k} aria-current={tab===k?'page':undefined} href={'/admin/security?tab='+k}>{n}</a>)}</nav>
-  <SecurityPanel key={tab} tab={tab} admin={admin}/>
+  {tab==='appeals'?<AppealAdmin admin={admin}/>:tab==='events'?<Records system={admin.owner} view="security" title={tr("安全中心")}/>:<Jobs key={tab} tab={tab}/>}
  </div>
 }
 
-function SecurityPanel({admin,tab}:{admin:User;tab:string}){
+function Jobs({tab}:{tab:string}){
  const manual=tab==='manual'
  const {source,reload}=useAdminSource('jobs',manual?'manual':'')
  const [item,set]=useState<Row>()
@@ -336,14 +360,12 @@ function SecurityPanel({admin,tab}:{admin:User;tab:string}){
  const states:Record<string,string>={pending:tr('待处理'),approved:tr('已同意'),denied:tr('已驳回'),queued:tr('排队中'),waiting:tr('等待拉取'),sent:tr('已完成'),sending:tr('发送中'),failed:tr('失败')}
  return <>
   {!item&&<Notice>{task.error}</Notice>}
-  {tab==='appeals'?<AppealAdmin admin={admin}/>:tab==='events'?<Records view="security" title={tr("安全中心")}/>:<>
    <div className="between"><h1>{manual?tr('注销处理'):tr('通知投递')}</h1><button className="secondary" onClick={reload}><RefreshCw/>{tr("刷新")}</button></div>
    {manual&&<p>{tr("授权应用不接收注销通知。请在对应网站按站点标识核对数据，完成处理后在这里登记结果。")}</p>}
    <AdminList source={source} empty={manual?tr('暂无待处理的注销任务'):tr('暂无记录')}>{items=>items.map(r=>manual?
     <Setting key={r.id} title={r.product+' · '+r.name} description={date(r.at)+' · '+r.client_id} action={r.result==='failed'?tr('重新处理'):tr('核对并登记')} go={()=>{task.clear();set(r)}}/>:
     <Setting key={r.id} title={r.manual?tr('授权应用注销处理'):r.kind==='account.removed'?tr('注销数据处理'):r.kind==='notice'?tr('账号安全通知'):r.kind==='mail'?tr('验证邮件'):r.kind} description={date(r.at)+' · '+(r.client_id||tr('邮件服务'))+(r.manual?tr(' · 人工处理'):tr(' · 已尝试 ')+r.attempt+tr(' 次'))}
       action={<span className={'badge '+(r.state==='failed'?'warning':'')}>{outcomes[r.result]||(r.kind==='account.removed'&&r.state==='waiting'?tr('等待处理结果'):states[r.state]||r.state)}</span>}/>)}</AdminList>
-   </>}
   {item&&manual&&<Dialog title={tr("登记注销处理结果")} close={()=>set(undefined)}>
     <form className="stack" onSubmit={e=>{
       e.preventDefault()

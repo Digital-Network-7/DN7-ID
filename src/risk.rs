@@ -166,27 +166,33 @@ async fn update(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     Ok(ok())
 }
 async fn events(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Json<Value>> {
-    s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     let data=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'at',at,'action',action,'platform',platform,
         'reason',reason,'result',result,'until',until_at,'released',released_at,'short',left(device,8))
-        FROM risk_events WHERE ($1='' OR result=$1) ORDER BY at DESC,id DESC LIMIT 31 OFFSET $2")
-        .bind(&p.view).bind(p.offset()).fetch_all(&s.pool).await?;
+        FROM risk_events WHERE ($1='' OR result=$1) AND ($3 OR action='register' OR reason='cooldown')
+        ORDER BY at DESC,id DESC LIMIT 31 OFFSET $2")
+        .bind(&p.view).bind(p.offset()).bind(me.owner).fetch_all(&s.pool).await?;
     Ok(page(data, &p))
 }
 async fn release(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
+    let note = required(&v, "reason", 200)?;
     s.rate("release", &me.id.to_string(), 15, 3600).await?;
     let id: Uuid = serde_json::from_value(v["id"].clone())?;
     let mut tx = s.pool.begin().await?;
     sqlx::query("SELECT registrations FROM platform FOR UPDATE")
         .fetch_one(&mut *tx)
         .await?;
+    s.lock_staff(&mut tx, &me).await?;
     let row=sqlx::query("UPDATE risk_events SET released_at=now(),released_by=$2 WHERE id=$1 AND result='blocked'
         AND released_at IS NULL AND until_at>now() AND reason IN ('quota','cooldown') RETURNING device,reason")
         .bind(id).bind(me.id).fetch_optional(&mut *tx).await?.ok_or_else(||conflict("该限制已解除或已过期"))?;
     let dev: String = row.get("device");
     let why: &str = row.get("reason");
     if why == "quota" {
+        if !me.owner {
+            return Err(denied());
+        }
         sqlx::query("INSERT INTO risk_exceptions VALUES($1,now()+interval '24 hours',$2)
           ON CONFLICT(device) DO UPDATE SET expires_at=excluded.expires_at,event_id=excluded.event_id")
           .bind(&dev).bind(id).execute(&mut *tx).await?;
@@ -199,11 +205,12 @@ async fn release(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<J
     sqlx::query("UPDATE risk_events SET released_at=now(),released_by=$2 WHERE device=$1 AND reason=$3 AND released_at IS NULL AND result='blocked' AND until_at>now()")
         .bind(&dev).bind(me.id).bind(why).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO audit(user_id,action,target,ip) VALUES($1,'admin.risk.release',$2,$3)",
+        "INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.risk.release',$2,$3,$4)",
     )
     .bind(me.id)
     .bind(id.to_string())
     .bind(ip(&h))
+    .bind(json!({"reason":note}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

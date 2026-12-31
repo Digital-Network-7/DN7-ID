@@ -73,7 +73,7 @@ test('the tester shows HTTP error responses and empty bodies and never submits u
 
 test('internal role and debug samples never expose private scenarios to authorized apps',()=>{
  for(const endpoint of ['userinfo','introspect'] as const){
-   for(const key of ['admin','super_admin','debug'] as const){
+   for(const key of ['operator','system_admin','debug'] as const){
      assert.ok(scenarios('internal',endpoint).includes(key))
      assert.ok(!scenarios('authorized',endpoint).includes(key))
      assert.throws(()=>mockPath('authorized',endpoint,key,[]))
@@ -84,5 +84,5 @@ test('internal role and debug samples never expose private scenarios to authoriz
    assert.equal(mockPath('internal',endpoint,'debug',[]),'/api/v1/mock?app_type=internal&endpoint='+endpoint+'&scenario=debug&scope=openid')
  }
  assert.throws(()=>mockPath('internal','events','debug',[]))
- assert.throws(()=>mockPath('internal','id_token','admin',[]))
+ assert.throws(()=>mockPath('internal','id_token','operator',[]))
 })

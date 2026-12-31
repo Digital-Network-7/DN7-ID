@@ -199,6 +199,7 @@ export function PasskeyManager({user}:{user:User}){
         {adding?<Spinner/>:!full&&<Plus/>}{full?tr('已达 10 把上限'):tr('添加通行密钥')}
       </button>
     </div>
+    <p>{tr('通行密钥登录与勾选「记住我」的登录有效期相同。')}</p>
     <div className="card">
       {!data?<Loading error={error} retry={reload}/>:data.items.length?
         data.items.map(item=><PasskeyRow key={item.id} item={item} disabled={busy} open={()=>details(item)}/>):

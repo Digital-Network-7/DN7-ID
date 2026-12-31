@@ -112,13 +112,13 @@ async fn remove_totp(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resu
     if field(&v, "id") != "totp" || !me.totp_enabled {
         return Err(bad("验证器未开启"));
     }
-    if me.owner {
-        return Err(conflict("站主必须保留验证器"));
+    if me.owner || me.operator {
+        return Err(conflict("管理员必须保留验证器"));
     }
     stepup::require(&s, &h, &me, &v, stepup::Action::TotpRemove, "").await?;
     let mut tx = s.pool.begin().await?;
     let (_, signed_out) = lock_account(&mut tx, &me).await?;
-    sqlx::query("UPDATE users SET totp=NULL,totp_counter=-1,auth_version=auth_version+1 WHERE id=$1 AND NOT owner RETURNING id")
+    sqlx::query("UPDATE users SET totp=NULL,totp_counter=-1,auth_version=auth_version+1 WHERE id=$1 AND NOT dn7_protected(id) RETURNING id")
         .bind(me.id).fetch_one(&mut *tx).await?;
     sqlx::query("DELETE FROM recovery_codes WHERE user_id=$1")
         .bind(me.id)

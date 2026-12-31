@@ -14,9 +14,9 @@ const {default:Account}=await server.ssrLoadModule('/src/Account.tsx')
 
 function text(el:Host):string{return el.textContent+el.children.map(text).join('')}
 
-function mount(t:TestContext,section:string,tab='',reply?:(url:URL)=>Response|Promise<Response>){
+function mount(t:TestContext,section:string,tab='',reply?:(url:URL,init:RequestInit)=>Response|Promise<Response>,path?:string,operator=false){
   const {body,doc}=setupHost(t)
-  if(section==='groups'){
+  if(section==='groups'||path){
     const create=doc.createElement.bind(doc)
     Object.assign(doc,{getElementById:()=>null,createElement:(tag:string)=>{
       const el=create(tag)
@@ -26,9 +26,9 @@ function mount(t:TestContext,section:string,tab='',reply?:(url:URL)=>Response|Pr
   }
   const container=body.appendChild(doc.createElement('div'))
   const root=createRoot(container as unknown as HTMLElement)
-  const user={id:10001,nickname:'Test',owner:true}
+  const user={id:10001,nickname:'Test',owner:!operator,operator,totp_enabled:true}
   const personal=section==='history'
-  const route={path:(personal?'/account/':'/admin/')+section,search:tab?'?tab='+tab:'',revision:1}
+  const route={path:path??(personal?'/account/':'/admin/')+section,search:tab?'?tab='+tab:'',revision:1}
   const requests:URL[]=[]
   let bottom:(()=>void)|undefined
   class Observer{
@@ -41,17 +41,17 @@ function mount(t:TestContext,section:string,tab='',reply?:(url:URL)=>Response|Pr
   }
   Object.assign(globalThis,{IntersectionObserver:Observer})
   t.after(()=>{Reflect.deleteProperty(globalThis,'IntersectionObserver')})
-  t.mock.method(globalThis,'fetch',(path:string)=>{
+  t.mock.method(globalThis,'fetch',(path:string,init:RequestInit)=>{
     const url=new URL(path,'http://localhost')
     requests.push(url)
-    if(reply)return Promise.resolve(reply(url))
+    if(reply)return Promise.resolve(reply(url,init))
     const first=url.searchParams.get('page')==='1'
     const items=Array.from({length:first?20:1},(_,i)=>({
       id:String(first?i+1:21),username:'Example',action:'login',login:'user',state:'pending',kind:'notice'
     }))
     return Promise.resolve(Response.json({items,more:first}))
   })
-  const render=()=>act(async()=>root.render(h(Context.Provider,{value:{session:{user}}},
+  const render=()=>act(async()=>root.render(h(Context.Provider,{value:{session:{user},toast:()=>{}}},
     h(RouteContext.Provider,{value:route},h(personal?Account:Admin,{user,section})))))
   const end=()=>{assert.ok(bottom);return bottom}
   const rows=()=>container.all('tbody')[0]?.children.length??
@@ -112,6 +112,155 @@ test('group creation needs only a name and details show its UUID',async t=>{
     await act(async()=>dialog.all('button')[0].fire('click'))
   }
   await list.close()
+})
+
+test('built-in groups validate staff changes and lock only the last system administrator',async t=>{
+  const system='1ceaa141-9e95-4ead-8e1a-5e3a9249f88e'
+  const operator='18550a48-6a59-4edd-af6c-f84121c4b107'
+  const original=globalThis.FormData
+  const fields={reason:'role change',password:'sample',otp:'123456'}
+  Object.assign(globalThis,{FormData:class {entries(){return Object.entries(fields)}}})
+  t.after(()=>Object.assign(globalThis,{FormData:original}))
+  const updates:unknown[]=[]
+  const list=mount(t,'groups','',(url,init)=>{
+    if(url.pathname.endsWith('/groups'))return Response.json({items:[
+      {id:system,name:'系统管理员',builtin:true,members:1,apps:0},
+      {id:operator,name:'DN7-ID 管理员',builtin:true,members:1,apps:0},
+    ]})
+    if(url.pathname.endsWith('/member')){updates.push(JSON.parse(String(init.body)));return Response.json({ok:true})}
+    return Response.json({apps:[],items:url.pathname.endsWith(system)?[
+      {id:10001,nickname:'阿东',locked:true,expires_at:null}
+    ]:[{id:10002,nickname:'小林',locked:false,expires_at:'2099-04-01T00:00:00Z'}]})
+  })
+  await list.render()
+  const main=list.container.all('main')[0]
+  const choose=async(name:string)=>act(async()=>main.all('button').find(b=>text(b).includes(name))!.fire('click'))
+  const row=(name:string)=>main.all('div').find(el=>el.attrs.get('class')==='setting'&&text(el).includes(name))!
+  const inputs=()=>list.container.all('dialog')[0].all('input').map(i=>(i as Host&{name:string}).name)
+  await choose('系统管理员')
+  assert.match(text(row('阿东')),/至少保留一名系统管理员/)
+  assert.equal(row('阿东').all('button').length,0)
+  await choose('添加成员')
+  assert.deepEqual(inputs().sort(),['otp','password','reason','uid'])
+  await act(async()=>list.container.all('dialog')[0].all('button')[0].fire('click'))
+  await choose('DN7-ID 管理员')
+  assert.match(text(row('小林')),/2099/)
+  const actions=row('小林').all('button')
+  assert.deepEqual(actions.map(text),['修改期限','移除'])
+  await act(async()=>actions[1].fire('click'))
+  const dialog=list.container.all('dialog')[0]
+  assert.match(text(dialog),/小林/)
+  assert.deepEqual(inputs().sort(),['otp','password','reason'])
+  await act(async()=>dialog.all('form')[0].fire('submit'))
+  assert.deepEqual(updates,[{id:operator,user_id:10002,remove:true,expires_at:null,...fields}])
+  await list.close()
+})
+
+test('operator never mounts restricted console sections even on a direct visit',async t=>{
+  for(const section of ['groups','settings','apps']){
+    const list=mount(t,section,'',undefined,undefined,true)
+    await list.render()
+    assert.deepEqual(list.requests,[])
+    await list.close()
+  }
+})
+test('operator console renders a limited overview and no links to privileged operations',async t=>{
+  const list=mount(t,'overview','',()=>Response.json({users:14,today:1,active:3,banned:2,pending:1,
+    trend:[{day:'12/30',registered:2,count:10}],recent:[]}),undefined,true)
+  await list.render()
+  const page=text(list.container)
+  assert.doesNotMatch(page,/应用管理|身份组|启用应用|接入应用|注销处理|投递失败|系统设置|NaN/)
+  assert.match(page,/今日注册/)
+  assert.match(page,/今日活跃/)
+  assert.match(page,/账号申诉/)
+  assert.ok(list.container.all('a').some(el=>el.attrs.get('href')==='/admin/security'))
+  assert.ok(list.container.all('main')[0].all('a').some(el=>el.attrs.get('href')==='/admin/security'&&text(el).includes('安全中心')))
+  assert.match(page,/技术文档/)
+  assert.ok(!list.container.all('a').some(a=>/\/admin\/(?:apps|settings|groups)|tab=(?:manual|jobs)/.test(a.attrs.get('href')??'')))
+  await list.close()
+})
+
+for(const tab of ['jobs','manual']){
+  test('operator security tab cannot even load '+tab,async t=>{
+    const list=mount(t,'security',tab,()=>Response.json({items:[{id:123,action:'login',ip:'10.0.0.*'}]}),undefined,true)
+    await list.render()
+    assert.deepEqual(list.requests.map(url=>url.pathname),['/api/v1/admin/audit'])
+    const page=text(list.container)
+    assert.doesNotMatch(page,/通知投递|注销处理|查看/)
+    assert.match(page,/10\.0\.0\.\*/)
+    await list.close()
+  })
+}
+test('operator risk events omit policy requests and quota releases',async t=>{
+  const list=mount(t,'risk','',()=>Response.json({items:['quota','cooldown'].map((reason,id)=>({
+    id,reason,action:'register',result:'blocked',until:'2099-04-01T00:00:00Z',
+  }))}),undefined,true)
+  await list.render()
+  assert.deepEqual(list.requests.map(url=>url.pathname),['/api/v1/admin/risk/events'])
+  assert.doesNotMatch(text(list.container),/放行一次|编辑策略/)
+  assert.match(text(list.container),/解除限制/)
+  await list.close()
+})
+test('operator user details limit profile and device actions and require reasons',async t=>{
+  const original=globalThis.FormData
+  Object.assign(globalThis,{FormData:class {entries(){return [['reason','moderation']]}}})
+  t.after(()=>Object.assign(globalThis,{FormData:original}))
+  const commands:unknown[]=[]
+  const list=mount(t,'users','',(url,init)=>{
+    if(url.pathname.endsWith('/change')){commands.push(JSON.parse(String(init.body)));return Response.json({ok:true})}
+    return Response.json({user:{id:10002,nickname:'用户',username:'new',mfa:true,avatar:'avatar',
+      email:'s***@example.invalid',sessions:[{id:'session-ref',browser:'Safari',os:'Mac'}],created_at:'2026-04-01T00:00:00Z'}})
+  },'/admin/users/10002',true)
+  await list.render()
+  const main=list.container.all('main')[0]
+  const find=(label:string)=>main.all('button').find(b=>text(b)===label)!
+  assert.doesNotMatch(text(main),/身份组|修改昵称|查看|移交|上传头像/)
+  assert.match(text(main),/邮箱已验证/)
+  assert.match(text(main),/重置昵称/)
+  assert.match(text(main),/恢复默认头像/)
+  assert.equal(main.all('input').length,0)
+  await act(async()=>find('退出此设备').fire('click'))
+  const dialog=list.container.all('dialog')[0]
+  assert.match(text(dialog),/操作原因/)
+  await act(async()=>dialog.all('form')[0].fire('submit'))
+  assert.deepEqual(commands,[{action:'exit',id:10002,sid:'session-ref',reason:'moderation',until:null}])
+  await list.close()
+})
+test('operators cannot unban accounts banned by another administrator',async t=>{
+  const list=mount(t,'users','',()=>Response.json({user:{id:10002,nickname:'用户',username:'new',banned:true,can_unban:false,
+    until:'2099-01-01T00:00:00Z',sessions:[],created_at:'2026-04-01T00:00:00Z'}}),'/admin/users/10002',true)
+  await list.render()
+  assert.doesNotMatch(text(list.container),/解除封禁/)
+  await list.close()
+})
+
+test('operator appeal review protects app names, requires a reason for rejection and permits approval',async t=>{
+  const original=globalThis.FormData
+  Object.assign(globalThis,{FormData:class {entries(){return [['reason','inconsistent evidence']]}}})
+  t.after(()=>Object.assign(globalThis,{FormData:original}))
+  const decisions:unknown[]=[]
+  const item={id:'case-z',user_id:10002,login:'user-z',state:'pending',contact:'s***@example.invalid',
+    verified_contact:true,proof:'code',score:90,possible:100,unlocked_until:Date.now()/1000+3600,
+    evidence:{apps:{score:20,possible:20,selected:['PrivateApp']}}}
+  const list=mount(t,'security','appeals',(url,init)=>{
+    if(url.pathname.endsWith('/view'))return Response.json(item)
+    if(url.pathname.endsWith('/decide')){decisions.push(JSON.parse(String(init.body)));return Response.json({ok:true})}
+    return Response.json({items:[item]})
+  },'/admin/security',true)
+  try{
+    await list.render()
+    const button=(name:string)=>list.container.all('button').find(b=>text(b).includes(name))!
+    await act(async()=>button(item.login).fire('click'))
+    const review=list.container.all('dialog')[0]
+    assert.doesNotMatch(text(review),/PrivateApp/)
+    assert.match(text(review),/邮箱已验证/)
+    assert.match(text(review),/同意/)
+    await act(async()=>button('拒绝').fire('click'))
+    assert.equal(decisions.length,0)
+    assert.match(text(review),/操作原因/)
+    await act(async()=>review.all('form')[0].fire('submit'))
+    assert.deepEqual(decisions,[{id:'case-z',decision:'deny',verified:false,reason:'inconsistent evidence'}])
+  }finally{await list.close()}
 })
 
 test('operation log still has its own page controls',async t=>{

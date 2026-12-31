@@ -96,7 +96,7 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
     </>}
     {step===previewAt&&<>
       <label className="check"><input type="checkbox" checked={data.enabled} disabled={external&&!canEnable(data.policy,data.groups)} onChange={e=>patch('enabled',e.target.checked)}/>{tr("启用应用")}</label>
-      <small>{external?tr('未配置有效准入规则时，所有账号都无法进入，包括超级管理员。'):tr('所有正常账号均可登录，应用负责检查业务权限。')}</small>
+      <small>{external?tr('未配置有效准入规则时，所有账号都无法进入，包括系统管理员。'):tr('所有正常账号均可登录，应用负责检查业务权限。')}</small>
     </>}
     {review&&<div className="card inset">
       <Setting icon={<AppWindow/>} title={data.product+' · '+data.name} description={data.enabled?(external?policies[data.policy]:tr('已启用')):tr('未启用')}/>

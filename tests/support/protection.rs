@@ -61,10 +61,18 @@ async fn verify_action_and_quota() {
     assert_eq!(event["reason"], "quota");
     assert!(event.get("device").is_none());
     admin
-        .post("admin/risk/release", json!({"id":event["id"]}), 200)
+        .post(
+            "admin/risk/release",
+            json!({"id":event["id"],"reason":"测试"}),
+            200,
+        )
         .await;
     admin
-        .post("admin/risk/release", json!({"id":event["id"]}), 409)
+        .post(
+            "admin/risk/release",
+            json!({"id":event["id"],"reason":"测试"}),
+            409,
+        )
         .await;
     assert_eq!(start(&mut b, "register").await["stage"], "challenge");
     f.close().await;
@@ -251,7 +259,7 @@ async fn risk_controls_enforce_thresholds_and_release_cooldown() {
     let id = &events["items"][0]["id"];
     assert_eq!(events["items"][0]["reason"], "cooldown");
     owner
-        .post("admin/risk/release", json!({"id":id}), 200)
+        .post("admin/risk/release", json!({"id":id,"reason":"测试"}), 200)
         .await;
     assert_eq!(start(&mut b, "login").await["method"], "slide");
     b.post("auth/verify/start", json!({"action":"login"}), 429)

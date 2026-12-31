@@ -130,7 +130,7 @@ function NewAppeal(){
       {step===0&&<>
         <Field name="login" required label={tr("用户名或数字 ID")} maxLength={20} readOnly={!!verified}/>
         <Field name="contact" label={tr("可联系的邮箱")} icon={<Mail/>} type="email" required maxLength={254} readOnly={!!verified}/>
-        {!session.mail?<Notice>{tr("邮件服务尚未配置，暂不能核验联系邮箱，请联系站主。")}</Notice>:
+        {!session.mail?<Notice>{tr("邮件服务尚未配置，暂不能核验联系邮箱，请联系系统管理员。")}</Notice>:
           verified?<><OTP name="email_code" label={tr("邮箱验证码")}/>
             <div className="between"><small>{tr("5 分钟内有效")}</small><button type="button" className="text-btn" disabled={task.busy}
               onClick={()=>{task.clear();setVerified(undefined)}}>{tr("修改信息或重发")}</button></div></>:<HumanCheck check={check}/>}

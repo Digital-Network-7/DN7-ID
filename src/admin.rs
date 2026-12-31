@@ -1,9 +1,15 @@
 use crate::*;
 use axum::{extract::State as S, routing::post};
 use sqlx::Row;
+
+mod operator;
+
 async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
-    s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     let timezone = locale::timezone(&s, &h).await?;
+    if !me.owner {
+        return operator::overview(&s, timezone).await;
+    }
     let data=sqlx::query_scalar::<_,Value>(
        "SELECT jsonb_build_object(
        'users',(SELECT count(*) FROM users WHERE removed_at IS NULL),
@@ -26,39 +32,66 @@ async fn overview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
 
 use axum::extract::{Path, Query};
 async fn users(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     let q = p.q.trim().to_ascii_lowercase();
     if q.len() > 254 {
         return Err(bad("查询过长"));
     }
-    let batch = p.scroll::<pagination::NumberKey>(&s, me.id, "users")?;
+    let batch = p.scroll::<pagination::NumberKey>(
+        &s,
+        me.id,
+        if me.owner { "users" } else { "operator.users" },
+    )?;
     let (at, id) = batch.after.unzip();
-    let users=sqlx::query_as("SELECT jsonb_build_object('id',id,'nickname',nickname,'avatar',avatar,'username',username,'owner',owner,
-     'email_verified',email IS NOT NULL,'created_at',created_at,'pending',deleting_at IS NOT NULL,'banned',coalesce(banned_until>now(),false),
+    let users=sqlx::query_as("SELECT jsonb_build_object('id',id,'nickname',nickname,'avatar',avatar,'username',username,
+     'owner',owner,'operator',($7 AND dn7_operator(id)), 'email_verified',email IS NOT NULL,
+     'last_login',(SELECT at FROM audit WHERE user_id=u.id AND action='login' ORDER BY at DESC LIMIT 1),
+     'created_at',created_at,'pending',deleting_at IS NOT NULL,'banned',coalesce(banned_until>now(),false),
      'mfa',totp IS NOT NULL), (created_at,id)
-     FROM users u WHERE removed_at IS NULL AND ($1='' OR id=$2 OR starts_with(lower(username),$1) OR lower(email)=$1 OR strpos(lower(nickname),lower($1))>0)
-     AND ($5::timestamptz IS NULL OR created_at < $5 OR (created_at=$5 AND id > $6))
+     FROM users u WHERE removed_at IS NULL AND ($7 OR NOT dn7_protected(id))
+       AND ($1='' OR id=$2 OR starts_with(lower(username),$1) OR ($7 AND lower(email)=$1) OR strpos(lower(nickname),lower($1))>0)
+       AND ($5::timestamptz IS NULL OR created_at < $5 OR (created_at=$5 AND id > $6))
      ORDER BY created_at DESC,id LIMIT $4 OFFSET $3")
      .bind(&q).bind(q.parse::<i64>().unwrap_or(-1)).bind(batch.offset()).bind(batch.limit())
-     .bind(at).bind(id).fetch_all(&s.pool).await?;
+     .bind(at).bind(id).bind(me.owner).fetch_all(&s.pool).await?;
     batch.response(users)
 }
 async fn detail(S(s): S<State>, h: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
-    s.admin(&h).await?;
-    let mut user=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'nickname',nickname,'username',username,'avatar',avatar,'owner',owner,
+    let me = s.staff(&h).await?;
+    let mut user=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'nickname',nickname,'username',username,'avatar',avatar,
+        'owner',owner,'operator',dn7_operator(id),
         'email',CASE WHEN email IS NOT NULL THEN left(email,1)||'***@***' END,
+        'last_login',(SELECT at FROM audit WHERE user_id=u.id AND action='login' ORDER BY at DESC LIMIT 1),
         'created_at',created_at,'deleting_at',deleting_at,'reason',ban_reason,'banned',coalesce(banned_until>now(),false),'until',banned_until,
+        'can_unban',coalesce(banned_until>now() AND ($2 OR banned_by=$3),false),
         'mfa',totp IS NOT NULL,
         'bans',(SELECT coalesce(jsonb_agg(to_jsonb(b)),'[]') FROM
          (SELECT at,action,detail->>'reason' AS reason,detail->>'until' AS until FROM audit
-          WHERE target=u.id::text AND action IN ('admin.user.ban','admin.user.unban') ORDER BY at DESC,id DESC LIMIT 30) b),
-        'groups',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',r.id,'name',r.name,'expires_at',m.expires_at)),'[]') FROM memberships m JOIN roles r ON r.id=m.role_id WHERE m.user_id=u.id AND (m.expires_at IS NULL OR m.expires_at>now())))
-        FROM users u WHERE id=$1 AND removed_at IS NULL").bind(id).fetch_one(&s.pool).await?;
+          WHERE target=u.id::text AND action IN ('admin.user.ban','admin.user.unban') ORDER BY at DESC,id DESC LIMIT 30) b))
+        || CASE WHEN $2 THEN jsonb_build_object('groups',
+           (SELECT coalesce(jsonb_agg(jsonb_build_object('id',r.id,'name',r.name,'expires_at',m.expires_at)
+             ORDER BY r.builtin DESC,(r.name='系统管理员') DESC,r.id),'[]') FROM memberships m JOIN roles r ON r.id=m.role_id
+            WHERE m.user_id=u.id AND (m.expires_at IS NULL OR m.expires_at>now()))) ELSE '{}'::jsonb END
+        FROM users u WHERE id=$1 AND removed_at IS NULL AND ($2 OR NOT dn7_protected(id))")
+        .bind(id).bind(me.owner).bind(me.id).fetch_one(&s.pool).await?;
     user["sessions"] = json!(account::device_list(&s, id, None).await?);
+    if !me.owner {
+        // Do not expose sessions created after a simultaneous promotion.
+        sqlx::query(
+            "SELECT id FROM users WHERE id=$1 AND NOT dn7_protected(id) AND dn7_operator($2)",
+        )
+        .bind(id)
+        .bind(me.id)
+        .fetch_one(&s.pool)
+        .await?;
+    }
     Ok(Json(json!({"user":user})))
 }
 async fn audit(S(s): S<State>, h: HeaderMap, Query(p): Query<List>) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
+    if !me.owner {
+        return operator::audit(&s, me.id, p).await;
+    }
     let batch = p.scroll::<pagination::NumberKey>(&s, me.id, "audit")?;
     let (at, id) = batch.after.unzip();
     let items=sqlx::query_as("SELECT jsonb_build_object('id',id,'user_id',user_id,'action',action,'target',target,'at',at,'detail',detail), (at,id)
@@ -100,6 +133,34 @@ async fn reveal(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Js
     .await?;
     Ok(Json(json!({"value":val})))
 }
+// Actor and account locks must be taken in the same order as role mutations.
+// A new statement after the lock sees any just-committed change of membership.
+pub(super) async fn lock_target(
+    s: &State,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    me: &session::Viewer,
+    id: i64,
+) -> Result<sqlx::postgres::PgRow> {
+    sqlx::query("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE")
+        .bind(me.id)
+        .bind(id)
+        .fetch_all(&mut **tx)
+        .await?;
+    s.lock_staff(tx, me).await?;
+    Ok(sqlx::query(
+        "SELECT dn7_protected(id) AS protected,
+            coalesce(banned_until>now(),false) AS banned,
+            coalesce(banned_by=$3,false) AS mine,
+            deleting_at IS NOT NULL AS deleting
+        FROM users WHERE id=$1 AND removed_at IS NULL AND ($2 OR NOT dn7_protected(id))",
+    )
+    .bind(id)
+    .bind(me.owner)
+    .bind(me.id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 async fn avatar(
     S(s): S<State>,
     h: HeaderMap,
@@ -107,114 +168,111 @@ async fn avatar(
     b: axum::body::Bytes,
 ) -> Result<Json<Value>> {
     let me = s.admin(&h).await?;
-    let result = account::upload(&s, uid, b.to_vec()).await?;
-    s.audit(
-        Some(me.id),
-        "admin.avatar",
-        Some(&uid.to_string()),
-        ip(&h),
-        json!({}),
-    )
-    .await?;
-    Ok(result)
+    let reason = percent_encoding::percent_decode_str(head(&h, "x-dn7-reason"))
+        .decode_utf8()
+        .map_err(|_| bad("数据格式有误"))?;
+    let input = json!({"reason":reason});
+    let note = required(&input, "reason", 200)?;
+    account::upload_as(&s, uid, b.to_vec(), Some((&me, ip(&h), note))).await
 }
-async fn transfer_preview(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
-    let preview = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object(
-            'manual',m.manual AND (m.manual_expires_at IS NULL OR m.manual_expires_at>now()),
-            'manual_expires_at',m.manual_expires_at,
-            'apps',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'product',c.product,
-                'name',c.name) ORDER BY c.product,c.name,c.id),'[]')
-                FROM client_roles cr JOIN clients c ON cr.client_id=c.id WHERE cr.role_id=m.role_id))
-         FROM memberships m WHERE m.user_id=$1 AND m.automatic",
-    )
-    .bind(me.id)
-    .fetch_one(&s.pool)
-    .await?;
-    Ok(Json(preview))
-}
+
 async fn change(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     let id = number(&v, "id")?;
     let action = field(&v, "action");
-    if action == "transfer" {
-        account::fresh(&s, &h, &me, &v).await?;
-    }
+    let reason = required(&v, "reason", 200)?;
     let mut tx = s.pool.begin().await?;
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND owner FOR UPDATE")
-        .bind(me.id)
-        .fetch_one(&mut *tx)
-        .await?;
-    let user = sqlx::query(
-        "SELECT id,owner,deleting_at IS NOT NULL OR coalesce(banned_until>now(),false) AS blocked,
-       totp IS NOT NULL AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let mut notes = json!({});
+    let user = lock_target(&s, &mut tx, &me, id).await?;
+    let mut notes = json!({"reason":reason});
     match action {
-        "rename" => {
+        "rename" | "reset_nickname" => {
+            if user.get::<bool, _>("deleting") {
+                return Err(denied());
+            }
+            let nickname = if action == "reset_nickname" {
+                format!("用户{id}")
+            } else if me.owner {
+                required(&v, "nickname", 40)?.to_owned()
+            } else {
+                return Err(denied());
+            };
             sqlx::query("UPDATE users SET nickname=$2 WHERE id=$1")
                 .bind(id)
-                .bind(required(&v, "nickname", 40)?)
+                .bind(nickname)
+                .execute(&mut *tx)
+                .await?;
+        }
+        "reset_avatar" => {
+            if user.get::<bool, _>("deleting") {
+                return Err(denied());
+            }
+            sqlx::query("DELETE FROM avatars WHERE user_id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE users SET avatar=NULL WHERE id=$1")
+                .bind(id)
                 .execute(&mut *tx)
                 .await?;
         }
         "ban" | "unban" | "exit" => {
-            if user.get::<bool, _>("owner") {
+            if user.get::<bool, _>("protected") {
                 return Err(denied());
             }
+            let mut revoke_all = true;
             if action == "ban" {
-                let reason = required(&v, "reason", 200)?;
+                // Never let an operator shorten or overwrite an existing restriction.
+                if !me.owner && user.get::<bool, _>("banned") {
+                    return Err(denied());
+                }
                 let until: Option<chrono::DateTime<chrono::Utc>> =
                     serde_json::from_value(v["until"].clone())?;
-                if until.is_some_and(|u| u <= chrono::Utc::now()) {
+                let now = chrono::Utc::now();
+                if until.is_some_and(|u| u <= now) {
                     return Err(bad("请选择未来的解封时间"));
                 }
-                notes = json!({"until":until,"reason":reason});
-                sqlx::query("UPDATE users SET banned_until=coalesce($2,'9999-12-31'::timestamptz),ban_reason=$3 WHERE id=$1").bind(id).bind(until).bind(reason).execute(&mut *tx).await?;
+                if !me.owner && until.is_none_or(|u| u > now + chrono::Duration::days(30)) {
+                    return Err(bad("封禁期限不能超过 30 天"));
+                }
+                notes["until"] = json!(until);
+                sqlx::query("UPDATE users SET banned_until=coalesce($2,'9999-12-31'::timestamptz),ban_reason=$3,banned_by=$4 WHERE id=$1")
+                    .bind(id).bind(until).bind(reason).bind(me.id).execute(&mut *tx).await?;
             } else if action == "unban" {
-                sqlx::query("UPDATE users SET banned_until=NULL,ban_reason=NULL WHERE id=$1")
+                if !me.owner && (!user.get::<bool, _>("mine") || !user.get::<bool, _>("banned")) {
+                    return Err(Error(
+                        StatusCode::FORBIDDEN,
+                        "access_denied",
+                        "只能解除自己执行的封禁",
+                    ));
+                }
+                sqlx::query(
+                    "UPDATE users SET banned_until=NULL,ban_reason=NULL,banned_by=NULL WHERE id=$1",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            } else if let Some(value) = v.get("sid") {
+                // Only the device's public reference is accepted here. Malformed
+                // or empty references cannot silently sign out every device.
+                let device: Uuid = serde_json::from_value(value.clone())?;
+                sqlx::query("DELETE FROM sessions WHERE user_id=$1 AND ref=$2 RETURNING ref")
+                    .bind(id)
+                    .bind(device)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                notes["device"] = json!(device);
+                revoke_all = false;
+            }
+            if revoke_all {
+                sqlx::query("UPDATE users SET auth_version=auth_version+1 WHERE id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM sessions WHERE user_id=$1")
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
             }
-            sqlx::query("UPDATE users SET auth_version=auth_version+1 WHERE id=$1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        "transfer" => {
-            if id == me.id
-                || user.get::<bool, _>("blocked")
-                || !user.get::<bool, _>("mfa")
-                || !flag(&v, "confirm")
-            {
-                return Err(conflict(
-                    "接任者须为已开启二次验证的正常账号，请再次确认移交",
-                ));
-            }
-            sqlx::query(
-                "UPDATE users SET owner=false,auth_version=auth_version+1 WHERE id=$1 AND owner",
-            )
-            .bind(me.id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("UPDATE users SET owner=true,auth_version=auth_version+1 WHERE id=$1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM sessions WHERE user_id IN ($1,$2)")
-                .bind(id)
-                .bind(me.id)
-                .execute(&mut *tx)
-                .await?;
         }
         _ => return Err(bad("操作无法执行")),
     }
@@ -267,7 +325,6 @@ pub fn routes() -> Router<State> {
         .route("/admin/overview", get(overview))
         .route("/admin/users", get(users))
         .route("/admin/users/{id}", get(detail))
-        .route("/admin/users/transfer", get(transfer_preview))
         .route("/admin/users/change", post(change))
         .route(
             "/admin/users/{id}/avatar",

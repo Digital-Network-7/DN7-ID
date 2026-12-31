@@ -36,16 +36,20 @@ fn demo_group() -> Value {
 
 const ADMIN_ID: &str = "2ee3a313-e37e-4cfe-a6cf-9ae38639d394";
 fn admin_group() -> Value {
-    json!({"id":ADMIN_ID,"name":"管理员"})
+    json!({"id":ADMIN_ID,"name":"系统管理员"})
+}
+
+fn operator_group() -> Value {
+    json!({"id":"729d8252-b0f6-4bbb-a2bf-07e368514213","name":"DN7-ID 管理员"})
 }
 
 fn internal_claims(body: &mut Value, scenario: &str) {
-    let groups = if matches!(scenario, "admin" | "super_admin") {
-        json!([admin_group(), demo_group()])
-    } else {
-        json!([demo_group()])
+    let groups = match scenario {
+        "system_admin" => json!([admin_group(), demo_group()]),
+        "operator" => json!([operator_group(), demo_group()]),
+        _ => json!([demo_group()]),
     };
-    set_identity_claims(body, groups, scenario == "super_admin", ADMIN_ID);
+    set_identity_claims(body, groups, scenario == "system_admin");
 }
 
 fn example(raw: &str, origin: &str) -> Result<Response> {
@@ -75,7 +79,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     }
     let scenario = get("scenario", "success");
     let debug = scenario == "debug";
-    if (debug || matches!(scenario, "admin" | "super_admin")) && !internal {
+    if (debug || matches!(scenario, "operator" | "system_admin")) && !internal {
         return Err(bad("此接口仅用于内部应用"));
     }
     let base: &[&str] = if debug { &DEBUG_SCOPES } else { &BASE };
@@ -117,7 +121,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     };
     let now = Utc::now().timestamp();
     let result = match (endpoint, scenario) {
-        ("groups", "success") => json!({"items":[admin_group(), demo_group()]}),
+        ("groups", "success") => json!({"items":[admin_group(), operator_group(),demo_group()]}),
         ("groups", "empty") => json!({"items":[]}),
         ("access", "success" | "denied") => json!({"allowed":scenario == "success"}),
         ("events", "success") => json!({"items":[
@@ -155,7 +159,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
             }
             body
         }
-        ("userinfo", "success" | "admin" | "super_admin" | "debug") => {
+        ("userinfo", "success" | "operator" | "system_admin" | "debug") => {
             let mut body = json!({"sub":sub});
             if scopes.contains(&"profile") {
                 body["nickname"] = json!("示例用户");
@@ -178,7 +182,7 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
             }
             body
         }
-        ("introspect", "success" | "admin" | "super_admin" | "debug") => {
+        ("introspect", "success" | "operator" | "system_admin" | "debug") => {
             let mut body = json!({"active":true,"iss":issuer,"client_id":client,"sub":sub,
                 "token_type":"Bearer","exp":now+900,"scope":scopes.join(" ")});
             if internal {
@@ -234,20 +238,31 @@ mod tests {
     async fn role_samples_match_membership_and_never_apply_to_authorized_apps() {
         for (scenario, admin, owner) in [
             ("success", false, false),
-            ("admin", true, false),
-            ("super_admin", true, true),
+            ("operator", true, false),
+            ("system_admin", true, true),
         ] {
             for endpoint in ["userinfo", "introspect"] {
                 let sample = internal(&format!("endpoint={endpoint}&scenario={scenario}")).await;
-                assert_eq!(sample["super_admin"], owner);
-                assert_eq!(sample["admin"], admin);
+                assert_eq!(sample["is_system_admin"], owner);
+                assert!(sample.get("super_admin").is_none());
+                assert!(sample.get("admin").is_none());
+                assert_eq!(
+                    sample["groups"][0]["name"],
+                    if owner {
+                        "系统管理员"
+                    } else if admin {
+                        "DN7-ID 管理员"
+                    } else {
+                        "示例身份组"
+                    }
+                );
                 assert_eq!(
                     sample["groups"]
                         .as_array()
                         .unwrap()
                         .iter()
                         .any(|g| g["id"] == ADMIN_ID),
-                    admin
+                    owner
                 );
                 if admin {
                     assert!(
@@ -290,7 +305,7 @@ mod tests {
         );
         let user = internal("endpoint=userinfo&scenario=debug").await;
         assert!(user.get("email").is_none());
-        assert_eq!(user["admin"], false);
+        assert_eq!(user["is_system_admin"], false);
         for key in [
             "logout",
             "email",
@@ -313,12 +328,13 @@ mod tests {
     async fn directory_is_sorted_and_includes_groups_outside_the_users_memberships() {
         let directory = internal("endpoint=groups").await;
         let items = directory["items"].as_array().unwrap();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
         assert_eq!(items[0]["id"], ADMIN_ID);
-        assert!(items[0]["id"].as_str() < items[1]["id"].as_str());
+        assert_eq!(items[0]["name"], "系统管理员");
+        assert_eq!(items[1]["name"], "DN7-ID 管理员");
         assert_eq!(
             internal("endpoint=userinfo").await["groups"],
-            json!([items[1]])
+            json!([items[2]])
         );
         for item in items {
             assert_eq!(item.as_object().unwrap().len(), 2);

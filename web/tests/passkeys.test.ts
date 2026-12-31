@@ -106,6 +106,7 @@ test('security exposes one management link and no inline list request even at th
 test('manager shows relative usage and only the current sign-in, with exact dates and named controls in details',async t=>{
   const {box,more}=await mount(t)
   assert.equal(box.all('a')[0].attrs.get('href'),'/account/security')
+  assert.match(text(box),/通行密钥登录与勾选「记住我」的登录有效期相同/)
   assert.match(text(box),/Apple Password.*尚未使用.*不跳过二次验证.*USB key.*当前登录.*最近使用.*2小时前.*可跳过二次验证/)
   assert.doesNotMatch(text(box),/当前设备|添加于|2026|同步|重命名|移除/)
   assert.equal(box.all('input').length,0)

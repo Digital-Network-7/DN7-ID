@@ -9,19 +9,19 @@ async fn login(app: &Site, f: &Instance, user: &mut Browser) -> Value {
 #[ignore = "requires isolated local PostgreSQL and Redis"]
 async fn internal_flags_are_live_and_private() {
     let (f, mut owner, mut user, own, other) = sites().await;
-    let admin = roles::administrator(&mut owner).await;
+    let admin = roles::create(&mut owner, "业务管理").await;
     let a = login(&own, &f, &mut owner).await;
     let b = login(&own, &f, &mut user).await;
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
         .unwrap();
     for r in [own.inspect(&f, &a).await, own.info(&f, &a).await] {
-        assert_eq!(r["super_admin"], true);
-        assert_eq!(r["admin"], true);
+        assert_eq!(r["is_system_admin"], true);
+        assert!(r.get("admin").is_none() && r.get("super_admin").is_none());
     }
     for r in [own.inspect(&f, &b).await, own.info(&f, &b).await] {
-        assert_eq!(r["super_admin"], false);
-        assert_eq!(r["admin"], false);
+        assert_eq!(r["is_system_admin"], false);
+        assert!(r.get("admin").is_none() && r.get("super_admin").is_none());
     }
     let code = other.approve(&mut user, "openid", Some(&[])).await;
     let ext = other.exchange(&f, &code, 200).await;
@@ -30,7 +30,7 @@ async fn internal_flags_are_live_and_private() {
         other.info(&f, &ext).await,
         claims(&a),
     ] {
-        for k in ["admin", "super_admin", "groups"] {
+        for k in ["admin", "super_admin", "groups", "is_system_admin"] {
             assert!(r.get(k).is_none())
         }
     }
@@ -41,16 +41,14 @@ async fn internal_flags_are_live_and_private() {
             200,
         )
         .await;
-    assert_eq!(own.inspect(&f, &b).await["admin"], true);
-    assert_eq!(own.info(&f, &b).await["super_admin"], false);
-    sqlx::query(
-        "UPDATE memberships SET manual_expires_at=now()-interval '1 second' WHERE user_id=$1",
-    )
-    .bind(uid)
-    .execute(&f.state.pool)
-    .await
-    .unwrap();
-    assert_eq!(own.info(&f, &b).await["admin"], false);
+    assert_eq!(own.inspect(&f, &b).await["groups"][0]["id"], admin["id"]);
+    assert_eq!(own.info(&f, &b).await["is_system_admin"], false);
+    sqlx::query("UPDATE memberships SET expires_at=now()-interval '1 second' WHERE user_id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(own.info(&f, &b).await["groups"], json!([]));
     assert_eq!(own.inspect(&f, &b).await["active"], true);
     f.close().await;
 }
@@ -112,7 +110,8 @@ async fn internal_debug_credentials_are_separate_and_expire() {
     assert_eq!(debug.inspect(&f, &real).await["active"], false);
     let data = debug.info(&f, &t).await;
     assert!(data.get("email").is_none());
-    assert_eq!(data["admin"], false);
+    assert_eq!(data["is_system_admin"], false);
+    assert!(data.get("admin").is_none() && data.get("super_admin").is_none());
     for path in [
         "/api/v1/app/groups",
         "/api/v1/app/users/10001/access",
@@ -190,30 +189,20 @@ async fn internal_debug_credentials_are_separate_and_expire() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn owner_transfer_without_group_delta_still_notifies_each_party_once() {
+async fn system_grant_and_demotion_notify_each_affected_user_once() {
     let (f, mut owner, mut user, own, _) = sites().await;
     let uid = user.get("session", 200).await["user"]["id"]
         .as_i64()
         .unwrap();
-    let role = roles::administrator(&mut owner).await;
-    for id in [uid, 10001] {
-        owner
-            .post(
-                "admin/groups/member",
-                json!({"id":role["id"],"source":"manual","user_id":id}),
-                200,
-            )
-            .await;
-    }
     let before = login(&own, &f, &mut owner).await;
     let after = login(&own, &f, &mut user).await;
     let mut tx = f.state.pool.begin().await.unwrap();
-    sqlx::query("UPDATE users SET owner=false WHERE id=10001")
+    sqlx::query("UPDATE users SET owner=true,totp='fixture' WHERE id=$1")
+        .bind(uid)
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("UPDATE users SET owner=true,totp='fixture' WHERE id=$1")
-        .bind(uid)
+    sqlx::query("UPDATE users SET owner=false WHERE id=10001")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -227,10 +216,18 @@ async fn owner_transfer_without_group_delta_still_notifies_each_party_once() {
             (uid, "groups.changed".into())
         ]
     );
-    for (t, super_admin) in [(&before, false), (&after, true)] {
+    for (t, system) in [(&before, false), (&after, true)] {
         for v in [own.info(&f, t).await, own.inspect(&f, t).await] {
-            assert_eq!(v["admin"], true);
-            assert_eq!(v["super_admin"], super_admin);
+            assert!(v.get("admin").is_none());
+            assert_eq!(v["is_system_admin"], system);
+            assert_eq!(
+                v["groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|g| g["name"] == "系统管理员"),
+                system
+            );
         }
     }
     f.close().await;

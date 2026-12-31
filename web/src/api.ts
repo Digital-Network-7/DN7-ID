@@ -6,7 +6,7 @@ import {useToasts,type ToastKind} from './Toasts'
 
 export type User = {
   id: number; username: string; nickname: string; email: string | null
-  avatar: string | null; owner: boolean; totp_enabled: boolean; passkeys: number
+  avatar: string | null; owner: boolean; operator: boolean; operator_until?: string|null; totp_enabled: boolean; passkeys: number
   created_at: string; renamed_at?: string; remembered: boolean; device: string; current: string
 }
 export type Session = {
@@ -29,14 +29,15 @@ export class RequestError extends Error {
   constructor(code: string, message: string,reason?:string,status?:number) { super(message); this.code = code; this.reason=reason; this.status=status }
 }
 export const message = (err: unknown) => err instanceof RequestError||err instanceof UserFeedback ? err.message : tr('本次操作未完成，请稍后重试')
-export async function api<T = Row>(path: string, data?: unknown, cancel?:AbortSignal): Promise<T> {
+export async function api<T = Row>(path: string, data?: unknown, cancel?:AbortSignal, avatarReason?:string): Promise<T> {
   const post = data !== undefined
   const raw = data instanceof Blob
   const timeout=AbortSignal.timeout(25000)
   const signal=cancel&&typeof AbortSignal.any==='function'?AbortSignal.any([timeout,cancel]):timeout
   const res = await fetch('/api/v1/' + path, {
     method: post ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
-    headers: { 'x-dn7-request': '1', 'X-DN7-Language':language, 'X-DN7-Timezone':timeZone, ...(post ? { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' } : {}) },
+    headers: { 'x-dn7-request': '1', 'X-DN7-Language':language, 'X-DN7-Timezone':timeZone,
+      ...(raw && avatarReason ? {'X-DN7-Reason':encodeURIComponent(avatarReason)} : {}), ...(post ? { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' } : {}) },
     body: post ? (raw ? data : JSON.stringify(data)) : undefined,
     signal
   }).catch(() => {

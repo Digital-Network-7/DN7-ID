@@ -103,7 +103,7 @@ fn uuid(v: &Value) -> Result<Uuid> {
 }
 async fn groups(S(s): S<State>, h: HeaderMap) -> Result<Json<Value>> {
     s.admin(&h).await?;
-    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',r.id,'name',r.name,'builtin',r.builtin,'created_at',r.created_at,'members',(SELECT count(*) FROM memberships WHERE role_id=r.id AND (expires_at IS NULL OR expires_at>now())),'apps',(SELECT count(*) FROM client_roles WHERE role_id=r.id)) FROM roles r ORDER BY r.builtin DESC,r.created_at,r.id")
+    let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',r.id,'name',r.name,'builtin',r.builtin,'created_at',r.created_at,'members',(SELECT count(*) FROM memberships WHERE role_id=r.id AND (expires_at IS NULL OR expires_at>now())),'apps',(SELECT count(*) FROM client_roles WHERE role_id=r.id)) FROM roles r ORDER BY r.builtin DESC,(r.name='系统管理员') DESC,r.created_at,r.id")
        .fetch_all(&s.pool).await?;
     Ok(Json(json!({"items":items})))
 }
@@ -115,8 +115,9 @@ async fn members(
 ) -> Result<Json<Value>> {
     s.admin(&h).await?;
     let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',u.id,'nickname',u.nickname,'username',u.username,'expires_at',m.expires_at,
-            'automatic',m.automatic,'manual',m.manual AND (m.manual_expires_at IS NULL OR m.manual_expires_at>now()),'manual_expires_at',m.manual_expires_at)
-        FROM memberships m JOIN users u ON m.user_id=u.id WHERE role_id=$1 AND u.removed_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>now())
+            'locked',u.owner AND r.builtin AND r.name='系统管理员' AND NOT EXISTS(SELECT FROM users WHERE owner AND id<>u.id))
+        FROM memberships m JOIN users u ON m.user_id=u.id JOIN roles r ON r.id=m.role_id
+        WHERE m.role_id=$1 AND u.removed_at IS NULL AND (m.expires_at IS NULL OR m.expires_at>now())
         ORDER BY m.granted_at DESC,m.user_id LIMIT 31 OFFSET $2")
       .bind(id).bind(p.offset()).fetch_all(&s.pool).await?;
     let apps=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',c.id,'name',c.name,'product',c.product) FROM client_roles cr JOIN clients c ON c.id=cr.client_id WHERE cr.role_id=$1").bind(id).fetch_all(&s.pool).await?;
@@ -178,44 +179,119 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
     let uid = number(&v, "user_id")?;
     let expiry: Option<DateTime<Utc>> = serde_json::from_value(v["expires_at"].clone())?;
     let remove = flag(&v, "remove");
-    let mut tx = s.pool.begin().await?;
-    // Serialize with ownership transfer before changing the manual source.
-    sqlx::query("SELECT id FROM users WHERE id=$1 AND owner FOR UPDATE")
-        .bind(admin.id)
-        .fetch_one(&mut *tx)
-        .await?;
-    let automatic = sqlx::query_scalar::<_, bool>(
-        "SELECT automatic FROM memberships WHERE role_id=$1 AND user_id=$2 FOR UPDATE",
-    )
-    .bind(id)
-    .bind(uid)
-    .fetch_optional(&mut *tx)
-    .await?
-    .unwrap_or(false);
-    if (automatic || v.get("source").is_some()) && field(&v, "source") != "manual" {
-        return Err(conflict("站主自动资格随移交变更，只能调整手动授权"));
+    let (name, builtin): (String, bool) =
+        sqlx::query_as("SELECT name,builtin FROM roles WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&s.pool)
+            .await?
+            .ok_or_else(|| conflict("身份组不存在"))?;
+    let system = builtin && name == "系统管理员";
+    if system && expiry.is_some() {
+        return Err(conflict("系统管理员必须永久有效"));
     }
-    if remove {
-        let statement = if automatic {
-            "UPDATE memberships SET manual=false,manual_expires_at=NULL WHERE role_id=$1 AND user_id=$2 AND manual"
-        } else {
-            "DELETE FROM memberships WHERE role_id=$1 AND user_id=$2 AND NOT automatic"
-        };
-        let result = sqlx::query(statement)
+    if !remove && expiry.is_some_and(|e| e <= Utc::now()) {
+        return Err(bad("到期时间应晚于当前时间"));
+    }
+    // Never hold transaction locks across password verification.
+    let reason = if builtin {
+        let reason = required(&v, "reason", 200)?;
+        account::fresh(&s, &h, &admin, &v).await?;
+        Some(reason)
+    } else {
+        None
+    };
+    let mut tx = s.pool.begin().await?;
+    // Serialize opposing changes in a consistent order, then read a fresh
+    // snapshot. A revoked operator or owner cannot finish a queued mutation.
+    sqlx::query("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE")
+        .bind(admin.id)
+        .bind(uid)
+        .fetch_all(&mut *tx)
+        .await?;
+    s.lock_staff(&mut tx, &admin).await?;
+    let (owner, eligible, operator): (bool, bool, bool) = sqlx::query_as(
+        "SELECT owner, nullif(totp,'') IS NOT NULL AND deleting_at IS NULL
+          AND (banned_until IS NULL OR banned_until<=now()), dn7_operator(id)
+         FROM users WHERE id=$1 AND removed_at IS NULL",
+    )
+    .bind(uid)
+    .fetch_one(&mut *tx)
+    .await?;
+    if builtin && !remove {
+        if !eligible {
+            return Err(conflict("请先启用验证器并确认账号状态正常"));
+        }
+        appeals::ensure_clear(&mut tx, uid).await?;
+    }
+    if system {
+        if owner != remove {
+            return Err(conflict(if owner {
+                "该用户已是系统管理员"
+            } else {
+                "该用户不在此身份组中"
+            }));
+        }
+        if remove {
+            sqlx::query("SELECT id FROM roles WHERE id=$1 FOR UPDATE")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let another: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT FROM users WHERE owner AND id<>$1)")
+                    .bind(uid)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if !another {
+                return Err(conflict("请至少保留一名系统管理员"));
+            }
+        }
+        // The ownership trigger maintains the corresponding permanent grant.
+        sqlx::query("UPDATE users SET owner=$2,auth_version=auth_version+1 WHERE id=$1")
+            .bind(uid)
+            .bind(!remove)
+            .execute(&mut *tx)
+            .await?;
+    } else if remove {
+        let result = sqlx::query("DELETE FROM memberships WHERE role_id=$1 AND user_id=$2")
             .bind(id)
             .bind(uid)
             .execute(&mut *tx)
             .await?;
         if result.rows_affected() == 0 {
-            return Err(conflict("该用户没有可移除的手动授权"));
+            return Err(conflict("该用户不在此身份组中"));
         }
     } else {
-        if expiry.is_some_and(|e| e <= Utc::now()) {
-            return Err(bad("到期时间应晚于当前时间"));
-        }
-        sqlx::query("INSERT INTO memberships(role_id,user_id,manual_expires_at) SELECT $1,id,$3 FROM users WHERE id=$2 AND removed_at IS NULL AND deleting_at IS NULL
-          ON CONFLICT(role_id,user_id) DO UPDATE SET manual=true,manual_expires_at=excluded.manual_expires_at, granted_at=now() RETURNING user_id")
+        sqlx::query("INSERT INTO memberships(role_id,user_id,expires_at) SELECT $1,id,$3 FROM users WHERE id=$2 AND removed_at IS NULL AND deleting_at IS NULL
+          ON CONFLICT(role_id,user_id) DO UPDATE SET expires_at=excluded.expires_at, granted_at=now() RETURNING user_id")
             .bind(id).bind(uid).bind(expiry).fetch_one(&mut *tx).await?;
+    }
+    if builtin && !system && operator == remove {
+        sqlx::query("UPDATE users SET auth_version=auth_version+1 WHERE id=$1")
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
+        let changed =
+            sqlx::query("UPDATE passkeys SET skip_second=false WHERE user_id=$1 AND skip_second")
+                .bind(uid)
+                .execute(&mut *tx)
+                .await?;
+        if changed.rows_affected() > 0 {
+            sqlx::query("DELETE FROM sessions WHERE user_id=$1 AND passkey_skipped")
+                .bind(uid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO audit(user_id,action) VALUES($1,'security.passkey_disabled')")
+                .bind(uid)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    if builtin && !remove && (system || (!operator && !owner)) {
+        // A pre-promotion login must not silently acquire console privileges.
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query(
         "INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.membership',$2,$3,$4)",
@@ -223,7 +299,7 @@ async fn change_member(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Re
     .bind(admin.id)
     .bind(id.to_string())
     .bind(ip(&h))
-    .bind(json!({"user_id":uid,"source":"manual","expires_at":expiry,"removed":remove}))
+    .bind(json!({"user_id":uid,"expires_at":expiry,"removed":remove,"reason":reason}))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -13,6 +13,7 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON
 GRANT SELECT,UPDATE ON public.platform TO dn7_runtime;
 GRANT USAGE ON SEQUENCE public.passkey_generation TO dn7_runtime;
 GRANT EXECUTE ON FUNCTION public.dn7_expire_audit(),
+    public.dn7_operator(bigint), public.dn7_protected(bigint),
     public.dn7_event(bigint,text,text,text), public.dn7_effective_groups(bigint),
     public.dn7_admission_counts(text,bigint), public.dn7_group_delta(bigint,uuid[],uuid[])
     TO dn7_runtime;

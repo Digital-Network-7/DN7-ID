@@ -35,7 +35,7 @@ export const endpoints={
 } as const
 export type Endpoint=keyof typeof endpoints
 export const outcomes={
-  success:'成功',admin:'管理员',super_admin:'超级管理员',debug:'本地调试',empty:'空目录',denied:'无权限或已拒绝',expired:'已过期',invalid_client:'应用凭据无效',
+  success:'成功',operator:'DN7-ID 管理员',system_admin:'系统管理员',debug:'本地调试',empty:'空目录',denied:'无权限或已拒绝',expired:'已过期',invalid_client:'应用凭据无效',
   login_required:'需要登录',consent_required:'需要授权',interaction_required:'需要用户操作'
 } as const
 export type Scenario=keyof typeof outcomes
@@ -46,7 +46,7 @@ export function scenarios(type:AppType,endpoint:Endpoint):Scenario[]{
     case 'userinfo':case 'introspect':case 'token':{
       const cases:Scenario[]=['success']
       if(type==='internal'){
-        if(endpoint!=='token')cases.push('admin','super_admin')
+        if(endpoint!=='token')cases.push('operator','system_admin')
         cases.push('debug')
       }
       cases.push('denied','expired')

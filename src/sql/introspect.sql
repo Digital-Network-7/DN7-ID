@@ -7,7 +7,6 @@ LEFT JOIN LATERAL (
                 ELSE pair.subject::text END AS subject, t.expires_at AS expires,
            u.owner, coalesce(membership.required,0) AS required, coalesce(membership.matched,0) AS matched,
            CASE WHEN c.app_type='internal' THEN dn7_effective_groups(u.id) END AS groups,
-           CASE WHEN c.app_type='internal' THEN (SELECT id::text FROM roles WHERE builtin) END AS admin_id,
            ARRAY(
                SELECT x FROM unnest(t.scopes) AS x
                WHERE c.app_type='internal' OR x='openid' OR x=ANY(g.approved)

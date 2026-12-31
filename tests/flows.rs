@@ -563,6 +563,13 @@ async fn administration() {
         .post(
             "admin/users/change",
             json!({"id":uid,"action":"rename","nickname":"新名字"}),
+            400,
+        )
+        .await;
+    admin
+        .post(
+            "admin/users/change",
+            json!({"id":uid,"action":"rename","nickname":"新名字","reason":"用户请求"}),
             200,
         )
         .await;
@@ -610,7 +617,7 @@ async fn administration() {
     admin
         .post(
             "admin/users/change",
-            json!({"id":uid,"action":"unban"}),
+            json!({"id":uid,"action":"unban","reason":"已核实"}),
             200,
         )
         .await;
@@ -757,13 +764,16 @@ async fn routine_service_contract() {
         .await;
     assert_eq!(meta["issuer"], ORIGIN);
     let groups = admin.get("admin/groups", 200).await;
-    assert_eq!(groups["items"].as_array().unwrap().len(), 1);
+    assert_eq!(groups["items"].as_array().unwrap().len(), 2);
     let uid = user
         .post("auth/register", registration("Riverside"), 200)
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let id = groups["items"][0]["id"].clone();
+    let id = admin
+        .post("admin/groups", json!({"name":"测试分组"}), 200)
+        .await["id"]
+        .clone();
     admin.post("admin/groups/member",json!({"id":id,"user_id":uid,"expires_at":(chrono::Utc::now()+chrono::Duration::hours(1))}),200).await;
     let status = admin.get("admin/jobs", 200).await;
     assert!(status["items"].is_array());
@@ -1436,92 +1446,167 @@ async fn parallel_registration_and_independent_browser_sessions() {
 
 #[tokio::test]
 #[ignore = "requires isolated local PostgreSQL and Redis"]
-async fn transfer_is_atomic_and_keeps_group_membership_independent() {
+async fn system_admin_membership_requires_totp_and_retains_other_roles() {
     let f = Instance::start().await;
     let (mut admin, original) = f.enrolled_owner().await;
-    let mut successor = f.browser();
-    let uid = successor
+    let mut colleague = f.browser();
+    let uid = colleague
         .post("auth/register", registration("OrchidDesk"), 200)
         .await["user"]["id"]
         .as_i64()
         .unwrap();
-    let operator = roles::create(&mut admin, "运营组").await;
+    let other = roles::create(&mut admin, "运营组").await;
     let admins = roles::administrator(&mut admin).await;
     let expiry = chrono::Utc::now() + chrono::Duration::days(1);
+    let path = format!("admin/groups/{}", admins["id"].as_str().unwrap());
     admin
         .post(
             "admin/groups/member",
-            json!({"id":admins["id"],"user_id":10001,"source":"manual","expires_at":expiry}),
+            json!({"id":other["id"],"user_id":10001,"expires_at":expiry}),
             200,
         )
         .await;
-    let preview = admin.get("admin/users/transfer", 200).await;
-    assert_eq!(preview["manual"], true);
-    assert_eq!(preview["apps"], json!([]));
-    admin
-        .post(
-            "admin/groups/member",
-            json!({"id":operator["id"],"user_id":10001}),
-            200,
-        )
-        .await;
-    let result = successor
-        .post("account/totp/start", json!({"password":PASSWORD}), 200)
-        .await;
-    let incoming = totp_rs::TOTP::from_url(result["uri"].as_str().unwrap()).unwrap();
-    successor
-        .post(
-            "account/totp/finish",
-            json!({"ticket":result["ticket"],"otp":incoming.generate_current().unwrap()}),
-            200,
-        )
-        .await;
-    successor.get("admin/overview", 403).await;
-    let next = || chrono::Utc::now().timestamp() as u64 + 30;
-    admin.post("admin/users/change",json!({"action":"transfer","id":uid,"confirm":true,"password":PASSWORD,"otp":original.generate(next())}),200).await;
-    assert!(successor.get("session", 200).await["user"].is_null());
-    assert!(admin.get("session", 200).await["user"].is_null());
-    let owner = sqlx::query_scalar::<_, i64>("SELECT id FROM users WHERE owner")
-        .fetch_all(&f.state.pool)
-        .await
-        .unwrap();
-    assert_eq!(owner, vec![uid]);
-    let login = successor
+    let mut add = json!({"id":admins["id"],"user_id":uid,"reason":"批准加入","password":PASSWORD});
+    let (incoming, _) = passkey_tests::enrol(&mut colleague).await;
+    add["otp"] = json!(passkey_tests::fresh_otp(&f, 10001, &original).await);
+    add["expires_at"] = json!(expiry);
+    admin.post("admin/groups/member", add.clone(), 409).await;
+    add["expires_at"] = Value::Null;
+    add["otp"] = json!(passkey_tests::fresh_otp(&f, 10001, &original).await);
+    admin.post("admin/groups/member", add, 200).await;
+    assert!(colleague.get("session", 200).await["user"].is_null());
+    assert_eq!(admin.get("session", 200).await["user"]["id"], 10001);
+    let login = colleague
         .post(
             "auth/login",
             json!({"login":uid.to_string(),"password":PASSWORD}),
             200,
         )
         .await;
-    successor
-        .post(
-            "auth/second",
-            json!({"ticket":login["ticket"],"otp":incoming.generate(next())}),
-            200,
-        )
-        .await;
-    let members = successor
-        .get(
-            &format!("admin/groups/{}", operator["id"].as_str().unwrap()),
-            200,
-        )
-        .await;
-    assert_eq!(members["items"][0]["id"], 10001);
-    assert_eq!(members["items"].as_array().unwrap().len(), 1);
-    let admins = successor
-        .get(
-            &format!("admin/groups/{}", admins["id"].as_str().unwrap()),
-            200,
-        )
-        .await;
-    let members = admins["items"].as_array().unwrap();
+    colleague.post("auth/second",json!({"ticket":login["ticket"],"otp":passkey_tests::fresh_otp(&f,uid,&incoming).await}),200).await;
+    let list = colleague.get(&path, 200).await;
+    let members = list["items"].as_array().unwrap();
     assert_eq!(members.len(), 2);
-    let former = members.iter().find(|m| m["id"] == 10001).unwrap();
-    let current = members.iter().find(|m| m["id"] == uid).unwrap();
-    assert_eq!(former["automatic"], false);
-    assert_eq!(former["expires_at"], preview["manual_expires_at"]);
-    assert_eq!(current["automatic"], true);
-    assert_eq!(current["manual"], false);
+    for row in members {
+        assert_eq!(row["locked"], false);
+        assert!(row["expires_at"].is_null());
+    }
+    colleague.post("admin/groups/member",json!({"id":admins["id"],"user_id":10001,"remove":true,
+        "reason":"调整职责","password":PASSWORD,"otp":passkey_tests::fresh_otp(&f,uid,&incoming).await}),200).await;
+    assert_eq!(admin.get("session", 200).await["user"]["owner"], false);
+    admin.get("admin/overview", 403).await;
+    let list = colleague.get(&path, 200).await;
+    assert_eq!(list["items"][0]["id"], uid);
+    assert_eq!(list["items"][0]["locked"], true);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    colleague.post("admin/groups/member",json!({"id":admins["id"],"user_id":uid,"remove":true,
+        "reason":"调整职责","password":PASSWORD,"otp":passkey_tests::fresh_otp(&f,uid,&incoming).await}),409).await;
+    let extra = colleague
+        .get(
+            &format!("admin/groups/{}", other["id"].as_str().unwrap()),
+            200,
+        )
+        .await;
+    assert_eq!(extra["items"][0]["id"], 10001);
+    let kept: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(extra["items"][0]["expires_at"].clone()).unwrap();
+    assert_eq!(kept.timestamp_millis(), expiry.timestamp_millis());
+    let reason:String=sqlx::query_scalar("SELECT detail->>'reason' FROM audit WHERE action='admin.membership' AND user_id=$1 LIMIT 1").bind(uid).fetch_one(&f.state.pool).await.unwrap();
+    assert_eq!(reason, "调整职责");
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn operator_role_needs_totp_and_expires_on_time() {
+    let f = Instance::start().await;
+    let (mut admin, otp) = f.enrolled_owner().await;
+    let mut user = f.browser();
+    let uid = user
+        .post("auth/register", registration("TempAdmin"), 200)
+        .await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let operator = admin.get("admin/groups", 200).await["items"][1]["id"].clone();
+    let expiry = chrono::Utc::now() + chrono::Duration::days(1);
+    let mut data = json!({"id":operator,"user_id":uid,"password":PASSWORD,"reason":"代班","expires_at":expiry});
+    data["otp"] = json!(passkey_tests::fresh_otp(&f, 10001, &otp).await);
+    admin.post("admin/groups/member", data.clone(), 409).await;
+    let _ = passkey_tests::enrol(&mut user).await;
+    data["otp"] = json!(passkey_tests::fresh_otp(&f, 10001, &otp).await);
+    admin.post("admin/groups/member", data, 200).await;
+    assert!(user.get("session", 200).await["user"].is_null());
+    let status = || {
+        sqlx::query_as::<_, (bool, bool, bool)>(
+            "SELECT owner,dn7_protected(id),dn7_operator(id) FROM users WHERE id=$1",
+        )
+        .bind(uid)
+        .fetch_one(&f.state.pool)
+    };
+    assert_eq!(status().await.unwrap(), (false, true, true));
+    sqlx::query("UPDATE users SET totp=NULL WHERE id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap_err();
+    sqlx::query("UPDATE memberships SET expires_at=now()-interval '1 second' WHERE user_id=$1")
+        .bind(uid)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(status().await.unwrap(), (false, false, false));
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn maintenance_recovery_requires_explicit_selection_if_multiple_owners() {
+    let f = Instance::start().await;
+    let _owner = f.owner().await;
+    sqlx::query(
+        "INSERT INTO users(id,username,nickname,password_hash,terms,privacy,owner,totp)
+       VALUES(10555,'other','other','fixture','1','1',true,'fixture')",
+    )
+    .execute(&f.state.pool)
+    .await
+    .unwrap();
+    let folder = case_dir();
+    assert!(
+        local_run(&f, &folder, "init")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let run = || local_run(&f, &folder, "owner-recovery");
+    assert!(
+        !run()
+            .env_remove("DN7_OWNER_ID")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !run()
+            .env("DN7_OWNER_ID", "12345")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        run()
+            .env("DN7_OWNER_ID", "10555")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let selected: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("recovery.json")).unwrap()).unwrap();
+    assert_eq!(selected["id"], 10555);
+    std::fs::remove_dir_all(&folder).unwrap();
     f.close().await;
 }
 
@@ -1859,7 +1944,7 @@ mod passkey_tests {
             let start = b
                 .post(
                     "auth/passkey/start",
-                    json!({"human_ticket":proof["ticket"],"remember":true}),
+                    json!({"human_ticket":proof["ticket"],"remember":false}),
                     200,
                 )
                 .await;
@@ -1889,7 +1974,7 @@ mod passkey_tests {
         }
     }
 
-    async fn fresh_otp(f: &Instance, id: i64, otp: &totp_rs::TOTP) -> String {
+    pub(super) async fn fresh_otp(f: &Instance, id: i64, otp: &totp_rs::TOTP) -> String {
         sqlx::query("UPDATE users SET totp_counter=-1 WHERE id=$1")
             .bind(id)
             .execute(&f.state.pool)
@@ -1898,7 +1983,7 @@ mod passkey_tests {
         otp.generate_current().unwrap()
     }
 
-    async fn enrol(person: &mut Browser) -> (totp_rs::TOTP, Value) {
+    pub(super) async fn enrol(person: &mut Browser) -> (totp_rs::TOTP, Value) {
         let seed = person
             .post("account/totp/start", json!({"password":PASSWORD}), 200)
             .await;
@@ -2149,7 +2234,7 @@ mod passkey_tests {
 
     #[tokio::test]
     #[ignore = "requires isolated local PostgreSQL and Redis"]
-    async fn passkey_owner_and_successor_must_keep_totp_and_transfer_resets_both_keys() {
+    async fn passkey_admin_grant_requires_totp_and_resets_only_the_target_exemption() {
         let f = Instance::start().await;
         let (mut owner, original) = f.enrolled_owner().await;
         let mut first = Device::add(
@@ -2167,6 +2252,7 @@ mod passkey_tests {
                 409,
             )
             .await;
+        let group = roles::administrator(&mut owner).await;
         let mut successor = f.browser();
         let user = successor
             .post("auth/register", registration("SeasideSun"), 200)
@@ -2175,8 +2261,8 @@ mod passkey_tests {
         let mut second = Device::add(&mut successor, "接任人", json!({"password":PASSWORD})).await;
         owner
             .post(
-                "admin/users/change",
-                json!({"action":"transfer","id":uid,"confirm":true,
+                "admin/groups/member",
+                json!({"id":group["id"],"user_id":uid,"reason":"添加管理员",
             "password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
                 409,
             )
@@ -2185,19 +2271,19 @@ mod passkey_tests {
         enable(&f, &mut successor, uid, &second, &incoming).await;
         owner
             .post(
-                "admin/users/change",
-                json!({"action":"transfer","id":uid,"confirm":true,
+                "admin/groups/member",
+                json!({"id":group["id"],"user_id":uid,"reason":"添加管理员",
             "password":PASSWORD,"otp":fresh_otp(&f,10001,&original).await}),
                 200,
             )
             .await;
-        assert_eq!(first.login(&mut owner).await["status"], "second");
+        assert_eq!(first.login(&mut f.browser()).await["user"]["owner"], true);
         assert_eq!(second.login(&mut successor).await["status"], "second");
         let reset: i64 = sqlx::query_scalar("SELECT count(*) FROM passkeys WHERE NOT skip_second")
             .fetch_one(&f.state.pool)
             .await
             .unwrap();
-        assert_eq!(reset, 2);
+        assert_eq!(reset, 1);
         f.close().await;
     }
 
@@ -2297,6 +2383,10 @@ mod passkey_tests {
         let session = b.post("auth/passkey/finish", assertion.clone(), 200).await;
         assert_eq!(&session["user"]["id"], id);
         assert_eq!(session["user"]["remembered"], true);
+        assert!(b.cookies["dn7_hint"].is_empty());
+        let long_lived:bool=sqlx::query_scalar("SELECT remembered AND expires_at-created_at=interval '30 days' FROM sessions WHERE ref=$1")
+            .bind(Uuid::parse_str(session["user"]["current"].as_str().unwrap()).unwrap()).fetch_one(&f.state.pool).await.unwrap();
+        assert!(long_lived);
         let list = b.get("account/passkeys", 200).await;
         let item = &list["items"][0];
         assert_eq!(item["label"], "家用电脑");
@@ -2407,6 +2497,11 @@ mod passkey_tests {
                 200,
             )
             .await;
+        assert_eq!(
+            checked.get("session", 200).await["user"]["remembered"],
+            true
+        );
+        assert!(checked.cookies["dn7_hint"].is_empty());
         let mut pending = f.browser();
         let stale = a.login(&mut pending).await;
         let mut stale_start = f.browser();
@@ -2834,6 +2929,9 @@ mod modes;
 
 #[path = "support/roles.rs"]
 mod roles;
+
+#[path = "support/operator.rs"]
+mod operator;
 
 #[path = "support/mock.rs"]
 mod public_mock;

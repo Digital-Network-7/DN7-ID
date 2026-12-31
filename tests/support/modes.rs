@@ -249,8 +249,9 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
     assert!(claims(&token).get("groups").is_none());
     assert_internal_groups(&f, &drive, &token, json!([])).await;
 
-    let managers = roles::administrator(&mut admin).await;
-    let admin_group = json!({"id":managers["id"],"name":"管理员"});
+    let system = roles::administrator(&mut admin).await;
+    let managers = roles::create(&mut admin, "网盘管理").await;
+    let admin_group = json!({"id":managers["id"],"name":"网盘管理"});
     let new = admin
         .post(
             "admin/groups",
@@ -269,7 +270,7 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
             .await;
     }
     assert_internal_groups(&f, &drive, &token, json!([admin_group, custom])).await;
-    assert_eq!(drive.info(&f, &token).await["admin"], true);
+    assert_eq!(drive.info(&f, &token).await["is_system_admin"], false);
     user.get("admin/groups", 403).await;
     let ext_code = external.approve(&mut user, "openid", Some(&[])).await;
     let ext = external.exchange(&f, &ext_code, 200).await;
@@ -291,12 +292,12 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
         drive.info(&f, &token).await,
         drive.inspect(&f, &token).await,
     ] {
-        assert_eq!(response["admin"], false);
-        assert_eq!(response["super_admin"], false);
+        assert!(response.get("admin").is_none() && response.get("super_admin").is_none());
+        assert_eq!(response["is_system_admin"], false);
     }
     let fresh = drive.approve(&mut user, "openid", None).await;
     assert!(!fresh.is_empty());
-    sqlx::query("UPDATE memberships SET manual_expires_at=now() WHERE user_id=$1")
+    sqlx::query("UPDATE memberships SET expires_at=now() WHERE user_id=$1")
         .bind(uid)
         .execute(&f.state.pool)
         .await
@@ -320,7 +321,13 @@ async fn live_groups_open_app_tracks_changes_on_the_same_token() {
 
     let owner_code = drive.approve(&mut admin, "openid", None).await;
     let owner = drive.exchange(&f, &owner_code, 200).await;
-    assert_internal_groups(&f, &drive, &owner, json!([admin_group])).await;
+    assert_internal_groups(
+        &f,
+        &drive,
+        &owner,
+        json!([{"id":system["id"],"name":"系统管理员"}]),
+    )
+    .await;
     sqlx::query("UPDATE access_tokens SET expires_at=now() WHERE client_id=$1")
         .bind(&drive.id)
         .execute(&f.state.pool)
@@ -1301,7 +1308,7 @@ async fn internal_group_directory_requires_only_enabled_internal_credentials() {
     let manager = roles::administrator(&mut admin).await;
     assert_eq!(
         groups["items"],
-        json!([{"id":manager["id"],"name":"管理员"}])
+        json!([{"id":manager["id"],"name":"系统管理员"},{"id":rows[1]["id"],"name":"DN7-ID 管理员"}])
     );
     Uuid::parse_str(rows[0]["id"].as_str().unwrap()).unwrap();
     let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants")
@@ -1321,8 +1328,11 @@ async fn internal_group_directory_requires_only_enabled_internal_credentials() {
                 .post("admin/groups", json!({"id":old["id"],"name":name}), 200)
                 .await;
         }
-        let mut expected = vec![rows[0].clone(), json!({"id":old["id"],"name":name})];
-        expected.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        let expected = vec![
+            rows[0].clone(),
+            rows[1].clone(),
+            json!({"id":old["id"],"name":name}),
+        ];
         assert_eq!(read().await["items"], json!(expected));
     }
     let old_id = Uuid::parse_str(old["id"].as_str().unwrap()).unwrap();
@@ -1449,7 +1459,13 @@ async fn group_events_ignore_legacy_rules_and_handle_expiration() {
     for app in [&open, &any, &all] {
         take_topics(&f, app).await;
     }
-    sqlx::query("UPDATE memberships SET manual_expires_at=now()+interval '100 milliseconds' WHERE user_id=$1").bind(uid).execute(&f.state.pool).await.unwrap();
+    sqlx::query(
+        "UPDATE memberships SET expires_at=now()+interval '100 milliseconds' WHERE user_id=$1",
+    )
+    .bind(uid)
+    .execute(&f.state.pool)
+    .await
+    .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     for app in [&any, &all] {
         assert!(
@@ -1483,8 +1499,8 @@ async fn group_events_noop_and_revoked_grants_drop_pending_notifications() {
         admin
             .post(
                 "admin/groups/member",
-                json!({"id":gid,"user_id":10001,"source":"manual","remove":remove}),
-                200,
+                json!({"id":gid,"user_id":10001,"remove":remove}),
+                400,
             )
             .await;
     }

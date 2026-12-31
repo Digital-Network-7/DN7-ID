@@ -17,6 +17,16 @@ pub(crate) fn serve(req: Request) -> Response {
     let path = req.uri().path();
     let (mime, data): (&str, &'static [u8]) = match path {
         "/mark.svg" => ("image/svg+xml", include_bytes!("../web/dist/mark.svg")),
+        "/manifest.webmanifest" => (
+            "application/manifest+json",
+            include_bytes!("../web/dist/manifest.webmanifest"),
+        ),
+        "/apple-touch-icon.png" => (
+            "image/png",
+            include_bytes!("../web/dist/apple-touch-icon.png"),
+        ),
+        "/icon-192.png" => ("image/png", include_bytes!("../web/dist/icon-192.png")),
+        "/icon-512.png" => ("image/png", include_bytes!("../web/dist/icon-512.png")),
         p if p.starts_with("/assets/") => include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs")),
         _ => (
             "text/html; charset=utf-8",
@@ -73,6 +83,17 @@ mod tests {
             assert!(referenced >= 2);
         }
         assert_eq!(get("/mark.svg").headers()["content-type"], "image/svg+xml");
+    }
+
+    #[test]
+    fn install_metadata_and_icons_are_not_spa_routes() {
+        assert_eq!(
+            get("/manifest.webmanifest").headers()["content-type"],
+            "application/manifest+json"
+        );
+        for icon in ["/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"] {
+            assert_eq!(get(icon).headers()["content-type"], "image/png", "{icon}");
+        }
     }
 
     #[tokio::test]

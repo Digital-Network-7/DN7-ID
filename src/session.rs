@@ -10,6 +10,8 @@ pub struct Viewer {
     pub username: String,
     pub nickname: String,
     pub owner: bool,
+    pub operator: bool,
+    pub operator_until: Option<DateTime<Utc>>,
     pub email: Option<String>,
     #[serde(skip)]
     pub last_language: Option<String>,
@@ -97,13 +99,17 @@ impl State {
         let mut cache = self.redis.clone();
         let exists = cache.exists::<_, bool>(self.key("active", sid));
         let user=sqlx::query_as::<_,Viewer>(
-            "SELECT u.id,u.username,u.nickname,u.owner,u.email,u.avatar,u.totp IS NOT NULL AS totp_enabled,
+            "SELECT u.id,u.username,u.nickname,u.owner,op.user_id IS NOT NULL AS operator,op.expires_at AS operator_until,u.email,u.avatar,u.totp IS NOT NULL AS totp_enabled,
              (SELECT count(*) FROM passkeys k WHERE k.user_id=u.id) AS passkeys,u.created_at,u.renamed_at,
              u.last_language,s.device,s.remembered,s.ref AS current,s.sid,u.auth_version,
              s.authenticated_at,s.proof_epoch,s.proof_context,s.proof_restricted,
              coalesce(s.verified_at>now()-interval '15 minutes',false) AS verified,
              coalesce(s.strong_at>now()-interval '15 minutes',false) AS strong
-             FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.sid=$1 AND s.expires_at>now()
+             FROM sessions s JOIN users u ON u.id=s.user_id
+             LEFT JOIN memberships op ON op.user_id=u.id AND op.role_id=(
+               SELECT id FROM roles WHERE builtin AND name='DN7-ID 管理员')
+               AND (op.expires_at IS NULL OR op.expires_at>now())
+             WHERE s.sid=$1 AND s.expires_at>now()
              AND s.last_seen > now()-CASE WHEN s.remembered THEN interval '7 days' ELSE interval '30 minutes' END
              AND u.removed_at IS NULL AND u.deleting_at IS NULL AND (u.banned_until IS NULL OR u.banned_until<=now())"
         ).bind(sid).fetch_optional(&self.pool);
@@ -121,10 +127,49 @@ impl State {
     }
     pub(crate) async fn admin(&self, h: &HeaderMap) -> Result<Viewer> {
         let who = self.viewer(h).await?;
-        if !who.owner {
+        if !who.owner || !who.totp_enabled {
             return Err(denied());
         }
         Ok(who)
+    }
+    pub(crate) async fn staff(&self, h: &HeaderMap) -> Result<Viewer> {
+        let me = self.viewer(h).await?;
+        if !me.totp_enabled || !(me.owner || me.operator) {
+            return Err(denied());
+        }
+        Ok(me)
+    }
+
+    // All changes to a built-in grant take a conflicting lock on this user.
+    // Check under a new snapshot after waiting for an in-flight change.
+    pub(crate) async fn lock_staff(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        me: &Viewer,
+    ) -> Result<()> {
+        sqlx::query("SELECT id FROM users WHERE id=$1 FOR SHARE")
+            .bind(me.id)
+            .fetch_one(&mut **tx)
+            .await?;
+        let ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM users u JOIN sessions s ON s.user_id=u.id
+            WHERE u.id=$1 AND u.owner=$2 AND s.sid=$3 AND u.auth_version=$4 AND u.totp IS NOT NULL
+            AND (u.owner OR EXISTS(SELECT FROM memberships m JOIN roles r ON r.id=m.role_id
+                  WHERE m.user_id=u.id AND r.builtin AND r.name='DN7-ID 管理员'
+                    AND (m.expires_at IS NULL OR m.expires_at>statement_timestamp())))
+            AND u.deleting_at IS NULL AND u.removed_at IS NULL
+            AND (u.banned_until IS NULL OR u.banned_until<=statement_timestamp()) AND s.expires_at>statement_timestamp())",
+        )
+        .bind(me.id)
+        .bind(me.owner)
+        .bind(&me.sid)
+        .bind(me.auth_version)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !ok {
+            return Err(denied());
+        }
+        Ok(())
     }
     pub(crate) async fn touch(&self, sid: &str) -> Result<()> {
         let updated=sqlx::query("UPDATE sessions SET last_seen=now() WHERE sid=$1 AND expires_at>now() AND last_seen>now()-CASE WHEN remembered THEN interval '7 days' ELSE interval '30 minutes' END")
@@ -242,17 +287,23 @@ async fn issue_with_registration(
     email: &str,
     backup: Option<Vec<String>>,
 ) -> Result<Response> {
-    let (id, version, remember) = (proof.id, proof.ver, proof.remember);
+    // Passkey sessions use the long lifetime even after a second step.
+    // Persist the username suggestion only with explicit consent.
+    let (id, version, remember) = (
+        proof.id,
+        proof.ver,
+        proof.remember || proof.passkey.is_some(),
+    );
     let (device, os, browser) = device_info(h);
     let mut tx = s.pool.begin().await?;
-    let row=sqlx::query("SELECT auth_version,banned_until>now() AS banned,deleting_at,owner,totp IS NOT NULL AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
+    let row=sqlx::query("SELECT auth_version,banned_until>now() AS banned,deleting_at,dn7_protected(id) AS protected,totp IS NOT NULL AS mfa FROM users WHERE id=$1 AND removed_at IS NULL FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(incorrect)?;
     if row.get::<i64, _>("auth_version") != version
         || row.get::<Option<bool>, _>("banned") == Some(true)
     {
         return Err(denied());
     }
-    if row.get::<bool, _>("owner") && !row.get::<bool, _>("mfa") {
+    if row.get::<bool, _>("protected") && !row.get::<bool, _>("mfa") {
         return Err(denied());
     }
     if let Some(key) = proof.passkey {
@@ -308,7 +359,7 @@ async fn issue_with_registration(
     if let Some(k) = cookie(s, h, "hint") {
         s.redis.clone().del::<_, ()>(s.key("hint", k)).await?;
     }
-    if remember {
+    if proof.remember {
         let hint = s.ticket("hint", &json!(id), 2592000).await?;
         set_cookie(s, response.headers_mut(), "hint", &hint, 2592000);
     } else {

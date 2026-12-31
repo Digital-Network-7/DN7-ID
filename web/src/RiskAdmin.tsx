@@ -3,7 +3,7 @@ import {Select} from './Select'
 import {useState,type FormEvent} from 'react'
 import {RefreshCw,Settings2,ShieldCheck} from 'lucide-react'
 import {api,date,formObject,useAction,useData,useDN7,type Row,type User} from './api'
-import {Confirm,Dialog,Field,Loading,Notice,Pager,Setting,Submit,Verify} from './ui'
+import {ActionReason,Dialog,Field,Loading,Notice,Pager,Setting,Submit,Verify} from './ui'
 
 const settings=uiLabels([
   ['limit','每个环境的注册上限',2,10],['days','滚动周期（天）',1,90],
@@ -57,28 +57,28 @@ export function RiskAdmin({admin}:{admin:User}){
   const [view,filter]=useState('')
   const [page,setPage]=useState(1)
   const [item,set]=useState<Row>()
-  const settings=useData<Row>('admin/risk')
+  const settings=useData<Row>(admin.owner?'admin/risk':null)
   const events=useData('admin/risk/events?page='+page+'&view='+view)
   const task=useAction()
   const {toast}=useDN7()
-  if(!settings.data)return <Loading error={settings.error} retry={settings.reload}/>
-  const p=settings.data.policy
-  function release(r:Row){
+  if(admin.owner&&!settings.data)return <Loading error={settings.error} retry={settings.reload}/>
+  const p=settings.data?.policy
+  function release(r:Row,reason:string){
     void task.run(async()=>{
-      await api('admin/risk/release',{id:r.id})
+      await api('admin/risk/release',{id:r.id,reason})
       events.reload();set(undefined);toast(r.reason==='quota'?tr('已增加一次注册机会'):tr('已解除本次等待限制'))
     })
   }
   return <div className="stack section-stack risk-admin">
-    <div className="section-heading between"><div><h1>{tr("风险控制")}</h1><p>{tr("管理注册限制和 DN7 Verify 的验证强度。")}</p></div>
-      <button className="secondary" onClick={()=>setEdit(true)}><Settings2/>{tr("编辑策略")}</button>
+    <div className="section-heading between"><div><h1>{tr("风险控制")}</h1>{admin.owner&&<p>{tr("管理注册限制和 DN7 Verify 的验证强度。")}</p>}</div>
+      {admin.owner&&<button className="secondary" onClick={()=>setEdit(true)}><Settings2/>{tr("编辑策略")}</button>}
     </div>
-    <div className="card">
+    {admin.owner&&p&&<div className="card">
       <Setting title={tr("每个注册环境")} action={interpolate('注册上限为 {days} 天内 {limit} 次',{days:p.days,limit:p.limit})} description={tr('第 ')+p.limit+tr(' 次需通过交互和邮箱验证，之后提示环境异常')}/>
       <Setting title={tr("每 10 分钟请求次数")} action={tr('上限 ')+p.block} description={interpolate('第 {click} 次起点击验证，第 {puzzle} 次起交互验证',{click:p.click,puzzle:p.puzzle})}/>
       <Setting title={tr("交互验证")} action={tr('失败 ')+p.retries+tr(' 次后暂时限制')} description={p.methods.map((k:string)=>methods[k]).join(separator())+tr('，支持听音题')}/>
-    </div>
-    {!settings.data.mail&&<Notice>{tr("邮件服务尚未配置，需要验证邮箱的注册暂时无法完成。")}</Notice>}
+    </div>}
+    {admin.owner&&!settings.data?.mail&&<Notice>{tr("邮件服务尚未配置，需要验证邮箱的注册暂时无法完成。")}</Notice>}
     <div className="between">
       <h2>{tr("风险记录")}</h2><div className="event-filter">
         <Select aria-label={tr("按验证结果筛选")} value={view} onChange={e=>{filter(e.target.value);setPage(1)}}>
@@ -90,7 +90,7 @@ export function RiskAdmin({admin}:{admin:User}){
       {!events.data?<Loading error={events.error} retry={events.reload}/>:!events.data.items.length?<div className="empty"><ShieldCheck/>{tr("暂无相关风险记录")}</div>:
         events.data.items.map(r=>{
           const active=r.result==='blocked'&&!r.released&&Date.parse(r.until)>Date.now()
-          const available=active&&['cooldown','quota'].includes(r.reason)
+          const available=active&&(r.reason==='cooldown'||admin.owner&&r.reason==='quota')
           return <Setting key={r.id} title={actions[r.action]+' · '+(reasons[r.reason]||r.reason)}
             description={<>{date(r.at)} · {r.platform} · {r.short}{active&&<> {tr("· 截至")} {date(r.until)}</>}</>}
             action={available?(r.reason==='quota'?tr('放行一次'):tr('解除限制')):<span className="badge">{r.released?tr('已解除'):results[r.result]}</span>}
@@ -98,10 +98,12 @@ export function RiskAdmin({admin}:{admin:User}){
         })}
     </div>
     <Pager page={page} set={setPage} more={events.data?.more}/>
-    {edit&&<Edit policy={p} admin={admin} close={()=>setEdit(false)} save={()=>{settings.reload();setEdit(false);toast(tr('风险策略已更新'))}}/>}
-    {item&&<Confirm title={item.reason==='quota'?tr('放行一次注册'):tr('解除等待限制')} accept={()=>release(item)} close={()=>set(undefined)}
-      label={tr("确认放行")} busy={task.busy} error={task.error}>
+    {admin.owner&&edit&&<Edit policy={p} admin={admin} close={()=>setEdit(false)} save={()=>{settings.reload();setEdit(false);toast(tr('风险策略已更新'))}}/>}
+    {item&&<Dialog title={item.reason==='quota'?tr('放行一次注册'):tr('解除等待限制')} close={()=>{if(!task.busy)set(undefined)}}>
+      <form className="stack" onSubmit={e=>{e.preventDefault();release(item,formObject(e.currentTarget).reason)}}>
       <p>{item.platform} · {item.short}</p><p>{item.reason==='quota'?tr('为此环境增加一次注册机会，24 小时内有效，仍需通过交互和邮箱验证。'):tr('允许此环境重新尝试验证。注册额度和其他安全检查继续生效。')}</p>
-    </Confirm>}
+      <ActionReason/><Notice>{task.error}</Notice><Submit busy={task.busy}>{tr("确认放行")}</Submit>
+      </form>
+    </Dialog>}
   </div>
 }

@@ -1,5 +1,5 @@
 //! Recovery is a local maintenance command only. It never authenticates a browser
-//! and cannot change the existing password, promote a user, or select another account.
+//! and cannot change the existing password or promote a user.
 use crate::{State, backup::private_file, crypto, field};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -25,8 +25,19 @@ async fn start(s: &State, path: &Path) -> Result<()> {
         !path.try_exists()?,
         "use a new private file for each request"
     );
-    let (id,ver)=sqlx::query_as::<_,(i64,i64)>("SELECT id,auth_version FROM users WHERE owner AND removed_at IS NULL AND deleting_at IS NULL")
-       .fetch_one(&s.pool).await.context("an active owner is required")?;
+    let selected = env::var_os("DN7_OWNER_ID")
+        .map(|v| v.to_string_lossy().parse::<i64>())
+        .transpose()
+        .context("DN7_OWNER_ID must be a system administrator ID")?;
+    let owners = sqlx::query_as::<_,(i64,i64)>(
+        "SELECT id,auth_version FROM users WHERE owner AND removed_at IS NULL AND deleting_at IS NULL
+            AND (banned_until IS NULL OR banned_until<=now()) AND ($1::bigint IS NULL OR id=$1) LIMIT 2")
+        .bind(selected).fetch_all(&s.pool).await?;
+    let (id, ver) = match owners.as_slice() {
+        [] => bail!("an active system administrator is required"),
+        [account] => *account,
+        _ => bail!("multiple system administrators, specify DN7_OWNER_ID"),
+    };
     let key = crypto::random::<20>();
     let totp = crypto::totp(key.to_vec(), id.to_string())
         .map_err(|_| anyhow::anyhow!("enrollment unavailable"))?;

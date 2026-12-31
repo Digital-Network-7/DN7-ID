@@ -2,7 +2,7 @@ import {UserFeedback,tr} from './locale.ts'
 import {useEffect,useRef,useState,type PointerEvent} from 'react'
 import {Camera,ImagePlus,RotateCw,RotateCcw,UserRound} from 'lucide-react'
 import {api,message,useAction,useDN7,type Row} from './api'
-import {Avatar,Confirm,Dialog,Notice,Spinner} from './ui'
+import {ActionReason,Avatar,Confirm,Dialog,Notice,Spinner} from './ui'
 import {avatarPayload,profileNotice} from './rules'
 import {fitCrop,turnCrop,initialCrop,type Crop} from './protection'
 
@@ -97,13 +97,14 @@ export function AvatarPicker({user,updated,adminUserId}:{user:Row;updated:()=>Pr
   const id=useRef(0)
   const [menu,setMenu]=useState(false)
   const [reset,setReset]=useState(false)
+  const [reason,setReason]=useState('')
   const [file,setFile]=useState<File>()
   const [error,setError]=useState('')
   const [bitmap,setBitmap]=useState<ImageBitmap>()
   const [crop,setCrop]=useState<Crop>(initialCrop)
   const action=useAction()
   function pick(){setMenu(false);input.current?.click()}
-  function close(){if(!action.busy){setReset(false);setFile(undefined);setBitmap(undefined);action.clear()}}
+  function close(){if(!action.busy){setReason('');setReset(false);setFile(undefined);setBitmap(undefined);action.clear()}}
   useEffect(()=>{
     if(!menu)return
     function outside(event:Event){if(!wrap.current?.contains(event.target as Node))setMenu(false)}
@@ -138,11 +139,12 @@ export function AvatarPicker({user,updated,adminUserId}:{user:Row;updated:()=>Pr
   },[file])
   function save(useDefault:boolean){
     void action.run(async()=>{
+      if(adminUserId&&!reason.trim())throw new UserFeedback(tr('请填写原因'))
       const blob=useDefault?avatarPayload(undefined,true):bitmap?await exportSquare(bitmap,crop):undefined
       if(!blob)throw new UserFeedback(tr('请先选择可用的图片'))
-      await api(adminUserId?'admin/users/'+adminUserId+'/avatar':'account/avatar',blob)
+      await api(adminUserId?'admin/users/'+adminUserId+'/avatar':'account/avatar',blob,undefined,adminUserId?reason.trim():undefined)
       broadcast('profile')
-      setReset(false);setFile(undefined);setBitmap(undefined)
+      setReason('');setReset(false);setFile(undefined);setBitmap(undefined)
       await updated()
     })
   }
@@ -162,12 +164,12 @@ export function AvatarPicker({user,updated,adminUserId}:{user:Row;updated:()=>Pr
     </button>
     {menu&&user.avatar&&<AvatarMenu choose={pick} reset={()=>{setMenu(false);action.clear();setReset(true)}}/>}
     {reset&&<Confirm title={tr("恢复默认头像")} label={tr("确认恢复")} close={close} busy={action.busy} error={action.error} accept={()=>save(true)}>
-        {adminUserId&&<p>{tr("正在操作")} {user.nickname} · DN7-ID: {adminUserId}</p>}
+        {adminUserId&&<><p>{tr("正在操作")} {user.nickname} · DN7-ID: {adminUserId}</p><ActionReason onChange={setReason}/></>}
         {tr("当前头像将被移除，应用下次读取头像时会获得默认头像。")}
     </Confirm>}
     {file&&<Dialog title={tr("裁剪头像")} close={close}>
       <div className="stack">
-        {adminUserId&&<p>{tr("正在操作")} {user.nickname} · DN7-ID: {adminUserId}</p>}
+        {adminUserId&&<><p>{tr("正在操作")} {user.nickname} · DN7-ID: {adminUserId}</p><ActionReason onChange={setReason}/></>}
         {bitmap?<CropArea image={bitmap} crop={crop} change={setCrop}/>:error?<Notice>{error}</Notice>:<div className="empty"><Spinner/>{tr("正在本地处理图片")}</div>}
         <p className="callout">{tr("原图仅在本机处理。")}{tr(profileNotice)}</p>
         <Notice>{action.error}</Notice>

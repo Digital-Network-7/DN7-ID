@@ -293,8 +293,8 @@ async fn request_reset(
     admin: bool,
     h: &HeaderMap,
 ) -> Result<()> {
-    let row=sqlx::query("SELECT id,auth_version,email,last_language AS language FROM users WHERE removed_at IS NULL AND deleting_at IS NULL AND (id=$1 OR lower(username)=lower($2) OR lower(email)=lower($2)) FOR UPDATE")
-        .bind(login.parse::<i64>().unwrap_or(-1)).bind(login).fetch_optional(&mut *db).await?;
+    let row=sqlx::query("SELECT id,auth_version,email,last_language AS language FROM users WHERE removed_at IS NULL AND deleting_at IS NULL AND (id=$1 OR (NOT $3 AND (lower(username)=lower($2) OR lower(email)=lower($2)))) FOR UPDATE")
+        .bind(login.parse::<i64>().unwrap_or(-1)).bind(login).bind(admin).fetch_optional(&mut *db).await?;
     let Some(r) = row else {
         if admin {
             return Err(bad("目标账号不存在"));
@@ -356,20 +356,25 @@ async fn reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Jso
     Ok(ok())
 }
 async fn admin_reset(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
-    let me = s.admin(&h).await?;
+    let me = s.staff(&h).await?;
     let id = number(&v, "id")?;
+    let reason = required(&v, "reason", 200)?;
+    let mut tx = s.pool.begin().await?;
+    admin::lock_target(&s, &mut tx, &me, id).await?;
     if s.cfg.smtp.is_none() {
         return Err(unavailable());
     }
     s.rate("admin-reset", &id.to_string(), 3, 600).await?;
-    let mut tx = s.pool.begin().await?;
     request_reset(&s, &mut tx, &id.to_string(), true, &h).await?;
-    sqlx::query("INSERT INTO audit(user_id,action,target,ip) VALUES($1,'admin.reset',$2,$3)")
-        .bind(me.id)
-        .bind(id.to_string())
-        .bind(ip(&h))
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO audit(user_id,action,target,ip,detail) VALUES($1,'admin.reset',$2,$3,$4)",
+    )
+    .bind(me.id)
+    .bind(id.to_string())
+    .bind(ip(&h))
+    .bind(json!({"reason":reason}))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }

@@ -13,6 +13,7 @@ import {needsSession, readRoute, sessionInterval, sessionReader, type Route} fro
 import {RouteContext,useRoute,useWorkspace} from './router'
 import './style.css'
 import './protection.css'
+import './mobile-shell.css'
 
 const Account=lazy(()=>import('./Account'))
 const Admin=lazy(()=>import('./Admin'))
@@ -31,7 +32,7 @@ function Legal(){
       <h2>{tr("安全验证与账号恢复")}</h2><p>{tr("DN7 Verify 由本站提供。为了限制批量注册和异常请求，我们会设置本站浏览器标识，结合网络、设备类型和请求频率判断是否需要额外验证。注册与验证记录最长保留 90 天。原始头像只在本机裁剪和压缩。")}</p>
       <p>{tr("我们会保留最多 5 个退役密码的加密哈希，以及曾用用户名和邮箱的核对信息，最长 365 天。历史密码只在申诉时进行比对，管理员无法查看。恢复码只显示一次。申诉材料在处理完毕 90 天后清理。")}</p>
       <h2>{tr("内部应用")}</h2><p>{tr("内部应用登录后可读取基础账号信息，并自行决定你能使用哪些功能。")}</p>
-      <p>{tr("基础账号信息")} · {tr("数字 ID、用户名、昵称、头像、邮箱验证状态、二次验证状态、全部有效身份组，以及是否为站主或管理员")}</p>
+      <p>{tr("基础账号信息")} · {tr("数字 ID、用户名、昵称、头像、邮箱验证状态、二次验证状态、全部有效身份组，以及是否为系统管理员")}</p>
       <p>{tr("正式接入还可按需读取完整邮箱、注册时间和与本应用关联用户的公开资料。修改昵称和头像需要你确认。")}</p>
       <p>{tr("本地调试仅使用基础账号信息。退出调试应用不会退出 DN7 ID 或其他应用。")}</p>
       <h2>{tr("授权应用")}</h2><p>{tr("你首次确认登录后，网站会获得一个稳定的站点标识。同一标识域内的应用共用该标识，无法据此读取你的数字 ID。昵称和头像、完整邮箱及验证状态、注册时间仅按你同意的范围提供。我们会保存你的选择，你可以在「关联应用」中撤销授权。撤销后保留站点标识，便于再次授权时关联原账号。网站已经取得的数据和本地登录由该网站管理。")}</p>
@@ -54,7 +55,7 @@ function Page(){
   const admin=path==='/admin'||path.startsWith('/admin/')
   if(!user)return <Auth next={admin||path.startsWith('/account')?path+search:undefined}/>
   if(admin) {
-    const section=adminView(path,user.owner)
+    const section=adminView(path,user.owner,user.operator)
     return section==='denied'?<div className="center-state"><ShieldX size={42}/><h1>{tr("无法进入管理后台")}</h1><p>{tr("当前账号没有管理权限，其他应用不受影响。")}</p><a href="/account/" className="primary">{tr("返回账号中心")}</a></div>:<Admin section={section} user={user}/>
   }
   return <div className="account-page">
@@ -89,6 +90,10 @@ function Root(){
   const lastCheck=useRef(-Infinity)
   const [readSession]=useState(()=>sessionReader(()=>api<Session>('session')))
   const update=useCallback((s:Session)=>{
+    // Ignore an already elapsed grant, including a response that crossed its deadline.
+    if(s.user?.operator&&s.user.operator_until&&Date.parse(s.user.operator_until)<=Date.now()){
+      s={...s,user:{...s.user,operator:false,operator_until:null}}
+    }
     lastCheck.current=performance.now()
     latest.current=s
     setSession(s)
@@ -108,6 +113,25 @@ function Root(){
     try{update(await readSession(true))}
     catch{lastCheck.current=-Infinity;if(!latest.current)setOffline(true)}
   },[readSession,update])
+  const operatorUntil=session?.user?.operator ? session.user.operator_until : null
+  useEffect(()=>{
+    if(!operatorUntil)return
+    const end=Date.parse(operatorUntil)
+    if(!Number.isFinite(end))return
+    let timer:ReturnType<typeof setTimeout>
+    const checkExpiry=()=>{
+      const delay=end-Date.now()
+      if(delay>0){timer=setTimeout(checkExpiry,Math.min(delay,2_000_000_000));return}
+      // Close privileged views even if the session refresh fails.
+      const current=latest.current
+      if(current?.user?.operator&&current.user.operator_until===operatorUntil){
+        update({...current,user:{...current.user,operator:false,operator_until:null}})
+        void refresh()
+      }
+    }
+    checkExpiry()
+    return ()=>clearTimeout(timer)
+  },[operatorUntil,refresh,update])
   const signOut=useCallback(()=>setConfirm(true),[])
   useEffect(()=>{
     void refresh()
@@ -139,6 +163,7 @@ function Root(){
         if(prev&&!s.user){
           lastCheck.current=-Infinity
           if(s.forced)location.replace('/')
+          else if(prev.owner||prev.operator)update(s)
           else setStale(previous=>previous??'idle')
           return
         }
@@ -150,7 +175,7 @@ function Root(){
     window.addEventListener('languagechange',localeChange)
     window.addEventListener('focus',localeChange)
     const onRestore=(e:PageTransitionEvent)=>{if(e.persisted)syncPage()}
-    const expired=()=>{lastCheck.current=-Infinity;setStale('action')}
+    const expired=()=>{lastCheck.current=-Infinity;setStale('action');if(latest.current?.user?.owner||latest.current?.user?.operator)void refresh()}
     const recheck=()=>{lastCheck.current=-Infinity;void refresh()}
     const timer=setInterval(sync,sessionInterval)
     window.addEventListener('pageshow',onRestore)
@@ -176,13 +201,13 @@ function Root(){
   </div>:pending()
   const phase=loadingMessage(session,page.path)
   const user=session.user
-  const identity=user?[user.id,user.current,user.owner].join('-'):'guest'
+  const identity=user?[user.id,user.current,user.owner,user.operator].join('-'):'guest'
   return <Context.Provider value={{session,refresh,toast,broadcast,signOut}}>
     <RouteContext.Provider value={page}>
       <Suspense fallback={pending()}>
         {page.failed?<div className="center-state"><Brand/><Loading error={tr("暂时无法确认登录状态，请重试")} retry={retry}/></div>:
           <Page key={identity}/>}
-        <PageReady message={phase} revision={page.revision} failed={page.failed||!user||page.path.startsWith('/admin')&&!user.owner}/>
+        <PageReady message={phase} revision={page.revision} failed={page.failed||!user||page.path.startsWith('/admin')&&adminView(page.path,user.owner,user.operator)==='denied'}/>
       </Suspense>
     </RouteContext.Provider>
     {confirm&&<Confirm title={tr("退出登录？")} label={tr("退出登录")} busy={action.busy} error={action.error} close={()=>setConfirm(false)} accept={()=>action.run(async()=>{

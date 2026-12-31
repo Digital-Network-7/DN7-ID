@@ -33,7 +33,7 @@ export function UserMenu({user,logout}:{user:User;logout:()=>void}){
     <div className="dropdown">
       <div className="user-label"><strong>{user.nickname}</strong><small>{formatDN7Id(user.id)}</small></div>
       <a href="/account/"><UserRound/>{tr("账号中心")}</a>
-      {user.owner&&<a href="/admin/"><ShieldCheck/>{tr("管理后台")}</a>}
+      {(user.owner||user.operator)&&<a href="/admin/"><ShieldCheck/>{tr("管理后台")}</a>}
       <button className="negative" onClick={logout}><LogOut/>{tr("退出登录")}</button>
     </div></details>
 }
@@ -61,6 +61,10 @@ export function NicknameField({defaultValue}:{defaultValue?:string}){
   return <Field label={tr('昵称')} name="nickname" required defaultValue={defaultValue}
     autoComplete={defaultValue===undefined?'nickname':undefined} pattern={nicknamePattern.source}
     onInput={e=>e.currentTarget.setCustomValidity(nicknameError(e.currentTarget.value))}/>
+}
+export function ActionReason({onChange}:{onChange?:(value:string)=>void}){
+  return <Field label={tr('操作原因')} name="reason" required maxLength={200} pattern=".*\S.*"
+    onChange={e=>onChange?.(e.currentTarget.value)} autoComplete="off"/>
 }
 export function OTP({name='otp',label=tr('动态验证码'),optional=false}:{name?:string;label?:string;optional?:boolean}){
   return <Field label={label} name={name} icon={<Fingerprint/>} autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" placeholder={tr("输入 6 位验证码")} maxLength={6} required={!optional}/>

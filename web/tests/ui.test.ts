@@ -13,6 +13,10 @@ test('keeps only local DN7 navigation targets',()=>{
 test('admin views require a confirmed administrator',()=>{
  assert.equal(adminView('/admin/users',false),'denied');
  assert.equal(adminView('/admin/groups',true),'groups');
+ assert.equal(adminView('/admin/unknown',true),'denied')
+ for(const section of ['groups','apps','settings','unknown'])assert.equal(adminView('/admin/'+section,false,true),'denied')
+ for(const section of ['users','security','docs','overview','risk','records','audit'])assert.equal(adminView('/admin/'+section,false,true),section)
+ assert.equal(adminView('/admin/users/10001',false,true),'users')
 });
 test('registration requires valid details and the agreement',()=>{
  assert.ok(validateRegistration('Mary','玛丽','securepassword','securepassword',false));

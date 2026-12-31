@@ -210,15 +210,23 @@ async fn admin_search_audit_matches_literal_symbols_within_view() {
 async fn admin_search_appeals_displayed_receipt_and_collisions() {
     let f = Instance::start().await;
     let mut admin = f.owner().await;
+    let uid = f
+        .browser()
+        .post("auth/register", registration("AppealMember"), 200)
+        .await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let query = format!("view=all&q={uid}");
     let open = "ea1c2345-1f44-4f28-8348-119922334455";
     let closed = "ea1c2345-1f44-4f28-8348-119922334456";
     sqlx::query(
         "INSERT INTO appeals(id,login,contact,reason,user_id,state,handled_at) VALUES
-           ($1,'OwnerDemo','demo@example.invalid','test',10001,'pending',NULL),
+           ($1,'AppealMember','demo@example.invalid','test',$3,'pending',NULL),
            ($2,'Archived','other@example.invalid','test',NULL,'denied',now())",
     )
     .bind(Uuid::parse_str(open).unwrap())
     .bind(Uuid::parse_str(closed).unwrap())
+    .bind(uid)
     .execute(&f.state.pool)
     .await
     .unwrap();
@@ -231,8 +239,9 @@ async fn admin_search_appeals_displayed_receipt_and_collisions() {
             "view=all&q=EA1C2345-1F44-4F28-8348-119922334456",
             vec![closed],
         ),
-        ("view=all&q=10001", vec![open]),
-        ("view=all&q=ownerDemo", vec![open]),
+        (query.as_str(), vec![open]),
+        ("view=all&q=appealMember", vec![open]),
+        ("view=all&q=10001", vec![]),
         ("view=all&q=Archive", vec![]),
     ] {
         let path = format!("admin/appeals?{filter}");

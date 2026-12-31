@@ -397,7 +397,9 @@ async fn mailbox_verification_login_step_and_password_recovery() {
         400,
     )
     .await;
-    owner.post("admin/reset", json!({"id":10001}), 400).await;
+    owner
+        .post("admin/reset", json!({"id":10001,"reason":"已核实"}), 400)
+        .await;
     f.close().await;
 }
 
@@ -510,7 +512,7 @@ async fn third_and_released_registration_verify_first_with_atomic_limits() {
     owner
         .post(
             "admin/risk/release",
-            json!({"id":events["items"][0]["id"]}),
+            json!({"id":events["items"][0]["id"],"reason":"已核实"}),
             200,
         )
         .await;
@@ -747,7 +749,7 @@ async fn competing_claims_are_compared_and_an_objection_requires_fresh_proof() {
     admin
         .post(
             "admin/appeals/decide",
-            json!({"id":b,"decision":"deny"}),
+            json!({"id":b,"decision":"deny","reason":"与其他申请冲突"}),
             200,
         )
         .await;
@@ -867,4 +869,117 @@ fn email_mime_alternatives_and_legacy_queue_are_compatible() {
     let message = compose(from, &old).unwrap();
     let bytes = String::from_utf8(message.formatted()).unwrap();
     assert!(bytes.contains("previous body") && !bytes.contains("text/html"));
+}
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn operators_can_decide_only_ordinary_cases_while_their_grant_is_active() {
+    let f = mailbox().await;
+    let (mut system, _) = f.enrolled_owner().await;
+    let mut reviewer = f.browser();
+    let staff = reviewer
+        .post("auth/register", registration("StaffMember"), 200)
+        .await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let mut member = f.browser();
+    let uid = member
+        .post("auth/register", registration("NormalMember"), 200)
+        .await["user"]["id"]
+        .as_i64()
+        .unwrap();
+    let start = reviewer
+        .post("account/totp/start", json!({"password":PASSWORD}), 200)
+        .await;
+    let otp = totp_rs::TOTP::from_url(start["uri"].as_str().unwrap()).unwrap();
+    reviewer
+        .post(
+            "account/totp/finish",
+            json!({"ticket":start["ticket"],"otp":otp.generate_current().unwrap()}),
+            200,
+        )
+        .await;
+    let grant = "INSERT INTO memberships(role_id,user_id) SELECT id,$1 FROM roles WHERE builtin AND name='DN7-ID 管理员'";
+    sqlx::query(grant)
+        .bind(staff)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(reviewer.get("session", 200).await["user"]["operator"], true);
+    reviewer
+        .post("account/factors/remove", json!({"id":"totp"}), 409)
+        .await;
+    reviewer
+        .post("account/delete", json!({"confirm":true}), 409)
+        .await;
+    let create = |user: i64| {
+        sqlx::query_scalar::<_,Uuid>("INSERT INTO appeals(login,user_id,revision,contact,reason,proof,score,possible,verified_contact,evidence)
+       SELECT username,id,auth_version,'claimant@example.invalid','资料核验说明','device',60,100,true,
+       '{\"apps\":{\"selected\":[\"PrivateApp\"],\"score\":20,\"possible\":20}}'::jsonb FROM users WHERE id=$1 RETURNING id")
+       .bind(user).fetch_one(&f.state.pool)
+    };
+    let mine = create(staff).await.unwrap();
+    let boss = create(10001).await.unwrap();
+    let case = create(uid).await.unwrap();
+    let second = create(uid).await.unwrap();
+    let list = reviewer.get("admin/appeals?view=all", 200).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    let view = "admin/appeals/view";
+    let decide = "admin/appeals/decide";
+    admin_unlock(&mut reviewer, &otp).await;
+    for id in [mine, boss] {
+        reviewer.post(view, json!({"id":id}), 404).await;
+        reviewer
+            .post(
+                decide,
+                json!({"id":id,"decision":"deny","reason":"不可审核管理员"}),
+                404,
+            )
+            .await;
+    }
+    let card = reviewer.post(view, json!({"id":case}), 200).await;
+    assert_eq!(card["others"].as_array().unwrap().len(), 1);
+    assert!(!card.to_string().contains("PrivateApp"));
+    assert!(!card.to_string().contains("claimant@"));
+    assert_eq!(card["evidence"]["apps"]["score"], 20);
+    system.post(view, json!({"id":mine}), 200).await;
+    reviewer
+        .post(decide, json!({"id":second,"decision":"deny"}), 400)
+        .await;
+    reviewer
+        .post(
+            decide,
+            json!({"id":second,"decision":"deny","reason":"资料冲突"}),
+            200,
+        )
+        .await;
+    reviewer
+        .post(
+            decide,
+            json!({"id":case,"decision":"approve","verified":true}),
+            200,
+        )
+        .await;
+    assert_eq!(
+        reviewer.post(view, json!({"id":case}), 200).await["state"],
+        "waiting"
+    );
+    sqlx::query("UPDATE memberships SET expires_at=now() WHERE user_id=$1")
+        .bind(staff)
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    reviewer.get("admin/appeals", 403).await;
+    reviewer
+        .post(
+            decide,
+            json!({"id":case,"decision":"deny","reason":"授权已过期"}),
+            403,
+        )
+        .await;
+    assert_eq!(
+        reviewer.get("session", 200).await["user"]["operator"],
+        false
+    );
+    f.close().await;
 }

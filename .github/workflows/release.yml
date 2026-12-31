@@ -224,7 +224,8 @@ jobs:
           for page in / /admin/users /account/security /docs; do
             curl -fsS "$base$page" | cmp - "$ui/index.html"
           done
-          for asset in "$ui/mark.svg" "$ui"/assets/*; do
+          for asset in "$ui/mark.svg" "$ui/manifest.webmanifest" "$ui/apple-touch-icon.png" \
+                       "$ui/icon-192.png" "$ui/icon-512.png" "$ui"/assets/*; do
             curl -fsS "$base/${asset#"$ui/"}" | cmp - "$asset"
           done
           test "$(curl -sS -o /dev/null -w '%{http_code}' "$base/assets/not-found.js")" = 404
@@ -276,6 +277,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.7 ]]; then
+              echo '**内部应用接口有破坏性变更。** 管理身份改为 `is_system_admin`，已移除 `admin` 和 `super_admin`。其他业务权限按 `groups[].id` 匹配。升级前请更新接入应用。'
+              echo
+              echo '支持多名系统管理员和限期的 DN7-ID 管理员。迁移 0025、0026 保留原系统管理员，旧管理员组的其他成员不会自动获得后台权限。升级时请停止旧进程，执行 migrate 并更新运行角色授权。'
+              echo
+              echo '新增主屏幕安装和手机玻璃控件。通行密钥登录沿用记住我的会话时长，未勾选时仍不保存登录名提示。'
+              echo
+            fi
             if [[ "$tag" == v0.1.6 ]]; then
               echo '**内部应用接入变更**　组目录、UserInfo 和令牌内省中的组对象仅保留 `id` 与 `name`。请按 UUID 关联，使用内置管理员组时检查 `admin`。'
               echo

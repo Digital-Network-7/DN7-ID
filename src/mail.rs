@@ -66,13 +66,21 @@ pub(crate) async fn localized<'e>(
     Ok(())
 }
 // Registration and contact-email checks have no verified user yet.
+pub(crate) enum AddressPurpose<'a> {
+    Signup { interactive: bool },
+    Appeal { login: &'a str },
+}
+
 pub(crate) async fn proof_mail(
     s: &State,
     h: &HeaderMap,
-    kind: &str,
     email: &str,
-    login: &str,
+    purpose: AddressPurpose<'_>,
 ) -> Result<String> {
+    let (kind, login, interactive) = match purpose {
+        AddressPurpose::Signup { interactive } => ("signup", "", interactive),
+        AddressPurpose::Appeal { login } => ("appeal-contact", login, false),
+    };
     if s.cfg.smtp.is_none() {
         return Err(unavailable());
     }
@@ -83,7 +91,7 @@ pub(crate) async fn proof_mail(
     let token = s
         .ticket(
             kind,
-            &json!({"bind":risk::binding(s,h)?,"email":email,"login":login,"code":hash(&code),"language":language}),
+            &json!({"bind":risk::binding(s,h)?,"email":email,"login":login,"interactive":interactive,"code":hash(&code),"language":language}),
             300,
         )
         .await?;

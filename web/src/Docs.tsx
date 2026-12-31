@@ -6,7 +6,19 @@ import {appTypes, type AppType} from './rules'
 import {docType,readIssuer} from './docRequests'
 import {AddressList,ClaimsGuide,CodeFlow,DebugGuide,ErrorGuide,Extensions,SessionGuide,SetupGuide,Standards} from './DocGuide'
 import {Demo} from './DocsDemo'
+import {SDKGuide,ModesGuide,VerifyGuide,BackendGuide,AdvancedGuide} from './DocSDK'
 import './docs.css'
+
+const internalSections=[
+  ['start','快速接入',ListChecks,SetupGuide],
+  ['sdk','浏览器 SDK',CodeXml,SDKGuide],
+  ['modes','登录与注册',KeyRound,ModesGuide],
+  ['verify','DN7 Verify 与二次验证',ShieldCheck,VerifyGuide],
+  ['backend','业务后端',Cable,BackendGuide],
+  ['debug','本地调试',Laptop,DebugGuide],
+  ['extensions','权限与接口参考',Braces,AdvancedGuide],
+  ['test','接口测试',Terminal,Demo]
+] as const
 
 const sections=[
   ['start','快速接入',ListChecks,SetupGuide],
@@ -25,8 +37,11 @@ function useSection(){
   const [current,set]=useState('start')
   useEffect(()=>{
     const items=Array.from(document.querySelectorAll<HTMLElement>('[data-guide-section]'))
-    const jump=items.find(item=>item.id===location.hash.slice(1))
-    if(jump)jump.scrollIntoView()
+    const jump=document.getElementById(location.hash.slice(1))
+    if(jump?.closest('[data-guide-section]')){
+      if(jump instanceof HTMLDetailsElement)jump.open=true
+      jump.scrollIntoView()
+    }
     const reverse=[...items].reverse()
     let frame=0
     function refresh(){
@@ -47,7 +62,7 @@ function useSection(){
 
 export function Guide({origin,type,retry,embedded=false}:{origin:string;type:AppType;retry?:()=>void;embedded?:boolean}){
   const current=useSection()
-  const visible=sections.filter(([id])=>type==='internal'||(id!=='extensions'&&id!=='debug'))
+  const visible=type==='internal'?internalSections:sections.filter(([id])=>id!=='extensions'&&id!=='debug')
   return <div className={embedded?'docs docs-embedded':'docs'} id="top">
     <a className="doc-skip" href="#start">跳到接入正文</a>
     {!embedded&&<header className="doc-bar"><div>
@@ -68,10 +83,10 @@ export function Guide({origin,type,retry,embedded=false}:{origin:string;type:App
       </aside>
       <main className="doc-content">
         <div className="doc-intro">
-          <span className="doc-kicker"><CodeXml size={17}/>OpenID Connect 1.0</span>
+          <span className="doc-kicker"><CodeXml size={17}/>{type==='internal'?'DN7 ID · JavaScript SDK':'OpenID Connect 1.0'}</span>
           <h1>{appTypes[type]}接入指南</h1>
-          <p>{type==='internal'?'适用于可信自有服务。DN7 ID 负责统一登录并提供身份信息，应用根据当前身份决定谁能使用哪些功能。':'适用于独立网站和通用 OIDC 插件。用户选择共享的资料，网站按站点标识关联账号，独立管理本地登录。'}</p>
-          <div className="actions"><a className="primary" href="#endpoints">查看接入地址<ArrowRight/></a>
+          <p>{type==='internal'?'只需一个内部应用即可接入统一登录。按页面需要选用静默检查、ID 小窗或自定义表单，业务权限由应用后端判断。':'适用于独立网站和通用 OIDC 插件。用户选择共享的资料，网站按站点标识关联账号，独立管理本地登录。'}</p>
+          <div className="actions"><a className="primary" href={type==='internal'?'#sdk':'#endpoints'}>{type==='internal'?'使用 SDK':'查看接入地址'}<ArrowRight/></a>
             <a className="secondary" href="#test"><Terminal/>使用模拟数据测试</a></div>
         </div>
         {retry&&<div role="alert" className="doc-warning">无法读取发现文档。下方暂用当前地址，接入前请先核对签发方。<button className="text-btn" onClick={retry}>重试</button></div>}

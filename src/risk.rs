@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 mod challenge;
 pub(crate) mod registration;
-mod verify;
+pub(crate) mod verify;
 pub(crate) use verify::{check, require_challenge};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,7 +66,7 @@ pub(crate) fn tag(s: &State, domain: &str, text: &str) -> String {
     mac.update(text.as_bytes());
     crypto::enc(mac.finalize().into_bytes())
 }
-fn token(s: &State) -> String {
+pub(crate) fn token(s: &State) -> String {
     let raw = opaque();
     format!("{}{}", raw, tag(s, "cookie", &raw))
 }
@@ -91,7 +91,19 @@ pub(crate) fn binding(s: &State, h: &HeaderMap) -> Result<String> {
     let dev = device(s, h).ok_or_else(needed)?;
     Ok(bind(s, h, &dev))
 }
-fn bind(s: &State, h: &HeaderMap, dev: &str) -> String {
+pub(crate) fn bind(s: &State, h: &HeaderMap, dev: &str) -> String {
+    if let Some(flow) = h.get("x-dn7-direct") {
+        return tag(
+            s,
+            "custom-browser",
+            &format!(
+                "{dev}|{}|{}|{}",
+                ip(h),
+                flow.to_str().unwrap_or_default(),
+                head(h, "user-agent")
+            ),
+        );
+    }
     tag(
         s,
         "browser",

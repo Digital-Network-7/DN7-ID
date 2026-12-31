@@ -73,7 +73,10 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
         _ => return Err(bad("请选择有效的应用类型")),
     };
     let endpoint = get("endpoint", "userinfo");
-    let app_only = matches!(endpoint, "groups" | "access" | "events");
+    let app_only = matches!(
+        endpoint,
+        "groups" | "access" | "events" | "browser" | "direct" | "receipt"
+    );
     if app_only && !internal {
         return Err(bad("此接口仅用于内部应用"));
     }
@@ -121,6 +124,24 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
     };
     let now = Utc::now().timestamp();
     let result = match (endpoint, scenario) {
+        ("browser", "success" | "debug") => json!({"action":"login","ui":"custom","debug":debug,
+            "request":"mock_browser_request","expires_in":300,"origin":if debug{"https://localhost:8443"}else{"https://app.example.invalid"}}),
+        ("direct", "success") => json!({"status":"complete","receipt":"mock_one_time_receipt"}),
+        ("direct", "login_required") => {
+            json!({"status":"login","hint":null,"mail":true,"contract":"demo"})
+        }
+        ("direct", "verify") => {
+            json!({"stage":"click","ticket":"mock_check","email_required":false})
+        }
+        ("direct", "second" | "mail_check") => {
+            json!({"status":scenario,"ticket":"mock_verification"})
+        }
+        ("direct", "official_required") => json!({"status":"official_required"}),
+        ("direct", "denied") => json!({"status":"access_denied"}),
+        ("direct" | "receipt", "expired") => return Err(invalid_ticket()),
+        ("receipt", "success") => {
+            json!({"action":"login","state":"mock_state","iss":issuer,"code":"mock_code"})
+        }
         ("groups", "success") => json!({"items":[admin_group(), operator_group(),demo_group()]}),
         ("groups", "empty") => json!({"items":[]}),
         ("access", "success" | "denied") => json!({"allowed":scenario == "success"}),
@@ -194,7 +215,8 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
         ("introspect", "denied" | "expired") => json!({"active":false}),
         ("revoke", "success") => return Ok(StatusCode::OK.into_response()),
         (_, "invalid_client")
-            if app_only || matches!(endpoint, "token" | "introspect" | "revoke") =>
+            if (app_only && endpoint != "direct")
+                || matches!(endpoint, "token" | "introspect" | "revoke") =>
         {
             return Err(invalid_client());
         }
@@ -222,6 +244,45 @@ fn example(raw: &str, origin: &str) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn custom_samples_are_inert_and_first_party_only() {
+        for endpoint in ["browser", "direct", "receipt"] {
+            assert!(example(&format!("app_type=authorized&endpoint={endpoint}"), "").is_err());
+            let value = internal(&format!("endpoint={endpoint}")).await;
+            for field in [
+                "access_token",
+                "user",
+                "id_token",
+                "password",
+                "permit",
+                "resume",
+            ] {
+                assert!(value.get(field).is_none());
+            }
+        }
+        let request = internal("endpoint=browser&scenario=debug").await;
+        assert_eq!(request["debug"], true);
+        assert_eq!(request["ui"], "custom");
+        let result = internal("endpoint=direct&scenario=success").await;
+        assert_eq!(result["status"], "complete");
+        assert!(result["receipt"].as_str().unwrap().starts_with("mock_"));
+        for scenario in [
+            "second",
+            "mail_check",
+            "login_required",
+            "official_required",
+        ] {
+            assert!(
+                internal(&format!("endpoint=direct&scenario={scenario}"))
+                    .await
+                    .get("status")
+                    .is_some()
+            )
+        }
+        assert_eq!(internal("endpoint=receipt").await["code"], "mock_code");
+        assert!(example("app_type=internal&endpoint=direct&password=ignored", "").is_err());
+    }
 
     async fn internal(query: &str) -> Value {
         let res = example(

@@ -79,6 +79,7 @@ export function AppForm({initial,save,close}:{initial:Row;save:(r:Row)=>void;clo
           placeholder="https://example.org/sector.json" hint={tr("回调涉及多个域名时必填。HTTPS 文件应列出全部登录回调地址，使用 JSON 数组。")}/>
         {initial.sector&&<p>{tr("已锁定站点标识域")} <code>{initial.sector}</code></p>}
         <p className="callout">{tr("只支持有后端的网站和 PKCE S256。请关闭自动登录跳转，并在网站本地处理退出。")}</p></>:<>
+      <p className="callout">{tr('登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。')}</p>
       <label className="field">{tr("退出回调地址（选填）")}<textarea rows={2} value={logoutUrls} onChange={e=>{changeLogoutUrls(e.target.value);preview(undefined)}} placeholder={tr("每行一个完整地址")}/><small>{tr("全域退出完成后可返回的地址，每行一项，最多 32 项。")}</small></label>
       <Field label={tr("后端退出通知地址（选填）")} {...props('backchannel_logout_uri')} type="url" hint={tr("用独立的 HTTPS 接口接收 OIDC 退出通知（logout_token）。")}/>
       <Field label={tr("事件通知地址（选填）")} {...props('webhook')} type="url" hint={tr("通过公网 HTTPS 接收签名通知。留空时，可由应用后端主动拉取。")}/>

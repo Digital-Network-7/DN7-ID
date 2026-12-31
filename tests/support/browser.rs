@@ -134,26 +134,32 @@ async fn browser_internal_login_and_confirmed_logout() {
             .contains(&format!("frame-ancestors {ORIGIN_APP};"))
     );
     assert!(!response.headers().contains_key("x-frame-options"));
-    let preflight = f
-        .router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("OPTIONS")
-                .uri("/api/v1/auth/silent")
-                .header("origin", ORIGIN_APP)
-                .header("access-control-request-method", "POST")
-                .header("access-control-request-headers", "content-type")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(preflight.status(), 204);
-    assert_eq!(
-        preflight.headers()["access-control-allow-origin"],
-        ORIGIN_APP
-    );
+    for path in ["/api/v1/auth/silent", "/api/v1/auth/direct"] {
+        let preflight = f
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri(path)
+                    .header("origin", ORIGIN_APP)
+                    .header("access-control-request-method", "POST")
+                    .header("access-control-request-headers", "content-type")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), 204);
+        assert_eq!(
+            preflight.headers()["access-control-allow-origin"],
+            ORIGIN_APP
+        );
+        assert_eq!(
+            preflight.headers()["access-control-allow-credentials"],
+            "true"
+        );
+    }
     silent(&user, &ticket, "https://other.dn7.cn", 403).await;
     let mut guest = f.browser();
     let absent = silent(&guest, &ticket, ORIGIN_APP, 200).await;
@@ -211,3 +217,5 @@ async fn browser_internal_login_and_confirmed_logout() {
     assert_eq!(site.inspect(&f, &tokens).await["active"], false);
     f.close().await;
 }
+#[path = "direct.rs"]
+mod direct;

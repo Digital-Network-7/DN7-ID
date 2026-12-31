@@ -7,6 +7,9 @@ import {appTypes, grantLabels, personalScopes, type AppType} from './rules'
 import {endpoints, mockPath, outcomes, runMock, scenarios, type Endpoint, type Reply, type Scenario} from './docRequests'
 
 const descriptions:Record<Endpoint,string>={
+  browser:'模拟后端申请自定义登录请求。比较正式与调试来源、是否需确认和有效期。示例请求不可登录。',
+  direct:'模拟单步响应。选择安全验证、动态码、邮箱码或转到 ID 官方页。SDK 在内部保存票据，表单只按状态切换。',
+  receipt:'模拟后端一次性兑换结果。仅用于检查字段，模拟授权码不能用于换码。',
   userinfo:'检查按授权范围返回的资料。试试只保留 openid，或模拟失去访问权限。',
   callback:'用 JSON 展示真实回调的查询参数。此测试不会打开回调地址，也不会签发授权码。',
   token:'查看令牌响应格式。以 mock_ 开头的值都是占位符，无法用于换码、认证或续期。',
@@ -100,9 +103,9 @@ export function Demo({origin,type}:{origin:string;type:AppType}){
       <p>匿名 GET 请求可跨域读取。只传下表参数，响应头始终标记 <code>X-DN7-Mock: true</code>。请勿携带 Authorization。模拟 401 省略 <code>WWW-Authenticate</code>，避免弹出密码框。按 HTTP 状态与 JSON 字段处理错误。示例中的签发方使用保留域名 <code>id.example.invalid</code>。</p>
       <dl>
         <dt>app_type</dt><dd>选择 internal 或 authorized，默认 authorized。</dd>
-        <dt>endpoint</dt><dd>默认 userinfo。也可选 callback、token、id_token、introspect 或 revoke。{type==='internal'&&'内部应用还可选 groups、access 和 events。'}</dd>
+        <dt>endpoint</dt><dd>默认 userinfo。也可选 callback、token、id_token、introspect 或 revoke。{type==='internal'&&'内部应用还可选 browser、direct、receipt、groups、access 和 events。'}</dd>
         <dt>scenario</dt><dd>默认 success。{type==='internal'&&'userinfo 和 introspect 支持 operator、system_admin 场景。这两个接口和 token 还支持 debug 场景。'}可选值随上方接口变化，选择场景后即可复制准确请求。</dd>
-        <dt>scope</dt><dd>{type==='internal'&&'groups、access 和 events 无需此参数。其余接口的范围'}用空格分隔。默认 openid profile，必须包含 openid。参数重复、超出范围或组合不支持时返回 HTTP 400。</dd>
+        <dt>scope</dt><dd>{type==='internal'&&'browser、direct、receipt、groups、access 和 events 无需此参数。其余接口的范围'}用空格分隔。默认 openid profile，必须包含 openid。参数重复、超出范围或组合不支持时返回 HTTP 400。</dd>
       </dl>
       <p>模拟接口只用于调试响应解析和页面分支。{type==='internal'?'使用本地调试凭据测试浏览器跳转、PKCE 交换和 JWT 验签。统一退出与通知需正式凭据。':'验证真实登录流程时，请单独登记授权应用。'}</p>
     </details>

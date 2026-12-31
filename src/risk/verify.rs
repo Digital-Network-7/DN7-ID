@@ -1,7 +1,7 @@
 use super::*;
 use rand::seq::SliceRandom;
 
-pub(super) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+pub(crate) async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     let action = field(&v, "action");
     if !matches!(action, "login" | "register" | "forgot" | "appeal") {
         return Err(bad("验证用途无效"));
@@ -208,7 +208,7 @@ async fn challenge(
     Ok(data)
 }
 
-pub(super) async fn solve(
+pub(crate) async fn solve(
     S(s): S<State>,
     h: HeaderMap,
     Json(v): Json<Value>,

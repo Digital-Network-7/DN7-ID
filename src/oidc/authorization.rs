@@ -20,6 +20,7 @@ struct AuthRequest {
     version: i64,
     started: i64,
     embedded: bool,
+    custom: bool,
     expected: Option<Uuid>,
 }
 
@@ -46,7 +47,9 @@ impl AuthRequest {
         }
     }
     fn kind(&self) -> &'static str {
-        if self.embedded {
+        if self.custom {
+            "browser-direct"
+        } else if self.embedded {
             "browser-login"
         } else {
             "authorization"
@@ -72,7 +75,7 @@ impl AuthRequest {
         params: &Parameters,
         c: &Client,
     ) -> std::result::Result<(), &'static str> {
-        if (c.debug_parent.is_some() && self.watch)
+        if ((self.custom || c.debug_parent.is_some()) && self.watch)
             || params.duplicate
             || !matches!(params.get("response_mode"), "" | "query")
         {

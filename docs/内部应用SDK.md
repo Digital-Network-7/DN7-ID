@@ -1,10 +1,61 @@
 # 内部应用 SDK
 
-[接入指南](应用接入指南.md) · [接口索引](接口索引.md) · [SDK 源码](../web/public/dn7-id.js)
+[接入指南](应用接入指南.md) · [接口索引](接口索引.md) · [在线文档](https://id.dn7.cn/docs?type=internal) · [SDK 源码](../web/src/sdk/index.js) · [Rust 后端示例](../examples/dn7-internal.rs)
 
-仅限正式内部应用，页面须在 HTTPS 的 `dn7.cn` 或其子域顶层打开，并登记同源的完整登录回调。身份服务域 `id.dn7.cn` 不可作为应用域。授权应用及本地调试继续走原有顶层 OIDC。调试登录需在 DN7 ID 核对应用、完整回调地址并确认。
+## 选择接入方式
 
-## 在应用中使用
+| 页面 | 接口 | 登录体验 |
+| --- | --- | --- |
+| 公开页 | `DN7ID.create(...).init({silent:true})` | 有统一登录时建立应用会话，其余情况继续访问公开内容 |
+| 受保护页 | `DN7ID.create(...).init({protected:true})` | 先静默检查，必要时打开官方 iframe |
+| 自定义登录和注册 | `DN7ID.custom(...)` | 应用提供输入框，ID 提供 DN7 Verify，已登录时先复用会话 |
+| 其他域名或需要恢复账号 | 业务后端发起顶层授权码流程 | 在 ID 官方页面处理 |
+
+正式应用须在 HTTPS 的 `dn7.cn` 或其子域顶层打开，并登记同源的完整登录回调。身份服务域 `id.dn7.cn` 不可作为应用域。协议、主机和端口必须全部匹配。身份服务按启用状态、客户端版本与精确回调复核每一步。授权应用只接入自己的 OIDC 签发方。
+
+## 使用自定义表单
+
+内置于同一个 [dn7-id.js](https://id.dn7.cn/dn7-id.js)，不需要其他运行库。应用后端先准备下文的两个同源接口。输入框放在业务页面，验证组件由 ID 脚本在指定的空容器内渲染。验证组件没有换肤参数。浏览器直接向 ID 提交验证信息，ID 设置本域 HttpOnly、Secure、SameSite=Lax Cookie，应用只收到一次性回执。
+
+**信任边界**　应用页面中的脚本有能力读取用户输入。仅登记自己完全控制的站点。请禁用表单日志、第三方统计和会话回放，禁止把密码与验证码发送给业务服务器、写入存储或放在 URL 中。需要隔离凭据时请使用官方小窗或顶层登录。页面 CSP 应为 `script-src` 和 `connect-src` 允许 ID 正式来源。组件使用内置样式及 `data:` 图片与音频。启用严格样式策略时，在加载 SDK 的脚本标签上带上每次响应独立生成的随机 nonce，并在 `style-src` 中允许相同的 nonce。组件只对自身样式复用它。
+
+```js
+const login = DN7ID.custom({
+  verify: document.querySelector('#dn7-verify'),
+  start: '/auth/dn7/start',
+  complete: '/auth/dn7/complete',
+  fallback: () => location.assign('/auth/login'),
+  remember: () => document.querySelector('#remember').checked,
+  onChange(state) {
+    // 仅在 ready 时启用密码与通行密钥按钮。
+    renderLoginState(state)
+    if (state.status === 'complete') location.replace('/')
+  }
+})
+await login.init()
+```
+
+业务页面需在 SDK 加载完成后运行示例，使用真实的容器和登录状态处理函数。原生表单与 React 组件见[在线示例](https://id.dn7.cn/docs?type=internal#modes)。React 卸载时调用 `destroy()`。不要同时挂载多种自动登录流程。
+
+| 状态或操作 | 处理方式 |
+| --- | --- |
+| `checking`、`verify` | 等待自动检查、点击或图形与音频验证。保持验证容器可用，组件移除后重新挂载。 |
+| `ready` | 密码入口调用 `login.login({login, password, remember})`。登录名可填用户名、数字 ID 或邮箱。仅当用户主动勾选过记住我时，`hint` 才可能带用户名。 |
+| 通行密钥 | 登录名使用 `autocomplete="username webauthn"`。按钮调用 `login.passkey()`。仅正式应用使用相关来源，RP ID 不变，`/.well-known/webauthn` 只发布有效的正式来源。平台不支持时保留官方入口。 |
+| `second`、`mail_check` | 分别输入验证器或邮箱的六位数字字符串，调用 `login.code(value)`。返回原状态和错误提示时允许重试。管理员强制二次验证，普通用户沿用密钥设置和风险判断。 |
+| 注册 | 切换到 `login.init('register')`。用户阅读条款后主动同意。就绪后提交 `login.register({username,nickname,password,confirm,accepted,remember})`。 |
+| `emailRequired` 或填写了可选邮箱 | 先调用 `login.sendEmail(email)`。收到 `email_sent` 后，注册参数附加相同的 `email` 和 `email_code`。更换邮箱或重发前重新初始化。 |
+| `official_required` | 调用 `login.official()` 从业务后端重新发起官方登录。恢复码、撤销注销和账号安全操作留在 ID。找回、申诉、协议和隐私地址见 `login.links`。 |
+| `complete`、`access_denied` | 前者说明业务服务器已接受回执并完成处理。后者停止自动登录，提示无权限。 |
+| `failed`、`expired`、`cancelled` | 展示 message，允许用户主动重新开始。不要静默重发凭据或重复核销。 |
+
+### 本机和局域网 HTTPS 调试
+
+启用[调试凭据](应用接入指南.md#本地调试)，登记可被浏览器信任的本机或私网 HTTPS 回调。使用真实 DN7 ID 和独立的调试凭据。无需本地账号。`init()` 返回 `local_confirmation`，在按钮点击时调用 `confirmLocal()` 或点击 DN7 Verify。ID 顶层窗口列出应用和完整回调，确认后才接入已有会话或允许继续在业务表单输入。请保留窗口到登录完成，调试许可仅由 ID 页面持有。
+
+跨站调试不依赖第三方 Cookie，不允许静默认证、iframe、全域退出、相关来源通行密钥或观察票据。浏览器屏蔽弹窗、切断 opener 或要用通行密钥时，点击 `official()` 走顶层授权。调试退出只撤销本地令牌。调试应用与父应用必须同时有效。
+
+## 使用官方小窗
 
 应用负责弹窗外壳、遮罩、开关、焦点和动画。SDK 把 iframe 放在指定容器，DN7 ID 提供应用标识与认证表单。以下 `/auth/…` 路径由应用实现。把脚本按顺序放到页面中。使用 CSP 时，为 `script-src`、`frame-src` 和 `connect-src` 按需允许 `https://id.dn7.cn`。
 
@@ -67,6 +118,10 @@ if (page.guest === 'true') {
 ## 应用后端接口
 
 SDK 对同源路径使用 JSON POST、本站 Cookie，拒绝重定向。确认调用来源、防跨站请求伪造，并将每次尝试绑定到发起者的本地会话。需要自定义请求头时可将路径换成接收同一参数对象的异步函数。以下 ID 后端端点仅由应用服务器调用，使用 HTTP Basic 和表单 POST。
+
+自定义登录的后端参数为 `action=login`、`ui=custom`、`screen_hint=login` 或 `signup`。自定义请求不接受 `dn7_watch=true`，需要观察时由 `DN7ID.create` 在访客页单独发起。其余授权码和 PKCE 参数与小窗相同。只将 `{action,ui,origin,request,debug,expires_in}` 交给页面。后端不能直接信任前端指定的回调、用户 ID、调试标志或凭据。确认业务后端和登录请求同源，防止 CSRF。回执仅在原访客会话中一次性兑换。应用必须按服务器端实际保存的状态决定能否创建业务会话。详见 [Rust 示例](../examples/dn7-internal.rs)。
+
+以下为 `DN7ID.create` 的小窗与静默流程，步骤 3 的核销规则也适用于自定义登录。
 
 1. `start` 接收 `{action,screen_hint,silent,dn7_watch}`。后端向 ID 的 `/api/v1/app/browser` 提交 `action` 和已登记的 `redirect_uri`。登录另传 `response_type=code`、`scope=openid`、`screen_hint=login` 或 `signup`、一次性 `state`、`nonce`、`code_challenge` 和 `code_challenge_method=S256`。需要观察才加 `dn7_watch=true`。退出另传当前用户在该应用的访问令牌 `token`。返回给 SDK 的字段仅为 `{action,origin,request,frame}`，有效 5 分钟。服务端保存请求与原会话、PKCE verifier、用途和目标的对应关系。
 2. SDK 用 `POST https://id.dn7.cn/api/v1/auth/silent` 发送 `{request}`，或加载 `https://id.dn7.cn/embed/login?request=…`、`/embed/logout?request=…`。小窗双向核对精确来源、窗口、请求与消息类型。完成时只交付一次性回执。

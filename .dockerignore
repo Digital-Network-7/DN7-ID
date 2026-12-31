@@ -12,6 +12,8 @@
 !deploy/init.sql
 !deploy/runtime.sql
 !deploy/check_admission.sql
+!examples/
+!examples/dn7-internal.rs
 !web/
 !web/index.html
 !web/package.json

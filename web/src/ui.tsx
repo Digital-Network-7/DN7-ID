@@ -1,5 +1,6 @@
 import {interpolate,tr} from './locale.ts'
-import { useEffect, useId, useRef, useState, type ReactNode, type FormEvent, type InputHTMLAttributes } from 'react'
+import {createPortal} from 'react-dom'
+import { createContext, useContext, useLayoutEffect, useMemo, useId, useRef, useState, type ReactNode, type FormEvent, type InputHTMLAttributes } from 'react'
 import { AlertCircle, Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Fingerprint, KeyRound, LoaderCircle, LogOut, ShieldCheck, UserRound, X } from 'lucide-react'
 import { copy, message, type User, type Row } from './api'
 import {useToasts} from './Toasts'
@@ -121,23 +122,29 @@ export function Verify({user}:{user:User}){
 export function Submit({busy=false,children,kind='primary',disabled=false}:{busy?:boolean;children:ReactNode;kind?:string;disabled?:boolean}){
   return <button type="submit" className={kind} disabled={busy||disabled}>{busy&&<Spinner/>}{children}</button>
 }
+const DialogPath=createContext<readonly string[]>([])
 export function Dialog({title,children,close,wide=false}:{title:string;children:ReactNode;close:()=>void;wide?:boolean}){
   const ref=useRef<HTMLDialogElement>(null)
   const id=useId()
+  const parents=useContext(DialogPath)
+  const path=useMemo(()=>[...parents,id],[parents,id])
   const {attachDialog}=useToasts()
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     const el=ref.current!,root=document.getElementById('root')
     let detach:(()=>void)|undefined
-    const open=()=>{el.showModal();detach=attachDialog(el)}
+    const open=()=>{detach=attachDialog(el,path)}
     // Native dialogs escape inert ancestors. Wait for the first page to be interactive.
     if(root?.inert)root.addEventListener('dn7-ready',open,{once:true})
     else open()
-    return ()=>{root?.removeEventListener('dn7-ready',open);detach?.();el.close()}
-  },[attachDialog])
-  return <dialog ref={ref} aria-labelledby={id} className={wide?'wide':''} onCancel={e=>{e.preventDefault();close()}}>
+    return ()=>{root?.removeEventListener('dn7-ready',open);detach?.()}
+  },[attachDialog,path])
+  const content=<dialog ref={ref} aria-labelledby={id} className={wide?'wide':''} onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}
+    onSubmit={parents.length?e=>e.stopPropagation():undefined}>
     <div className="modal-title"><h2 id={id}>{title}</h2><button type="button" className="icon" onClick={close} aria-label={tr("关闭")}><X/></button></div>
-    {children}
+    <DialogPath.Provider value={path}>{children}</DialogPath.Provider>
   </dialog>
+  // A native dialog inside a closed ancestor is hidden even in the top layer.
+  return parents.length&&typeof document!=='undefined'?createPortal(content,document.body):content
 }
 export function Confirm({title,children,accept,close,label=tr('确认'),danger=false,busy,error}:{title:string;children:ReactNode;accept:()=>void;close:()=>void;label?:string;danger?:boolean;busy?:boolean;error?:string}){
   return <Dialog title={title} close={close}><div className="body-copy">{children}</div>

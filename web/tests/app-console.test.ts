@@ -8,6 +8,7 @@ import {setupHost,type Host} from './host.ts'
 const server=await createServer({server:{middlewareMode:true,hmr:false,ws:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
 after(()=>server.close())
 const {Context}=await server.ssrLoadModule('/src/api.ts')
+const {ToastProvider}=await server.ssrLoadModule('/src/Toasts.tsx')
 const {default:Applications}=await server.ssrLoadModule('/src/Apps.tsx')
 const local=['https://localhost:8443/callback','https://192.168.0.12:8443/login']
 const demo={id:'dn7_example',name:'工具',app_type:'internal',product:'项目',enabled:true,home:'https://example.org',
@@ -27,7 +28,13 @@ async function mount(t:TestContext,app:Record<string,unknown>=demo,delayReveal?:
   const create=doc.createElement.bind(doc)
   Object.assign(doc,{getElementById:()=>null,createElement:(tag:string)=>{
     const el=create(tag)
-    if(tag==='dialog')Object.assign(el,{showModal(){},close(){}})
+    if(tag==='dialog')Object.assign(el,{
+      showModal(){
+        assert.ok(!body.all('dialog').some(item=>item.attrs.has('open')),'only one active dialog')
+        el.setAttribute('open','')
+      },
+      close(){el.removeAttribute('open')}
+    })
     return el
   }})
   const calls:[string,Record<string,unknown>][]=[]
@@ -50,8 +57,8 @@ async function mount(t:TestContext,app:Record<string,unknown>=demo,delayReveal?:
   })
   const box=body.appendChild(create('div'))
   const root=createRoot(box as unknown as HTMLElement)
-  await act(async()=>root.render(h(Context.Provider,{value:{toast(){}}},h(Applications))))
-  return {box,calls,reads,dialog:()=>box.all('dialog').at(-1)!}
+  await act(async()=>root.render(h(ToastProvider,null,h(Context.Provider,{value:{toast(){}}},h(Applications)))))
+  return {box,calls,reads,dialog:()=>body.all('dialog').find(node=>node.attrs.has('open'))!}
 }
 
 test('new apps start in the selected tab and never inherit the previous draft',async t=>{
@@ -253,8 +260,11 @@ test('debug rotation and disabling require confirmation and always use the paren
   await click(dialog(),'本地调试')
   for(const [action,label] of [['rotate','轮换调试密钥'],['disable','关闭调试']]){
     const before=calls.length
+    const credentials=dialog()
     await click(dialog(),label)
     assert.equal(calls.length,before)
+    assert.ok(!credentials.attrs.has('open'))
+    assert.ok(!credentials.contains(dialog()))
     assert.match(text(dialog()),/调试令牌.*立即失效/)
     await click(dialog(),label)
     assert.deepEqual(calls.at(-1),['apps/debug',{action,id:'dn7_example'}])

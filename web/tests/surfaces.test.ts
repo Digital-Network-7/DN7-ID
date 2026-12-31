@@ -66,6 +66,11 @@ test('visitors can use both integration guides without an account or admin conte
  const own=render('internal'),site=render('authorized')
  const inline=renderToStaticMarkup(createElement(Guide,{type:'internal',origin:'https://id.example.org',embedded:true}))
  assert.match(own,/前往 DN7 ID/)
+ assert.equal((own.match(/data-guide-section=/g)??[]).length,8)
+ for(const label of ['DN7ID.custom','DN7 Verify','React','Rust','ui=custom','/api/v1/auth/direct','/.well-known/webauthn','confirmLocal','official_required']){
+   assert.ok(own.includes(label),label)
+   assert.ok(!site.includes(label),label)
+ }
  assert.match(own,/\/api\/v1\/app\/browser\/result/)
  assert.match(own,/dn7-id\.js/)
  assert.doesNotMatch(site,/\/api\/v1\/app\/browser|dn7-id\.js/)

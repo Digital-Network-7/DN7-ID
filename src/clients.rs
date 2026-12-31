@@ -2,6 +2,7 @@ use crate::*;
 #[cfg(test)]
 mod controls_tests;
 mod debug;
+pub(crate) use debug::local_callback;
 mod sector;
 use axum::{
     extract::{Path, State as S},

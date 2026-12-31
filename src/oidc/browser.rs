@@ -3,6 +3,9 @@
 use super::*;
 use axum::extract::Query;
 
+#[path = "direct.rs"]
+mod direct;
+const DIRECT: &str = "browser-direct";
 const LOGIN: &str = "browser-login";
 const LOGOUT: &str = "browser-logout";
 const RECEIPT: &str = "browser-result";
@@ -12,6 +15,12 @@ pub(crate) fn routes() -> Router<State> {
         .route("/api/v1/app/browser", post(start))
         .route("/api/v1/app/browser/result", post(finish))
         .route("/api/v1/auth/silent", post(silent_login).options(preflight))
+        .route(
+            "/api/v1/auth/direct",
+            post(direct::formal).options(preflight),
+        )
+        .route("/api/v1/auth/direct/local", post(direct::local))
+        .route("/.well-known/webauthn", get(direct::origins))
         .route("/api/v1/embed/login", post(login))
         .route("/api/v1/embed/logout", post(logout))
 }
@@ -88,21 +97,40 @@ async fn preflight(S(s): S<State>, h: HeaderMap) -> Result<Response> {
     Ok(r)
 }
 
-async fn app(s: &State, h: &HeaderMap, params: &Parameters) -> Result<Client> {
+async fn app(s: &State, h: &HeaderMap, params: &Parameters, allow_debug: bool) -> Result<Client> {
     if params.duplicate || params.has("client_secret") || params.has("client_id") {
         return Err(bad("请使用 HTTP Basic 验证内部应用"));
     }
-    authenticate(s, h, &FormData::default()).await
+    if allow_debug {
+        authenticate_for(s, h, &FormData::default(), AppType::Internal).await
+    } else {
+        authenticate(s, h, &FormData::default()).await
+    }
 }
 
 async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<Json<Value>> {
     let p = Parameters::parse(&bytes)?;
-    let c = app(&s, &h, &p).await?;
+    let custom = match p.get("ui") {
+        "" | "frame" => false,
+        "custom" if p.get("action") == "login" => true,
+        _ => return Err(bad("不支持的操作")),
+    };
+    let c = app(&s, &h, &p, custom).await?;
     let redirect = p.get("redirect_uri");
     if !c.callbacks.iter().any(|r| r == redirect) {
         return Err(denied());
     }
-    let o = parent(&s, redirect)?;
+    let debug = c.debug_parent.is_some();
+    let o = if debug && clients::local_callback(redirect) {
+        Url::parse(redirect)
+            .map_err(|_| denied())?
+            .origin()
+            .ascii_serialization()
+    } else if debug {
+        return Err(denied());
+    } else {
+        parent(&s, redirect)?
+    };
     if p.has("origin") && p.get("origin") != o {
         return Err(denied());
     }
@@ -111,6 +139,7 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
     let action = p.get("action");
     let mut q = AuthRequest::new(&p, &c);
     q.embedded = true;
+    q.custom = custom;
     let kind = match action {
         "login" => {
             if q.nonce.is_empty() || p.has("token") || p.has("prompt") || p.has("max_age") {
@@ -118,7 +147,7 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
             }
             q.validate(&p, &c)
                 .map_err(|_| bad("请检查登录请求和 PKCE 参数"))?;
-            LOGIN
+            q.kind()
         }
         "logout" => {
             let mut headers = HeaderMap::new();
@@ -136,6 +165,11 @@ async fn start(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<
         _ => return Err(bad("不支持的操作")),
     };
     let request = s.public_ticket(&h, kind, &json!(q), 300).await?;
+    if custom {
+        return Ok(Json(
+            json!({"action":action,"ui":"custom","request":request,"origin":o,"debug":debug,"expires_in":300}),
+        ));
+    }
     Ok(Json(json!({"action":action,"request":request,"origin":o,
         "frame":format!("{}/embed/{action}?request={request}",s.cfg.issuer)})))
 }
@@ -149,7 +183,10 @@ async fn load(s: &State, kind: &str, key: &str) -> Result<(AuthRequest, String)>
             .await?
             .ok_or_else(invalid_ticket)?,
     )?;
-    if !q.embedded || q.mode != Some(AppType::Internal) || q.expected.is_some() != (kind == LOGOUT)
+    if !q.embedded
+        || q.custom
+        || q.mode != Some(AppType::Internal)
+        || q.expected.is_some() != (kind == LOGOUT)
     {
         return Err(invalid_ticket());
     }
@@ -205,7 +242,7 @@ async fn issue(s: &State, q: &AuthRequest, key: &str, result: Value) -> Result<V
         .ticket(
             RECEIPT,
             &json!({"client":q.client_id,"version":q.version,
-        "request":hash(key),"result":result}),
+        "request":hash(key),"custom":q.custom,"result":result}),
             60,
         )
         .await?;
@@ -300,7 +337,7 @@ async fn logout(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Re
 
 async fn finish(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result<Json<Value>> {
     let p = Parameters::parse(&bytes)?;
-    let c = app(&s, &h, &p).await?;
+    let c = app(&s, &h, &p, true).await?;
     let (key, receipt) = (p.get("request"), p.get("receipt"));
     if key.len() != 43 || receipt.len() != 43 {
         return Err(invalid_ticket());
@@ -309,7 +346,11 @@ async fn finish(S(s): S<State>, h: HeaderMap, RawForm(bytes): RawForm) -> Result
         .lookup(RECEIPT, receipt, false)
         .await?
         .ok_or_else(invalid_ticket)?;
-    if data["client"] != c.id || data["version"] != c.version || data["request"] != hash(key) {
+    if (c.debug_parent.is_some() && !flag(&data, "custom"))
+        || data["client"] != c.id
+        || data["version"] != c.version
+        || data["request"] != hash(key)
+    {
         return Err(invalid_ticket());
     }
     let mut verified = s.take(RECEIPT, receipt).await?;

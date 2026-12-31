@@ -277,6 +277,14 @@ jobs:
             echo
             echo "启动身份服务前请按[安装说明](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/安装发行包.md)配置 PostgreSQL、Redis 和身份密钥。"
             echo
+            if [[ "$tag" == v0.1.10 ]]; then
+              echo "内部应用新增[自定义登录 SDK](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/内部应用SDK.md)，支持密码登录、注册、动态码、邮箱验证和相关来源通行密钥。保留静默登录、ID 小窗与官方退出确认。"
+              echo
+              echo '优化顶部提示与模态框切换。在线技术文档增加前后端接入示例和模拟接口。授权应用维持原有 OIDC 流程。'
+              echo
+              echo '**从 v0.1.9 升级**　无需数据库迁移。请核对已登记的正式 DN7 回调来源。自定义页面可读取用户输入，仅在完全受控的应用中使用。调试登录需要在 ID 窗口确认。'
+              echo
+            fi
             if [[ "$tag" == v0.1.9 ]]; then
               echo "正式内部应用可使用[静默认证与登录小窗](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/内部应用SDK.md)，支持一次性回执、受限主题和统一退出确认。授权应用沿用原 OIDC 流程。"
               echo

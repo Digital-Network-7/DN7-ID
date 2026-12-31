@@ -117,7 +117,7 @@ export function RecentActivity({data,error,retry}:{data?:Items;error?:string;ret
  </div>
 }
 function RecordRow({item:r}:{item:Row}){
- return <Setting icon={<History/>} title={tr(r.label||r.action)} description={[r.detail?.os,r.detail?.browser,r.ip].filter(Boolean).join(' · ')} action={<small>{date(r.at)}</small>}/>
+ return <Setting icon={<History/>} title={tr(r.label||r.action)} description={[r.detail?.origin,r.detail?.os,r.detail?.browser,r.ip].filter(Boolean).join(' · ')} action={<small>{date(r.at)}</small>}/>
 }
 
 function Heading({title,children}:{title:string;children:ReactNode}){

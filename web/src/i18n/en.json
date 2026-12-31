@@ -1252,5 +1252,8 @@
   "邮件服务尚未配置，请联系系统管理员。": "Email delivery isn’t configured. Contact a system administrator.",
   "当前需要邮箱验证，邮件服务暂不可用，请联系系统管理员。": "Email verification is required but email delivery is unavailable. Contact a system administrator.",
   "邮箱已验证": "Email verified",
-  "在独立页面登录": "Sign in on a separate page"
+  "在独立页面登录": "Sign in on a separate page",
+  "自定义登录页面可以读取你输入的密码和验证码。请确认应用和回调地址可信。": "A custom sign-in page can read the password and codes you enter. Confirm that you trust the app and its redirect URI.",
+  "请返回本地应用完成登录。登录完成前请保留此窗口。": "Return to the local app to sign in. Keep this window open until sign-in is complete.",
+  "登记的 DN7 站点可自定义登录表单，能读取用户输入的密码和验证码。仅添加完全受控的回调地址。": "Registered DN7 sites can host custom forms that read passwords and verification codes. Only add redirect URIs you fully control."
 }

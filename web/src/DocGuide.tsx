@@ -22,7 +22,7 @@ export function AddressList(props:Context){
     ['公钥','GET',base+'/jwks'],
     ['令牌检查','POST',base+'/introspect'],
     ['令牌撤销','POST',base+'/revoke'],
-    ...(internal?[['登录组件','GET',issuer+'/dn7-id.js'],['申请登录或退出','POST · Basic',issuer+'/api/v1/app/browser'],['静默检查','POST · JSON',issuer+'/api/v1/auth/silent'],['兑换回执','POST · Basic',issuer+'/api/v1/app/browser/result'],['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
+    ...(internal?[['登录组件','GET',issuer+'/dn7-id.js'],['相关来源','GET',issuer+'/.well-known/webauthn'],['自定义登录','POST · SDK',issuer+'/api/v1/auth/direct'],['申请登录或退出','POST · Basic',issuer+'/api/v1/app/browser'],['静默检查','POST · JSON',issuer+'/api/v1/auth/silent'],['兑换回执','POST · Basic',issuer+'/api/v1/app/browser/result'],['身份组目录','GET · Basic',issuer+'/api/v1/app/groups'],['离线准入核验','GET · Basic',issuer+'/api/v1/app/users/{id}/access'],['退出登录','GET / POST',issuer+'/logout']]:[])
   ]
   return <>
     <p>支持自动发现的客户端可通过签发方获取端点列表。手动配置时，从下表复制当前服务的地址。</p>
@@ -45,7 +45,7 @@ export function SetupGuide({type}:{type:AppType}){
       <li><strong>登记应用</strong><p>在「应用管理」选择{appTypes[type]}并创建应用，登记首页和完整的 HTTPS 登录回调。{internal?'应用自行设置业务权限。需要在本地登录时，在同一应用下启用调试凭据。':'设置准入条件及登录所需资料。回调地址必须精确匹配。'}</p></li>
       <li><strong>配置网站后端</strong><p>使用能保管密钥的后端和支持 OIDC 的客户端库。配置签发方、Client ID、Client Secret、Authorization Code 和 PKCE S256。正式密钥仅创建或轮换时显示一次，请存入后端的密钥配置。</p></li>
       <li><strong>{internal?'接入自动登录和统一退出':'配置登录按钮和本站退出'}</strong>
-        <p>{internal?'正式同站应用可在原页静默检查或打开登录小窗，其他环境使用顶层跳转。应用后端对每次受保护请求执行令牌内省，并按实时身份判断权限。':'关闭插件的自动跳转、静默登录、后台续期和联动退出。仅在用户点击登录后发起请求。首次登录确认授权，后续只询问新申请的资料。'}</p></li>
+        <p>{internal?'正式同站应用可以静默检查、嵌入 ID 小窗，或用 SDK 接入自定义表单。应用后端对每次受保护请求执行令牌内省，并按实时身份判断权限。':'关闭插件的自动跳转、静默登录、后台续期和联动退出。仅在用户点击登录后发起请求。首次登录确认授权，后续只询问新申请的资料。'}</p></li>
     </ol>
     {internal?<p>以永久数字 ID 关联业务数据。DN7 Distribution 只需登记一个内部应用。前台和下载公开，管理页面及管理 API 须先核验身份，再按配置核验业务组 UUID 或 <code>is_system_admin=true</code>。非管理员由 Dist 返回 403，保留其 DN7 ID 登录。</p>:
     <details className="doc-more"><summary>多域回调与已有账号关联</summary>
@@ -59,12 +59,13 @@ export function SetupGuide({type}:{type:AppType}){
 
 export function DebugGuide(){
   return <>
-    <p>调试登录必须确认「本地调试」和完整回调地址。禁止小窗和静默登录，prompt=none 返回 interaction_required。本地应用可直接使用真实 DN7 ID 账号和已有登录。调试使用同一个签发方和授权码流程，无需在应用中另建账号。</p>
+    <p>调试登录必须确认「本地调试」和完整回调地址。禁止 iframe 和静默登录，prompt=none 返回 interaction_required。本地应用可直接使用真实 DN7 ID 账号和已有登录。调试使用同一个签发方和授权码流程，无需在应用中另建账号。</p>
     <ol className="doc-steps">
       <li><strong>登记本机或局域网回调</strong><p>点击内部应用卡片的「管理凭据」，从默认的「正式凭据」切换到「本地调试」。登记 1 至 32 条 HTTPS 地址。使用受浏览器信任的证书，协议、主机、端口、路径和查询串都必须完整匹配。</p>
         <Example title="本机回调示例" value="https://localhost:8443/admin/oidc/callback"/>
         <p>支持 localhost、IPv4 与 IPv6 回环地址，以及 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、fc00::/7。跨设备访问时填写浏览器可到达的私网地址。</p></li>
       <li><strong>后端单独配置调试凭据</strong><p>每个内部应用仅有一组，默认关闭，有效期 30 天，可续期。应用暂停时调试登录也会停用。系统管理员可以再次查看调试密钥。正式与调试的 Client ID、密钥、回调和令牌均须分开使用。请隔离本地业务数据，避免把密钥写入前端或版本库。</p></li>
+      <li><strong>选择调试方式</strong><p>普通接入走顶层授权码流程。自定义表单使用相同的 SDK 和调试凭据，<code>init()</code> 返回 <code>local_confirmation</code>。在用户点击时调用 <code>confirmLocal()</code>，也可点击 DN7 Verify。确认页由 ID 打开，核对应用、当前账号和回调地址后再继续。请保持窗口开启，浏览器禁止弹窗、隔离 opener 或需要通行密钥时，使用 <code>official()</code> 切换到顶层登录。</p></li>
       <li><strong>读取身份并在本地退出</strong><p>请求 <code>openid</code> 即可。调试范围为 <code>openid profile groups</code>，可换码、续期、读取当前用户基础资料和实时内省。调试令牌不能修改资料、读取完整邮箱或注册时间。调试凭据不提供身份组目录、离线核验、事件、观察票据和统一退出。</p>
         <p>退出时由后端用调试凭据向 <code>POST /oauth/revoke</code> 提交本端令牌，清除本地令牌和会话，保留线上登录。</p></li>
     </ol>
@@ -97,7 +98,7 @@ export function CodeFlow(props:Context){
   </>
 }
 
-function Definitions({rows}:{rows:[string,ReactNode][]}){
+export function Definitions({rows}:{rows:[string,ReactNode][]}){
   return <dl className="doc-definitions">{rows.map(([name,value])=>
     <div key={name}><dt><code>{name}</code></dt><dd>{value}</dd></div>)}</dl>
 }
@@ -172,15 +173,9 @@ export function SessionGuide(props:Context){
 export function Extensions(){
   return <>
     <p>以下 DN7 扩展仅适用于内部应用的正式凭据。资料和账号接口使用 Bearer 令牌，事件拉取与回执使用应用凭据。</p>
-    <h3>静默认证与嵌入式登录</h3>
-    <p>仅适用于 dn7.cn 及其子域的正式 HTTPS 内部应用。应用不读取 ID 的 Cookie。授权应用和调试凭据继续使用顶层登录。下方三个 /auth 路径由接入网站实现，先在页面准备容器。</p>
-    <Example title="登录组件示例" value={'<div id="dn7-login"></div>\n<script src="https://id.dn7.cn/dn7-id.js"></script>\n<script>\nconst id = DN7ID.create({\n  container: document.querySelector("#dn7-login"),\n  start: "/auth/dn7/start", complete: "/auth/dn7/complete",\n  fallback: ({action}) => location.assign(action === "logout" ? "/auth/logout" : "/auth/login")\n})\nid.init({protected: true})\n</script>'}/>
-    <p>公开页默认不操作，按需调用 <code>init(&#123;silent:true&#125;)</code>。保护页先检查已有登录，必要时在小窗登录。按钮可分别绑定 login、register 和 logout。调用 setTheme 仅传允许的颜色、字号、圆角和间距变量。</p>
-    <ol className="doc-steps">
-      <li><strong>申请请求</strong><p>应用后端使用 Basic 和表单 POST /api/v1/app/browser。登录提交 action=login、已登记的 redirect_uri、response_type=code、scope=openid、一次性 state 和 nonce、code_challenge 及 code_challenge_method=S256。将 request、state、nonce、verifier 与本次浏览器会话绑定。只把 request、frame、origin、action 交给 SDK，有效 5 分钟。</p></li>
-      <li><strong>核销回执</strong><p>SDK 向本网站提交 request 和 receipt。后端先校验本地会话与请求来源，再用同一客户端 Basic 和表单 POST /api/v1/app/browser/result。回执仅可使用一次，60 秒内有效。核对 action、iss、state，再使用 code 和保留的 verifier 换码并校验 nonce。</p></li>
-      <li><strong>统一退出</strong><p>后端申请时提交 action=logout、redirect_uri 和 token，令牌始终保留在后端。小窗匹配本次会话并得到确认后才退出，核销回执确认 ended=true。静默检查失败时保留访客状态，不循环跳转。</p></li>
-    </ol>
+    <details className="doc-more"><summary>小窗和静默登录的参数</summary>
+      <p>静默检查与 iframe 共用一张正式浏览器请求，申请时省略 ui。后端接收 <code>action=login</code> 时生成独立 PKCE 参数。使用观察票据时附带 <code>dn7_watch=true</code>，后端保管返回的票据。退出用 <code>action=logout</code>、已登记的 redirect_uri 和当前用户的 token，确认后再兑换回执并检查 ended=true。</p>
+    </details>
     <details className="doc-more"><summary>修改资料、查询用户与账号中心</summary>
       <p>修改统一资料前先取得本人确认，说明内部应用和获得对应授权的网站会在下次读取时取得新资料。账号安全设置由 DN7 ID 处理。</p>
       <Definitions rows={[

@@ -4,6 +4,7 @@ WORKDIR /build
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY web/ ./
+COPY examples/dn7-internal.rs /examples/dn7-internal.rs
 RUN npm run build
 
 FROM rust:1-bookworm AS builder

@@ -1181,3 +1181,90 @@ async fn operators_can_decide_only_ordinary_cases_while_their_grant_is_active() 
     );
     f.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires isolated local PostgreSQL and Redis"]
+async fn direct_registration_requires_id_email_proof_and_reuses_risk_checks() {
+    use axum::{Json, extract::State as S, http::HeaderMap};
+    let f = mailbox().await;
+    let _admin = f.enrolled_system_admin().await;
+    let mut b = f.browser();
+    // Exercise the same ID handlers the custom dispatcher invokes. No
+    // network worker is started and the address is reserved for testing.
+    let mut h = HeaderMap::new();
+    h.insert("x-dn7-direct", "local-mail-flow".parse().unwrap());
+    h.insert("x-dn7-app", "test-app".parse().unwrap());
+    h.insert("x-dn7-language", "zh-CN".parse().unwrap());
+    h.insert("x-dn7-network", "local".parse().unwrap());
+    h.insert("user-agent", b.device.parse().unwrap());
+    let check = crate::risk::verify::start(
+        S(f.state.clone()),
+        h.clone(),
+        Json(json!({"action":"register"})),
+    )
+    .await
+    .unwrap();
+    let cookie = check.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    h.insert("cookie", cookie.parse().unwrap());
+    let checked: Value =
+        serde_json::from_slice(&to_bytes(check.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(checked["stage"], "passed");
+    let email = "custom@example.invalid";
+    let mut fields = registration("CustomMail");
+    fields["email"] = json!(email);
+    let rejected = crate::auth::register(S(f.state.clone()), h.clone(), Json(fields.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.0, StatusCode::FORBIDDEN);
+    let sent = crate::risk::registration::send(
+        S(f.state.clone()),
+        h.clone(),
+        Json(json!({"email":email,"human_ticket":checked["ticket"]})),
+    )
+    .await
+    .unwrap();
+    let mail = pending(&f.state, 0, email, "DN7 ID 注册验证码").await;
+    fields["email_ticket"] = sent.0["ticket"].clone();
+    let proof = f
+        .state
+        .lookup("signup", sent.0["ticket"].as_str().unwrap(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        proof["interactive"], false,
+        "optional email cannot upgrade an automatic proof"
+    );
+    fields["email_code"] = json!("invalid");
+    let wrong = crate::auth::register(S(f.state.clone()), h.clone(), Json(fields.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(wrong.0, StatusCode::BAD_REQUEST);
+    fields["email_code"] = json!(digits(&mail));
+    let signed = crate::auth::register(S(f.state.clone()), h, Json(fields))
+        .await
+        .unwrap();
+    for cookie in signed.headers().get_all("set-cookie") {
+        let (key, value) = cookie
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .unwrap();
+        b.cookies.insert(key.to_string(), value.to_string());
+    }
+    let body: Value =
+        serde_json::from_slice(&to_bytes(signed.into_body(), 4096).await.unwrap()).unwrap();
+    assert!(body.get("user").is_none());
+    assert_eq!(body["status"], "signed_in");
+    assert_eq!(b.get("session", 200).await["user"]["email"], email);
+    f.close().await;
+}

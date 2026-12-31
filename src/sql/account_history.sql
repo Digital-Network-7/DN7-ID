@@ -43,6 +43,6 @@ SELECT jsonb_build_object('action', action, 'label', label, 'at', at, 'ip', ip, 
 FROM history
 WHERE $2::text = ''
    OR label = ANY($5::text[])
-   OR strpos(lower(concat_ws(' ', label, action, detail->>'os', detail->>'browser', ip)), lower($2)) > 0
+   OR strpos(lower(concat_ws(' ', label, action, detail->>'os', detail->>'browser', detail->>'origin', ip)), lower($2)) > 0
 ORDER BY at DESC, id DESC
 LIMIT $3 OFFSET $4

@@ -37,7 +37,7 @@ pub(super) fn ordinary_callback(uri: &str, local_server: bool) -> bool {
         })
 }
 
-fn local_callback(uri: &str) -> bool {
+pub(crate) fn local_callback(uri: &str) -> bool {
     if !rules::valid_callback(uri, false) {
         return false;
     }

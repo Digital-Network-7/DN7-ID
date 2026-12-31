@@ -25,7 +25,8 @@ async function setup(t:TestContext,extra:Record<string,unknown>={}){
   Object.assign(win,{top:win,self:win})
   Object.assign(globalThis,{window:win,document:doc,location:win.location})
   t.after(()=>{for(const name of ['window','document','location'])Reflect.deleteProperty(globalThis,name)})
-  await import(new URL('../public/dn7-id.js?case='+encodeURIComponent(t.name),import.meta.url).href)
+  const {install}=await import(new URL('../src/sdk/frame.js',import.meta.url).href)
+  install(win)
   const calls:{url:string;init:RequestInit;body:Record<string,string>}[]=[]
   let answer:object={status:'login_required'}
   t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{

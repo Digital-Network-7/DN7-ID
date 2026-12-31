@@ -20,6 +20,7 @@ import './widget.css'
 const Account=lazy(()=>import('./Account'))
 const Admin=lazy(()=>import('./Admin'))
 const Docs=lazy(()=>import('./Docs'))
+const LocalApproval=lazy(()=>import('./LocalApproval'))
 const entry=readRoute(location)
 
 function Legal(){
@@ -228,7 +229,7 @@ async function boot(){
   window.addEventListener('vite:preloadError',pageFailed,{once:true})
   createRoot(document.getElementById('root')!).render(
     <ToastProvider>
-      {embedded?<Embedded/>:entry.path==='/docs'?<Suspense fallback={pending()}><Docs/><PageReady message={tr("正在载入技术文档")}/></Suspense>:<Root/>}
+      {embedded?<Embedded/>:entry.path==='/login/local'?<Suspense fallback={pending()}><LocalApproval/><PageReady message={tr('本地调试')}/></Suspense>:entry.path==='/docs'?<Suspense fallback={pending()}><Docs/><PageReady message={tr("正在载入技术文档")}/></Suspense>:<Root/>}
     </ToastProvider>
   )
 }

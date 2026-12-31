@@ -160,3 +160,58 @@ test('actions route network and service errors to the stack, leaving validation 
   assert.match(task.error,/检查网络/)
   assert.deepEqual(view.texts(),[])
 })
+test('changing modal hosts preserves the same toast node, draft, scroll and focus with only one modal open',async t=>{
+  const view=mounted(t)
+  let opened=0,peak=0
+  Object.assign(Host.prototype,{
+    showModal(this:Host){this.setAttribute('open','');peak=Math.max(peak,++opened);this.focus()},
+    close(this:Host){if(this.attrs.has('open'))opened--;this.removeAttribute('open')}
+  })
+  t.after(()=>{for(const key of ['showModal','close'])Reflect.deleteProperty(Host.prototype,key)})
+  const modal=(key:string)=>h(Dialog,{key,title:key,close:()=>{}},h('input'))
+  await view.render()
+  await act(()=>{view.toast('saved')})
+  const [notice]=view.messages()
+  await view.tick(1800)
+  await view.render([modal('edit')])
+  const [first]=view.body.all('dialog')
+  const [field]=first.all('input')
+  field.value='draft'
+  field.focus()
+  first.scrollTop=77
+  assert.ok(view.messages(first)[0]===notice,'moving feedback must not mount it a second time')
+  await view.render([modal('edit'),modal('verify')])
+  const second=view.body.all('dialog')[1]
+  assert.equal(peak,1)
+  assert.equal(first.attrs.has('open'),false)
+  assert.ok(view.messages(second)[0]===notice)
+  await view.render([modal('edit')])
+  assert.equal(opened,1)
+  assert.equal(field.value,'draft')
+  assert.ok(document.activeElement===field as unknown as Element)
+  assert.equal(first.scrollTop,77)
+  await view.render()
+  assert.equal(opened,0)
+  assert.ok(view.messages()[0]===notice)
+  await view.tick(700)
+  assert.equal(view.messages().length,0)
+})
+
+test('nested content stays outside the suspended parent and restores its draft on cancel',async t=>{
+  const view=mounted(t)
+  Object.assign(Host.prototype,{showModal(this:Host){this.setAttribute('open','')},close(this:Host){this.removeAttribute('open')}})
+  t.after(()=>{for(const key of ['showModal','close'])Reflect.deleteProperty(Host.prototype,key)})
+  const modal=(nested:boolean)=>h(Dialog,{title:'profile',close:()=>{}},h('input'),nested&&h(Dialog,{title:'verify',close:()=>{}},'verify'))
+  await view.render(modal(false))
+  const [first]=view.body.all('dialog')
+  const [field]=first.all('input')
+  field.value='draft'
+  await view.render(modal(true))
+  assert.equal(first.attrs.has('open'),false)
+  const child=view.body.all('dialog').find(d=>d!==first)!
+  assert.ok(!first.contains(child),'a suspended parent must not hide a nested dialog')
+  assert.equal(child.attrs.has('open'),true)
+  await view.render(modal(false))
+  assert.equal(field.value,'draft')
+  assert.equal(first.attrs.has('open'),true)
+})

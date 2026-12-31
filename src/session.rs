@@ -201,15 +201,16 @@ impl State {
         Ok(())
     }
 }
-async fn status(S(s): S<State>, h: HeaderMap) -> Result<Response> {
-    let who = match s.viewer(&h).await {
-        Ok(v) => Some(v),
-        Err(e) if e.0 == StatusCode::UNAUTHORIZED => None,
-        Err(e) => return Err(e),
-    };
+pub(crate) fn login_detail(h: &HeaderMap, mut detail: Value) -> Value {
+    if h.contains_key("x-dn7-direct") {
+        detail["origin"] = json!(head(h, "x-dn7-login-origin"));
+    }
+    detail
+}
+
+pub(crate) async fn remembered_name(s: &State, h: &HeaderMap) -> Result<Option<String>> {
     let mut hint = None;
-    if who.is_none()
-        && let Some(k) = cookie(&s, &h, "hint")
+    if let Some(k) = cookie(s, h, "hint")
         && let Some(id) = s.lookup("hint", k, false).await?.and_then(|v| v.as_i64())
     {
         hint = sqlx::query_scalar::<_, String>(
@@ -219,6 +220,19 @@ async fn status(S(s): S<State>, h: HeaderMap) -> Result<Response> {
         .fetch_optional(&s.pool)
         .await?;
     }
+    Ok(hint)
+}
+async fn status(S(s): S<State>, h: HeaderMap) -> Result<Response> {
+    let who = match s.viewer(&h).await {
+        Ok(v) => Some(v),
+        Err(e) if e.0 == StatusCode::UNAUTHORIZED => None,
+        Err(e) => return Err(e),
+    };
+    let hint = if who.is_none() {
+        remembered_name(&s, &h).await?
+    } else {
+        None
+    };
     let forced = if who.is_none()
         && let Some(raw) = cookie(&s, &h, "session")
     {
@@ -323,6 +337,9 @@ async fn issue_with_registration(
         if Utc::now() >= start + chrono::Duration::days(15) {
             return Err(denied());
         }
+        if h.contains_key("x-dn7-direct") {
+            return Ok(Json(json!({"status":"official_required"})).into_response());
+        }
         let t = s.ticket("restore", &json!(proof), 300).await?;
         return Ok(Json(json!({"status":"restore","ticket":t,"since":start})).into_response());
     }
@@ -338,10 +355,14 @@ async fn issue_with_registration(
        .bind(stepup::context(s,h,version)).bind(proof.recent && !proof.skipped && !proof.suspicious).bind(proof.suspicious).execute(&mut *tx).await?;
     history::login(s, h, &mut tx, id).await?;
     locale::remember_login(&mut tx, h, id).await?;
-    sqlx::query("INSERT INTO audit(user_id,action,ip,detail) VALUES($1,'login',$2,$3)")
+    sqlx::query("INSERT INTO audit(user_id,action,ip,detail,target) VALUES($1,'login',$2,$3,$4)")
         .bind(id)
         .bind(ip(h))
-        .bind(json!({"device":device,"browser":browser,"os":os}))
+        .bind(login_detail(
+            h,
+            json!({"device":device,"browser":browser,"os":os}),
+        ))
+        .bind(h.get("x-dn7-app").and_then(|v| v.to_str().ok()))
         .execute(&mut *tx)
         .await?;
     s.redis
@@ -349,13 +370,26 @@ async fn issue_with_registration(
         .set_ex::<_, _, ()>(s.key("active", &sid), id, ttl as u64)
         .await?;
     tx.commit().await?;
-    let me = s.session_by_hash(&sid).await?;
-    let pending = if email.is_empty() {
-        None
+    let mut response = if let Some(flow) = h.get("x-dn7-direct") {
+        // Require the browser to present the new host-only cookie on the next
+        // request. The continuation is useless without that exact session.
+        let resume = s
+            .ticket(
+                "direct-resume",
+                &json!({"flow":flow.to_str().map_err(|_|denied())?,"sid":sid}),
+                60,
+            )
+            .await?;
+        Json(json!({"status":"signed_in","resume":resume})).into_response()
     } else {
-        mail::start_email(s, h, &me, email).await.ok()
+        let me = s.session_by_hash(&sid).await?;
+        let pending = if email.is_empty() {
+            None
+        } else {
+            mail::start_email(s, h, &me, email).await.ok()
+        };
+        Json(json!({"status":"ok","user":me,"codes":backup,"verify_email":pending,"email_pending":!email.is_empty()&&pending.is_none()})).into_response()
     };
-    let mut response=Json(json!({"status":"ok","user":me,"codes":backup,"verify_email":pending,"email_pending":!email.is_empty()&&pending.is_none()})).into_response();
     set_cookie(s, response.headers_mut(), "session", &raw, ttl);
     if let Some(key) = cookie(s, h, "watch") {
         s.put("browser-login", &hash(key), &json!(true), 43200)

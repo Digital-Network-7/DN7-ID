@@ -35,7 +35,7 @@ async fn start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Jso
     let contact = mail::valid_mail(field(&v, "contact"))?;
     risk::check(&s, &h, &v, "appeal").await?;
     s.rate("appeal-contact-source", ip(&h), 10, 3600).await?;
-    let ticket = mail::proof_mail(&s, &h, "appeal-contact", &contact, login).await?;
+    let ticket = mail::proof_mail(&s, &h, &contact, mail::AddressPurpose::Appeal { login }).await?;
     Ok(Json(json!({"email_ticket":ticket})))
 }
 async fn confirm(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {

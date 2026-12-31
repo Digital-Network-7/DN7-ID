@@ -34,14 +34,17 @@ pub(super) async fn quota<'a>(
     })
 }
 
-pub(super) async fn send(
+pub(crate) async fn send(
     S(s): S<State>,
     h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Result<Json<Value>> {
     auth::guest(&s, &h).await?;
     let pass = verify::check(&s, &h, &v, "register").await?;
-    if !flag(&pass, "interactive") || !flag(&pass, "email") {
+    // Custom forms verify even an optional address before issuing a
+    // session. Never expose the authenticated email-edit API to an app.
+    let custom = h.contains_key("x-dn7-direct");
+    if !custom && (!flag(&pass, "interactive") || !flag(&pass, "email")) {
         return Err(needed());
     }
     let email = mail::valid_mail(field(&v, "email"))?;
@@ -50,10 +53,18 @@ pub(super) async fn send(
     if q.blocked.is_some() {
         return Err(blocked("register"));
     }
-    if !q.email {
+    if (!custom && !q.email) || ((q.email || q.similar) && !flag(&pass, "interactive")) {
         return Err(needed());
     }
-    let ticket = mail::proof_mail(&s, &h, "signup", &email, "").await?;
+    let ticket = mail::proof_mail(
+        &s,
+        &h,
+        &email,
+        mail::AddressPurpose::Signup {
+            interactive: flag(&pass, "interactive"),
+        },
+    )
+    .await?;
     Ok(Json(json!({"ticket":ticket})))
 }
 
@@ -80,12 +91,17 @@ pub(crate) async fn inspect(s: &State, h: &HeaderMap, v: &Value) -> Result<Regis
         verify::unlocked(s, &dev, "register").await?;
         let proof = mail::verify_mail(s, h, "signup", v).await?;
         let email = mail::valid_mail(field(v, "email"))?;
-        if field(&proof, "email") != email {
+        // Old first-party tickets required an interactive proof to be sent.
+        // An optional address must not upgrade the original verification.
+        let interactive = proof["interactive"]
+            .as_bool()
+            .unwrap_or_else(|| !h.contains_key("x-dn7-direct"));
+        if field(&proof, "email") != email || ((q.email || q.similar) && !interactive) {
             return Err(needed());
         }
         Ok(Registration {
             email: Some(email),
-            interactive: true,
+            interactive,
             dev,
         })
     } else {
@@ -119,7 +135,7 @@ impl Registration {
         if q.blocked.is_some() {
             return Err(blocked("register"));
         }
-        if (q.email && self.email.is_none()) || (q.similar && !self.interactive) {
+        if (q.email && self.email.is_none()) || ((q.email || q.similar) && !self.interactive) {
             return Err(needed());
         }
         if q.exception {

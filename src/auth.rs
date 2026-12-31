@@ -76,7 +76,11 @@ pub fn password(v: &Value) -> Result<&str> {
     Ok(p)
 }
 
-async fn register(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+pub(crate) async fn register(
+    S(s): S<State>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Result<Response> {
     guest(&s, &h).await?;
     s.rate("register", ip(&h), 24, 600).await?;
     let name = username(&v)?;
@@ -95,6 +99,11 @@ async fn register(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
     let first = sqlx::query_scalar::<_, bool>("SELECT registrations=0 FROM platform")
         .fetch_one(&s.pool)
         .await?;
+    if h.contains_key("x-dn7-direct")
+        && (first || (!email.is_empty() && field(&v, "email_ticket").is_empty()))
+    {
+        return Err(denied());
+    }
     let initial = if first {
         let data = s
             .lookup("setup", field(&v, "ticket"), false)
@@ -157,11 +166,15 @@ async fn register(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<
     sqlx::query("UPDATE platform SET registrations=registrations+1")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO audit(action,user_id,ip) VALUES ('register',$1,$2)")
-        .bind(id)
-        .bind(ip(&h))
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO audit(action,user_id,ip,detail,target) VALUES ('register',$1,$2,$3,$4)",
+    )
+    .bind(id)
+    .bind(ip(&h))
+    .bind(session::login_detail(&h, json!({})))
+    .bind(h.get("x-dn7-app").and_then(|v| v.to_str().ok()))
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     session::issue_registration(
         &s,
@@ -259,7 +272,7 @@ fn retry_interval(failures: i64) -> Option<i64> {
     }
 }
 
-async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+pub(crate) async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     let login = required(&v, "login", 254)?.to_lowercase();
     let interactive = flag(&login_gate(&s, &h, &v).await?, "interactive");
     let row = sqlx::query(
@@ -301,9 +314,9 @@ async fn login(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Res
             s.audit(
                 uid,
                 "login.failed",
-                None,
+                h.get("x-dn7-app").and_then(|v| v.to_str().ok()),
                 ip(&h),
-                json!({"language":locale::language(&h)}),
+                session::login_detail(&h, json!({"language":locale::language(&h)})),
             )
             .await?;
             return Err(incorrect());
@@ -437,7 +450,7 @@ async fn pending(s: &State, h: &HeaderMap, kind: &str, ticket: &str) -> Result<(
     Ok((proof, data))
 }
 
-async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+pub(crate) async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
     let ticket = field(&v, "ticket");
     let (mut proof, _) = pending(&s, &h, "second", ticket).await?;
     let id = proof.id;
@@ -493,7 +506,11 @@ async fn second(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Re
     proof.recent = code.is_empty() && !proof.suspicious;
     proof.complete(&s, &h).await
 }
-async fn mail_check(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+pub(crate) async fn mail_check(
+    S(s): S<State>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Result<Response> {
     let ticket = field(&v, "ticket");
     let (proof, data) = pending(&s, &h, "login-code", ticket).await?;
     let valid: bool = sqlx::query_scalar(

@@ -400,7 +400,11 @@ pub(super) async fn login_challenge(s: &State) -> Result<(Value, Value)> {
     ))
 }
 
-async fn login_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Json<Value>> {
+pub(crate) async fn login_start(
+    S(s): S<State>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Result<Json<Value>> {
     auth::login_gate(&s, &h, &v).await?;
     let (options, mut data) = login_challenge(&s).await?;
     data["bind"] = json!(risk::binding(&s, &h)?);
@@ -411,7 +415,11 @@ async fn login_start(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Resu
     Ok(Json(json!({"ticket":ticket,"options":options})))
 }
 
-async fn login_finish(S(s): S<State>, h: HeaderMap, Json(v): Json<Value>) -> Result<Response> {
+pub(crate) async fn login_finish(
+    S(s): S<State>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Result<Response> {
     let (mut data, remember, bind) = if v.get("human_ticket").is_some() {
         if v.get("ticket").is_some() {
             return Err(invalid_ticket());

@@ -1,5 +1,5 @@
 // DN7 ID · first-party applications. Only the application's backend can redeem a receipt.
-;(function (host) {
+export function install(host,custom) {
   'use strict'
   const issuer = 'https://id.dn7.cn'
   const opaque = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)
@@ -267,5 +267,5 @@
       destroy() { destroyed = true; close() }
     })
   }
-  host.DN7ID = Object.freeze({create})
-})(window)
+  host.DN7ID = Object.freeze({create,custom})
+}

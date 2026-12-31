@@ -244,6 +244,10 @@ async fn guard(
     {
         req.headers_mut().insert("x-dn7-region", v);
     }
+    // These markers are only set after validating a custom browser request.
+    req.headers_mut().remove("x-dn7-direct");
+    req.headers_mut().remove("x-dn7-app");
+    req.headers_mut().remove("x-dn7-login-origin");
     let url = req.uri().path();
     let protocol = url.starts_with("/oauth/") || url.starts_with("/oidc/");
     let api = url.starts_with("/api/") || protocol || url == "/logout";
@@ -257,12 +261,12 @@ async fn guard(
         } else {
             (None, None)
         };
-    let silent =
-        url == "/api/v1/auth/silent" && matches!(*req.method(), Method::POST | Method::OPTIONS);
+    let browser_cors = matches!(url, "/api/v1/auth/silent" | "/api/v1/auth/direct")
+        && matches!(*req.method(), Method::POST | Method::OPTIONS);
     let guide = url == "/docs" && matches!(*req.method(), Method::GET | Method::HEAD);
     let machine = protocol || url.starts_with("/api/v1/app/");
     let write = !matches!(*req.method(), Method::GET | Method::HEAD);
-    let browser_write = api && !machine && !end_session && !silent && write;
+    let browser_write = api && !machine && !end_session && !browser_cors && write;
     let invalid = browser_write
         && (head(req.headers(), "origin") != st.cfg.issuer
             || head(req.headers(), "x-dn7-request") != "1");

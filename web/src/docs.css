@@ -41,6 +41,8 @@
   scroll-margin-top:calc(var(--bar) + 4px);min-width:0
 }
 .doc-content section:focus{outline:none}
+.doc-content [id]:is(h3,details){scroll-margin-top:90px}
+.doc-more .doc-example pre{max-height:min(58dvh,580px);overflow:auto;overscroll-behavior:contain}
 .doc-content section:last-of-type{border-bottom:0}
 .doc-content h2{font-size:22px;gap:11px;margin-bottom:4px}
 .doc-content h2 svg,.doc-kicker{color:var(--brand)}

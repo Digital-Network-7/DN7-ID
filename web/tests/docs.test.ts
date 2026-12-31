@@ -86,3 +86,13 @@ test('internal role and debug samples never expose private scenarios to authoriz
  assert.throws(()=>mockPath('internal','events','debug',[]))
  assert.throws(()=>mockPath('internal','id_token','operator',[]))
 })
+
+test('custom SDK mock endpoints are scoped to internal apps with no real credentials',()=>{
+ for(const endpoint of ['browser','direct','receipt'] as const){
+   assert.equal(scenarios('authorized',endpoint).length,0)
+   assert.throws(()=>mockPath('authorized',endpoint,'success',[]))
+   assert.equal(mockPath('internal',endpoint,'success',['email']),'/api/v1/mock?app_type=internal&endpoint='+endpoint+'&scenario=success')
+ }
+ assert.ok(scenarios('internal','direct').includes('second'))
+ assert.ok(scenarios('internal','direct').includes('official_required'))
+})
